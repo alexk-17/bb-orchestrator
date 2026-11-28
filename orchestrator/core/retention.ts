@@ -1,7 +1,3 @@
-// Requested 2026-11-17: opt-in retention. Nothing used to delete mail, cards, PR waits, the Board or the activity log, so
-// data.db only grew. Each setting is in days, 0 (the default) keeps everything as before. Only what is finished and old
-// goes: anything open, or still pointed at by something open, stays, whatever its age. Agents, projects, deliverables,
-// outputs, rules, rule offers, pins, XP, dreams and imported mail (its row is the import's de-duplication) are never pruned.
 import type { Db } from "./db.ts";
 
 export const DAY_MS = 86_400_000;
@@ -36,6 +32,7 @@ function statements(hasInbox: boolean): { table: string; sql: string; setting: k
       setting: "retentionDays",
       sql: `DELETE FROM decisions AS d WHERE d.updated_at < ?
         AND (${done("d")} OR (d.state = 'merged' AND NOT EXISTS (SELECT 1 FROM decisions t WHERE t.id = json_extract(d.json, '$.merged_into') AND NOT ${done("t")})))
+        AND (json_extract(d.json, '$.orchestrator.owner_blocker.task') IS NULL OR json_extract(d.json, '$.orchestrator.owner_blocker.cleared_at') IS NOT NULL)
         AND d.id NOT IN (SELECT ref FROM items WHERE ref IS NOT NULL AND state <> 'closed')
         AND d.id NOT IN (SELECT ref FROM waits WHERE closed_at IS NULL)
         AND d.id NOT IN (SELECT decision_id FROM dream_batches WHERE decision_id IS NOT NULL)

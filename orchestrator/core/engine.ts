@@ -22,7 +22,7 @@ import { type DerivedTable, FOLDER_FILES, LIVE, NEXT_MOVES, OWNER_MAIL } from ".
 import { type DirectImage, type ImageType, MAX_IMAGE_BYTES, MAX_IMAGES, withImages, wordsOf } from "./direct-images.ts";
 import { type BbPrReading, PR_URL_RE } from "./open-prs.ts";
 import type { WaitView } from "./watchers.ts";
-import { type LeadStatus, normalizeStatus, sameWait, type StatusParams, STATUS_STALE_MS, statusLine } from "./status.ts";
+import { canMarkOwnerBlocker, type LeadStatus, normalizeStatus, sameWait, type StatusParams, STATUS_STALE_MS, statusLine } from "./status.ts";
 import { addressTask, assignTasks, linkCardPrs, linkDeliverablePrs, linkPr, resolveTaskRef, taskRow, TaskError, waitTask, type TaskRow as WorkTaskRow } from "./tasks.ts";
 import { readBoard, settleColumns } from "./work-board.ts";
 import { COLUMN_LABEL, type BoardColumn, type WorkBoard } from "../contract.ts";
@@ -2830,8 +2830,14 @@ export class Engine {
       const r = normalizeStatus(p, prev, { now: this.now(), by: a.address, ownerName: this.settings.owner ?? "", legacySince });
       if ("refusal" in r) throw new EngineError("invalid", r.refusal);
       const s = r.status;
-      // the steps are the project's work-board tasks: each gets its id, and the tasks follow (core/tasks.ts)
-      if (p.steps !== undefined) s.steps = this.taskGuard(() => assignTasks(this.db, project, s.steps, s.updatedAt));
+      if (p.steps !== undefined) {
+        s.steps = this.taskGuard(() => assignTasks(this.db, project, s.steps, s.updatedAt));
+        const marked = new Set(prev?.steps.filter((step) => step.ownerBlocker && step.blocker && canMarkOwnerBlocker(step.state)).map((step) => step.id));
+        for (const i of r.inheritOwnerBlocker) {
+          const step = s.steps[i]!;
+          if (marked.has(step.id)) step.ownerBlocker = true;
+        }
+      }
       const json = JSON.stringify(s);
       this.db
         .prepare(
@@ -2840,10 +2846,113 @@ export class Engine {
         )
         .run(project, a.address, a.threadId, json, s.updatedAt);
       this.event({ at: s.updatedAt, kind: "lead-status", project, address: a.address, threadId: a.threadId, value: json });
-      if (p.steps !== undefined) settleColumns(this.db, s.updatedAt, { log: true, by: a.address, project });
+      const cards = this.syncOwnerBlockers(a, s);
+      if (p.steps !== undefined || cards) settleColumns(this.db, s.updatedAt, { log: true, by: a.address, project });
       this.ports.changed();
       return s;
     });
+  }
+
+  ownerBlockerCards(a: Agent): Decision[] {
+    return this.standingOwnerBlockers(a.project);
+  }
+
+  private standingOwnerBlockers(project: string | null): Decision[] {
+    return (
+      this.db
+        .prepare(`SELECT json FROM decisions WHERE project IS ? AND json_extract(json, '$.orchestrator.owner_blocker.task') IS NOT NULL AND json_extract(json, '$.orchestrator.owner_blocker.cleared_at') IS NULL ORDER BY rowid`)
+        .all(project) as { json: string }[]
+    ).map((r) => JSON.parse(r.json) as Decision);
+  }
+
+  private syncOwnerBlockers(a: Agent, s: LeadStatus): number {
+    const want = new Map<string, { n: number; title: string; blocker: string }>();
+    for (const [i, step] of s.steps.entries()) {
+      if (step.id && step.blocker && step.ownerBlocker && canMarkOwnerBlocker(step.state)) {
+        want.set(step.id, { n: i + 1, title: step.title, blocker: step.blocker });
+      }
+    }
+    const standing = this.ownerBlockerCards(a);
+    const release = standing.filter((d) => !want.delete(d.orchestrator.owner_blocker!.task));
+    if (want.size && standing.length - release.length + want.size > 2) {
+      const cards = standing.map((d) => `${d.id} "${d.request.title}"`).join(", ");
+      throw new EngineError("invalid", `A project can have at most 2 standing owner-blocker cards.${cards ? ` Standing cards: ${cards}.` : ""} Clear a blocker or mark fewer steps.`);
+    }
+    for (const d of release) this.releaseOwnerBlocker(d, "the lead cleared the blocker", a.address);
+    if (release.length) this.releaseHeld();
+    for (const [task, { n, title, blocker }] of want) this.fileOwnerBlocker(a, task, n, title, blocker);
+    return release.length + want.size;
+  }
+
+  private releaseOwnerBlocker(d: Decision, why: string, by: string): void {
+    d.orchestrator.owner_blocker!.cleared_at = iso(this.now());
+    if (d.state === "open" || d.state === "asked") this.mootTree(d, why, by);
+    else this.save(d, "notify", by, why, null);
+  }
+
+  private fileOwnerBlocker(a: Agent, task: string, n: number, stepTitle: string, blocker: string): Decision {
+    const t = this.now();
+    const title = `Blocked on you: ${stepTitle}`;
+    const options: Opt[] = [
+      { id: "1", label: "Done", detail: "You gave the access or the go; the lead carries on" },
+      { id: "2", label: "Not now", detail: "It stays blocked; say why in a note" },
+    ];
+    const context = `Step ${n} of ${a.project}'s plan can't move until you act. Your answer goes to the lead, who clears the blocker; this card closes when it does.`;
+    const d: Decision = {
+      schema: 1,
+      id: decisionId(t),
+      rev: 0,
+      state: "open",
+      kind: "question",
+      created_at: iso(t),
+      updated_at: iso(t),
+      project: a.project,
+      request_key: `owner-blocker:${task}`,
+      request: { by: { role: a.role, project: a.project, thread: a.threadId, terminal: null, machine: null, address: a.address }, title: title.length > 60 ? `${title.slice(0, 59)}…` : title, question: blocker, context, options, blocks: [] },
+      reply_to: { labels: { "orchestrator.address": a.address }, terminal: null, machine: null },
+      ask: null,
+      answer: null,
+      relay: null,
+      ack: null,
+      cos_notified_at: null,
+      owed_from: null,
+      merged_into: null,
+      merged: [],
+      withdrawn: null,
+      deferred: null,
+      returned: null,
+      history: [],
+      orchestrator: {
+        at_level: "person",
+        asker: a.address,
+        origin: a.address,
+        action: null,
+        triage: { filed_at: null, due_at: null, triaged_at: null, by: null, escalated_at: null },
+        forwarded_by: null,
+        plan: null,
+        task,
+        owner_blocker: { task, cleared_at: null },
+      },
+    };
+    this.save(d, "add", a.address, `owner blocker on ${task}`, null);
+    if (this.isScoping(a.project)) {
+      this.fileInScope(d, a.address, false);
+      return d;
+    }
+    this.putAsk(d, "engine", d.request.title, d.request.question, context, options, true, false);
+    this.save(d, "ask", "engine", null, null);
+    this.upOrHold(d);
+    if (this.agentByAddress("cos"))
+      this.put({
+        recipient: "cos",
+        sender: "orchestrator",
+        kind: "notice",
+        ref: d.id,
+        body: `${a.address} marked step ${n} ${JSON.stringify(stepTitle)} (${task}) blocked on ${this.owner.name}: ${JSON.stringify(blocker)}. Card ${d.id} went straight to ${this.owner.name}'s Needs you; no rule settles it. orch_moot it if it no longer needs ${this.owner.name}.`,
+        key: `owner-blocker:${d.id}`,
+        needsAck: false,
+      });
+    return d;
   }
 
   /**
@@ -3172,10 +3281,11 @@ export class Engine {
    * waiting for triage, the CoS is told to triage this version; with a thread's lead, the lead is told.
    */
   private revise(by: Agent, id: string, input: AskInput): Decision {
-    const why = oneLine(input.why ?? "", 300, "why (what made the card stale)");
     return tx(this.db, () => {
       const d = this.mustDecision(id);
       if (d.orchestrator.asker !== by.address) throw new EngineError("forbidden", `only ${d.orchestrator.asker}, who asked ${id}, revises it`);
+      if (d.orchestrator.owner_blocker) throw new EngineError("invalid", `${id} is a generated owner blocker: reword the step blocker in orch_status`);
+      const why = oneLine(input.why ?? "", 300, "why (what made the card stale)");
       if (d.state !== "open" && d.state !== "asked") throw new EngineError("bad_state", `${id} is ${d.state}${d.withdrawn ? ` (${d.withdrawn.moot ? "moot" : "withdrawn"}: ${d.withdrawn.reason})` : ""}: only an unanswered card can be revised; ask again with a new card`);
       if (d.orchestrator.scoping_done) throw new EngineError("invalid", `${id} is a "Scoping done?" card: its options are fixed`);
       if ((input.kind ?? d.kind) !== d.kind || (input.action ?? d.orchestrator.action) !== d.orchestrator.action) throw new EngineError("invalid", `${id} is a ${d.orchestrator.action === "merge" ? "merge card" : d.kind}: a revision keeps its kind`);
@@ -3433,7 +3543,7 @@ export class Engine {
    * both match are left to the people (they might disagree).
    */
   private ruleSettles(d: Decision): boolean {
-    if (d.state !== "open" || d.orchestrator.scope) return false; // a scoping card is the owner's to answer, in the pane
+    if (d.state !== "open" || d.orchestrator.scope || d.orchestrator.owner_blocker) return false; // a scoping card is the owner's to answer, in the pane
     const hits = this.liveRules(d.project).flatMap((r) => {
       if (!r.match || isPractice(r) || !r.kinds.includes(d.kind)) return [];
       const m = matchRule(r.match, d);
@@ -3465,6 +3575,7 @@ export class Engine {
 
   private settle(d: Decision, by: Agent, ruleId: string, option: string, note: string | null): Decision {
     if (d.orchestrator.action === "merge") throw new EngineError("forbidden", `${d.id} is a merge card: only ${this.owner.name} answers it`);
+    if (d.orchestrator.owner_blocker) throw new EngineError("forbidden", `${d.id} is an owner blocker: only ${this.owner.name} answers it`);
     const opt = (d.ask?.options ?? d.request.options).find((o) => o.id === option);
     if (!opt) throw new EngineError("invalid", `no option ${option}`);
     const rule = this.ruleFor(ruleId, d, option);
@@ -3582,7 +3693,7 @@ export class Engine {
     });
   }
 
-  private putAsk(d: Decision, by: string, title: string, question: string, context: string, options: Opt[], allowText: boolean) {
+  private putAsk(d: Decision, by: string, title: string, question: string, context: string, options: Opt[], allowText: boolean, recommend = true) {
     d.state = "asked";
     d.orchestrator.at_level = "person";
     d.ask = {
@@ -3591,7 +3702,7 @@ export class Engine {
       title: oneLine(title, 60, "title"),
       question: oneLine(question, 600, "question"),
       context: context.slice(0, 8192),
-      options: options.map((o, i) => ({ ...o, recommended: i === 0 })),
+      options: options.map((o, i) => ({ ...o, recommended: recommend && i === 0 })),
       allow_text: allowText,
     };
   }
@@ -3823,14 +3934,18 @@ export class Engine {
       if (d.orchestrator.at_level === "lead") throw new EngineError("bad_state", `${id} is with ${d.orchestrator.asker}'s lead, not on ${this.owner.name}'s Needs you`);
       if (d.orchestrator.scope) throw new EngineError("forbidden", `${id} waits in ${this.owner.name}'s Scope pane (${this.scopeWhy(d.project, d.orchestrator.scope_task)}), not on Needs you: your copy is read-only`);
       if (d.state !== "open" && d.state !== "asked") throw new EngineError("bad_state", `${id} is ${d.state}${d.withdrawn?.moot ? " (already moot)" : ""}: only an open card can be moot`);
-      this.mootOne(d, why, by.address);
-      for (const mid of d.merged) {
-        const m = this.decision(mid);
-        if (m && m.state === "merged") this.mootOne(m, `${d.id}, which it was merged into, is moot: ${why}`, by.address);
-      }
+      this.mootTree(d, why, by.address);
       this.releaseHeld();
       return this.mustDecision(id);
     });
+  }
+
+  private mootTree(d: Decision, why: string, by: string): void {
+    this.mootOne(d, why, by);
+    for (const id of d.merged) {
+      const child = this.decision(id);
+      if (child?.state === "merged") this.mootTree(child, `${d.id}, which it was merged into, is moot: ${why}`, by);
+    }
   }
 
   private mootOne(d: Decision, why: string, by: string): void {
@@ -3855,7 +3970,7 @@ export class Engine {
     });
   }
 
-  /** The owner's writes on a moot card are refused with the CoS's reason (before the rev check: the moot bumped it). */
+  /** Check moot before the revision so the owner sees the withdrawal reason after the revision changes. */
   private refuseMoot(d: Decision): void {
     if (d.withdrawn?.moot) throw new EngineError("bad_state", `${d.id} was marked moot by ${d.withdrawn.by} (${d.withdrawn.reason}); it is off Needs you and nothing was sent`);
   }
@@ -4681,8 +4796,8 @@ export class Engine {
   }
 
   /** A card from a scoping project's lead, or one filed into a scoping task: straight to the owner in its Scope pane, and a read-only copy to the CoS. */
-  private fileInScope(d: Decision, by: string): void {
-    this.putAsk(d, by, d.request.title, d.request.question, d.request.context, d.request.options, true);
+  private fileInScope(d: Decision, by: string, recommend = true): void {
+    this.putAsk(d, by, d.request.title, d.request.question, d.request.context, d.request.options, true, recommend);
     d.orchestrator.scope = true;
     this.save(d, "ask", "engine", "scoping: in the owner's Scope pane", null);
     if (!this.agentByAddress("cos")) return;
@@ -4778,13 +4893,22 @@ export class Engine {
       const open = (this.db.prepare(`SELECT id, asker, origin FROM decisions WHERE state IN ('open','asked')`).all() as { id: string; asker: string; origin: string }[]).filter(
         (r) => ours(r.asker) || ours(r.origin),
       );
+      const blockers = this.standingOwnerBlockers(slug);
+      for (const d of blockers) this.releaseOwnerBlocker(d, note, "person");
+      const status = this.leadStatus(slug);
+      if (status?.steps.some((step) => step.ownerBlocker)) {
+        for (const step of status.steps) delete step.ownerBlocker;
+        this.db.prepare(`UPDATE lead_status SET json = ? WHERE project = ?`).run(JSON.stringify(status), slug);
+      }
       for (const { id } of open) {
         const d = this.mustDecision(id);
+        if (d.state === "withdrawn") continue;
         d.state = "withdrawn";
         d.withdrawn = { by: "person", at: iso(this.now()), reason: note };
         d.deferred = null;
         this.save(d, "withdraw", "person", note, null);
       }
+      if (blockers.length) this.releaseHeld();
       this.db.prepare(`UPDATE projects SET archived_at = ?, held_at = NULL WHERE slug = ?`).run(this.now(), slug);
       this.batch.dropProject(slug);
       if (this.settings.batchInbox) this.stuckInboxes();

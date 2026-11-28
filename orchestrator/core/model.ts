@@ -137,7 +137,7 @@ export interface Decision {
   owed_from: null;
   merged_into: string | null;
   merged: string[];
-  /** `moot`: the CoS took it off the owner's Needs you as no longer needed (2026-11-15); a later answer is refused. */
+  /** A later answer to a moot card is refused. */
   withdrawn: { by: string; at: string; reason: string; moot?: boolean; bounced?: boolean } | null;
   deferred: { until: string | null; preset: string; by: string; via: string; source: string | null; at: string; rev: number; item: string | null } | null;
   returned: { at: string; by: string; why: string; source: string | null } | null;
@@ -170,6 +170,8 @@ export interface Decision {
     board_review?: { deliverable: string; rev: number } | null;
     /** The work-board task it is about (core/tasks.ts); absent: it follows its thread's. A plan card's threads get it. */
     task?: string;
+    /** `cleared_at` is the owner blocker card's release time. */
+    owner_blocker?: { task: string; cleared_at: string | null } | null;
   };
 }
 

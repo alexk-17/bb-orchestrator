@@ -367,7 +367,8 @@ export function dropTask(db: Db, t: Pick<TaskRow, "id">, now: number): void {
   const threads = (db.prepare(`SELECT thread_id FROM spawns WHERE task = ?`).all(t.id) as { thread_id: string }[]).map((r) => r.thread_id);
   // an answered card or a withdrawn deliverable is history, not something hanging on the task: it keeps the task
   const deliverables = (db.prepare(`SELECT id FROM deliverables WHERE json_extract(json, '$.task') = ? AND state <> 'withdrawn'`).all(t.id) as { id: string }[]).map((r) => r.id);
-  const cards = (db.prepare(`SELECT id FROM decisions WHERE json_extract(json, '$.orchestrator.task') = ? AND state IN ('open', 'asked')`).all(t.id) as { id: string }[]).map((r) => r.id);
+  const cards = (db.prepare(`SELECT id FROM decisions WHERE json_extract(json, '$.orchestrator.task') = ? AND state IN ('open', 'asked')
+    AND json_extract(json, '$.orchestrator.owner_blocker.task') IS NOT json_extract(json, '$.orchestrator.task')`).all(t.id) as { id: string }[]).map((r) => r.id);
   const moved: Unfiled = { threads, deliverables, cards };
   const any = threads.length + deliverables.length + cards.length > 0;
   if (any) {

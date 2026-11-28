@@ -110,6 +110,11 @@ from the app's Needs you page, and write to a lead only from its Projects row (a
 - **A lead publishes its status** with `orch_status` when it starts, at each step change and whenever what it waits on
   changes: goal, numbered steps (at most one `current`), `waiting_on` and blockers. It is the step bar on the project
   page; after 2 h without one it shows as stale, and the lead is reminded once per change in its project since then.
+- **An owner blocker** is a current or next step's blocker that only the owner's access or go clears. Set
+  `steps[].blocker = {text, owner: true}` to file one card on Needs you, or in Scope while the project scopes.
+  The answer goes to the lead. A project can have two standing cards, including held cards and cards already
+  answered while the blocker stands. Reword the step blocker in `orch_status`. Plain text keeps the mark on an
+  active step. Clear the blocker, set `owner: false`, or finish or skip the step to release the card.
 - **The owner's direct message to a lead** (`[orchestrator] direct message <id> from <owner>`, kind `owner.message`)
   comes from the Projects tab and states its own rules. The lead answers only with `orch_ack(id, outcome, note)`, at
   once even for long work: the note is what the owner reads on the row (`done` means taken; say whether it is

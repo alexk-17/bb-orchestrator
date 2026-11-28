@@ -1,7 +1,3 @@
-// A lead's structured status (2026-11-16: "make it very structured and make sure that it's very clear what step it's
-// on"): its goal, numbered steps with at most one current, what it waits on and its blockers. orch_status publishes it,
-// the engine keeps the latest per project (and logs each publish), and the project page draws it as a step bar.
-// Pure and browser-safe: the app imports the words and the staleness rule from here.
 import { z } from "zod";
 import { fromJson } from "../blocks.ts";
 
@@ -10,7 +6,7 @@ export type StepState = (typeof STEP_STATES)[number];
 export const WAIT_KINDS = ["owner", "pr", "thread", "ci", "external", "none"] as const;
 export type WaitKind = (typeof WAIT_KINDS)[number];
 /**
- * Kinds only the `waits` list carries (2026-11-16, the Projects command center): a named person who isn't the owner, another
+ * Kinds only the `waits` list carries: a named person who isn't the owner, another
  * project's lead, a deploy, a quota. The stored `waitingOn` keeps the six kinds above (one of these is written there as
  * external), so an older page or a rollback still reads it.
  */
@@ -37,15 +33,15 @@ export interface LeadStatus {
   /**
    * `id`: the step's work-board task (core/tasks.ts), set by the engine on publish; absent on statuses stored before it.
    * `blocker`: what stops this step's task, one line; it marks that task Blocked on the board (the project's blockers
-   * still mark the current step's).
+   * still mark the current step's). `ownerBlocker`: only the owner's access or go clears it (one card per task).
    */
-  steps: { id?: string; title: string; state: StepState; blocker?: string }[];
+  steps: { id?: string; title: string; state: StepState; blocker?: string; ownerBlocker?: true }[];
   waitingOn: { kind: WaitKind; ref: string | null; label: string | null };
-  /** Up to STATUS_CAPS.waits, the first one mirrored in waitingOn. Absent in statuses stored before 2026-11-16: waitsOf. */
+  /** Up to STATUS_CAPS.waits, the first one mirrored in waitingOn. Absent in statuses stored before the list: waitsOf. */
   waits?: Wait[];
   blockers: string[];
   /**
-   * The Lead status card (2026-11-17): what the lead has been working on, where it is, what it needs. A new one replaces
+   * The Lead status card: what the lead has been working on, where it is, what it needs. A new one replaces
    * the last; a publish without one keeps it. `updateAt`: when it was set. Absent until the lead's first update.
    */
   update?: StatusUpdate | null;
@@ -61,7 +57,15 @@ export interface StatusUpdate {
 }
 
 // Every parameter optional, nullable, and accepted as a JSON string too: agents on an older schema send what they can.
-const stepIn = z.union([z.string(), z.object({ id: z.string().max(80).nullish(), title: z.string().nullish(), state: z.string().nullish(), blocker: z.string().max(4000).nullish() })]);
+const blockerObject = z.object({ text: z.string().max(4000), owner: z.boolean().nullish() });
+const encodedBlocker = blockerObject.strict();
+const blockerIn = z.preprocess((v) => {
+  if (typeof v !== "string" || !/^\s*\{/.test(v)) return v;
+  const parsed = fromJson(v);
+  if (!parsed || typeof parsed !== "object") return v;
+  return Object.keys(parsed).length === 0 || encodedBlocker.safeParse(parsed).success ? parsed : v;
+}, z.union([z.string().max(4000), blockerObject]));
+const stepIn = z.union([z.string(), z.object({ id: z.string().max(80).nullish(), title: z.string().nullish(), state: z.string().nullish(), blocker: blockerIn.nullish() })]);
 const waitIn = z.union([z.string(), z.object({ kind: z.string().nullish(), ref: z.string().nullish(), label: z.string().nullish(), who: z.string().nullish() })]);
 export const statusParams = z.object({
   goal: z.string().max(4000).nullish().describe(`The project's goal in one line, at most ${STATUS_CAPS.goal} characters`),
@@ -69,7 +73,7 @@ export const statusParams = z.object({
     .preprocess(fromJson, z.array(stepIn).max(50))
     .nullish()
     .describe(
-      `Your plan in order, at most ${STATUS_CAPS.steps}: {id (the t-… the last reply gave this step; keep it when you reword the step), title (at most ${STATUS_CAPS.step}), state: done|current|next|skipped, blocker (optional, at most ${STATUS_CAPS.blocker}): what stops this step}; at most one current`,
+      `Your plan in order, at most ${STATUS_CAPS.steps}: {id (the t-… the last reply gave this step; keep it when you reword the step), title (at most ${STATUS_CAPS.step}), state: done|current|next|skipped, blocker (optional, at most ${STATUS_CAPS.blocker}): what stops this step, or {text, owner: true} when only the owner's access or go clears it}; at most one current`,
     ),
   waiting_on: z
     .preprocess(fromJson, z.union([waitIn, z.array(waitIn).max(20)]))
@@ -79,9 +83,9 @@ export const statusParams = z.object({
         `label (at most ${STATUS_CAPS.label}), who: the person, the project of another lead, or a PR's reviewer (at most ${STATUS_CAPS.who})}; null or [] clears it`,
     ),
   blockers: z
-    .preprocess(fromJson, z.union([z.string(), z.array(z.string())]))
+    .preprocess(fromJson, z.union([z.string(), z.array(blockerIn)]))
     .nullish()
-    .describe(`What stops you, at most ${STATUS_CAPS.blockers}, one line each (at most ${STATUS_CAPS.blocker}); [] clears them`),
+    .describe(`What stops you, at most ${STATUS_CAPS.blockers}, one line each (at most ${STATUS_CAPS.blocker}); [] clears them. An owner blocker goes on its step (steps[].blocker)`),
   update: z
     .preprocess(
       fromJson,
@@ -112,6 +116,8 @@ export const ignoredTopLevelUpdate = (p: StatusParams): string[] => (p.update !=
 
 /** A step title as the task matcher compares it: case, spacing and punctuation ignored. */
 export const normTitle = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+export const canMarkOwnerBlocker = (state: StepState): boolean => state === "current" || state === "next";
 
 const STATE_ALIAS: Record<string, StepState> = { todo: "next", pending: "next", active: "current", doing: "current", in_progress: "current", complete: "done", completed: "done", skip: "skipped" };
 const line = (s: string) => s.replace(/\s+/g, " ").trim();
@@ -150,12 +156,13 @@ export function normalizeStatus(
   p: StatusParams,
   prev: LeadStatus | null,
   ctx: { now: number; by: string; ownerName: string; legacySince?: number | null },
-): { status: LeadStatus } | { refusal: string } {
+): { status: LeadStatus; inheritOwnerBlocker: number[] } | { refusal: string } {
   // a status stored before the list keeps its one wait, dated from the log when the engine knows (legacySince)
   const prevWaits = prev ? (prev.waits ? prev.waits.map((w) => ({ ...w })) : waitsOf(prev).map((w) => ({ ...w, since: ctx.legacySince ?? w.since }))) : [];
   const out: LeadStatus = prev
     ? { ...prev, steps: [...prev.steps], blockers: [...prev.blockers], waitingOn: { ...prev.waitingOn }, waits: prevWaits }
     : { goal: "", steps: [], waitingOn: { kind: "none", ref: null, label: null }, waits: [], blockers: [], updatedAt: ctx.now, by: ctx.by };
+  const inheritOwnerBlocker: number[] = [];
   if (p.goal !== undefined) {
     const g = line(p.goal ?? "");
     if (g.length > STATUS_CAPS.goal) return { refusal: over("goal", g.length, STATUS_CAPS.goal, "Say it in one short line") };
@@ -181,10 +188,22 @@ export function normalizeStatus(
       const id = typeof s === "string" ? "" : line(s.id ?? "");
       if (id && ids.has(id)) return { refusal: `steps ${ids.get(id)! + 1} and ${i + 1} both give id ${id}: each task id names one step` };
       if (id) ids.set(id, i);
-      const blocker = typeof s === "string" ? "" : line(s.blocker ?? "");
+      const b = typeof s === "string" ? null : s.blocker;
+      const blocker = line(typeof b === "string" ? b : (b?.text ?? ""));
       if (blocker.length > STATUS_CAPS.blocker) return { refusal: over(`step ${i + 1}'s blocker`, blocker.length, STATUS_CAPS.blocker, "One line: what stops this step") };
-      out.steps.push({ ...(id ? { id } : {}), title, state, ...(blocker ? { blocker } : {}) });
+      const mark = typeof b === "object" ? b?.owner : null;
+      const canMark = !!blocker && canMarkOwnerBlocker(state);
+      if (canMark && mark == null) inheritOwnerBlocker.push(i);
+      const owner = canMark && mark === true;
+      out.steps.push({ ...(id ? { id } : {}), title, state, ...(blocker ? { blocker } : {}), ...(owner ? { ownerBlocker: true as const } : {}) });
     }
+  } else {
+    out.steps = out.steps.map((step) => {
+      if (!step.ownerBlocker || canMarkOwnerBlocker(step.state)) return step;
+      const unmarked = { ...step };
+      delete unmarked.ownerBlocker;
+      return unmarked;
+    });
   }
   if (p.waiting_on !== undefined) {
     const raw = p.waiting_on === null ? [] : Array.isArray(p.waiting_on) ? p.waiting_on : [p.waiting_on];
@@ -211,7 +230,10 @@ export function normalizeStatus(
     out.waitingOn = legacyWait(list[0]);
   }
   if (p.blockers !== undefined) {
-    const list = (typeof p.blockers === "string" ? [p.blockers] : (p.blockers ?? [])).map(line).filter(Boolean);
+    const raw = typeof p.blockers === "string" ? [p.blockers] : (p.blockers ?? []);
+    const marked = raw.findIndex((b) => typeof b === "object" && b.owner);
+    if (marked >= 0) return { refusal: `blocker ${marked + 1} is marked owner: put it on the step it stops, as steps[].blocker {text, owner: true}, so its card stays with that task` };
+    const list = raw.map((b) => line(typeof b === "string" ? b : (b.text ?? ""))).filter(Boolean);
     if (list.length > STATUS_CAPS.blockers) return { refusal: `${list.length} blockers; the cap is ${STATUS_CAPS.blockers}. Keep the ones that stop you now` };
     for (const [i, b] of list.entries()) if (b.length > STATUS_CAPS.blocker) return { refusal: over(`blocker ${i + 1}`, b.length, STATUS_CAPS.blocker, "One line: what stops you") };
     out.blockers = list;
@@ -240,7 +262,7 @@ export function normalizeStatus(
   if (!out.goal && out.steps.length === 0) return { refusal: "nothing to publish: give at least goal and steps" };
   out.updatedAt = ctx.now;
   out.by = ctx.by;
-  return { status: out };
+  return { status: out, inheritOwnerBlocker };
 }
 
 // ---------------------------------------------------------------- words (the page, the Projects line and the nudge)

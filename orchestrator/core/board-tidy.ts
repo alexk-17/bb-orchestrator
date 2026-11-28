@@ -1,14 +1,3 @@
-// The CoS's board tidy: the CoS keeps the work board's tasks honest with one
-// tool, orch_board_tidy. It reads the board (list), folds a duplicate task into another (merge: the attachments move
-// and the merged id redirects, core/tasks.ts followMerge), brings a dropped task back with what its drop moved to
-// Unfiled (restore), attaches an Unfiled thread, PR, deliverable or card to a task (file), and accepts a drop so it
-// leaves the CoS's list (confirm). Each action writes one task_moves row by "cos" whose why starts "cos: <action>";
-// a row whose from_col equals to_col is a record of the tidy, not a move. The engine (Engine.boardTidy) checks the
-// caller is the CoS, runs it in one transaction, settles the project's knock-on column changes (by "cos") and gives
-// the lead an INFO notice.
-//
-// staleTasks: a task whose attached PRs are all merged and deliverables all approved, held off Shipped only by live
-// threads that have all been idle for over a day: the engine flags it to its lead at most once a day.
 import type { BoardColumn, BoardTask, WorkBoard } from "../contract.ts";
 import type { Db } from "./db.ts";
 import { PR_URL_RE } from "./open-prs.ts";
@@ -72,13 +61,21 @@ function target(db: Db, id: string): TaskRow {
   return t;
 }
 
-/** merge: fold `from` into `into`. Everything that names `from`, in any state, names `into`; `from` is dropped with merged_into set. */
 export function mergeTask(db: Db, now: number, fromId: string, intoId: string): TidyResult {
   const from = mustTask(db, fromId, "task");
   const into = target(db, intoId);
   if (from.merged_into) throw new TaskError(`task ${named(from)} was already merged into ${from.merged_into}`);
   if (from.id === into.id) throw new TaskError(`a task can't be merged into itself`);
   if (from.project !== into.project) throw new TaskError(`${from.id} is a task of ${from.project} and ${into.id} of ${into.project}: only tasks of one project merge`);
+  const ownerBlockers = db.prepare(`SELECT id FROM decisions WHERE project = ?
+    AND json_extract(json, '$.orchestrator.owner_blocker.task') IS NOT NULL
+    AND (json_extract(json, '$.orchestrator.owner_blocker.task') IN (?, ?) OR json_extract(json, '$.orchestrator.task') IN (?, ?))
+    AND json_extract(json, '$.orchestrator.owner_blocker.cleared_at') IS NULL ORDER BY id`)
+    .all(from.project, from.id, into.id, from.id, into.id) as { id: string }[];
+  if (ownerBlockers.length) {
+    const ids = ownerBlockers.map(({ id }) => id).join(", ");
+    throw new TaskError(`Standing owner-blocker cards prevent this merge: ${ids}. Clear each blocker or get its answer first, then set {text, owner: false} on its step's blocker in orch_status before merging.`);
+  }
   if (from.state === "shipped") throw new TaskError(`task ${named(from)} has shipped: there is nothing left to merge`);
   // a dropped task's Unfiled things come back to it first, so they move with it
   if (from.state === "dropped" && from.unfiled) refile(db, from);
