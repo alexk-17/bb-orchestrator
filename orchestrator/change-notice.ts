@@ -39,7 +39,8 @@ export const READS = {
   feedThread: ["agents", LIVE, "decisions", "deliverables", OWNER_MAIL, "projects", "scoping_tasks", "direct_images", "cursors"],
   workBoard: ["agents", STATUS, "decisions", "deliverables", "events", "lead_status", "pr_readings", "prs", "projects", "spawns", "tasks", "task_pr_owners", "task_prs"],
   boardSince: ["agents", "cursors", "decisions", "deliverables", "events", "lead_status", "pr_readings", "projects", "prs", "spawns", "task_moves", "task_pr_owners", "task_prs", "tasks"],
-  viewPrefs: [],
+  viewPrefs: ["projects"],
+  whatsLeft: ["agents", STATUS, "decisions", "events", "lead_status", "pr_readings", "prs", "projects", "spawns", "task_pr_owners", "task_prs", "tasks"],
 } satisfies Record<string, readonly string[] | null>;
 
 export type ChangeRead = keyof typeof READS;

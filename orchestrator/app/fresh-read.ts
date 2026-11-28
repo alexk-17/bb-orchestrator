@@ -27,6 +27,7 @@ export function freshRead(read: () => Promise<unknown>, isHidden: () => boolean 
   let busy = false;
   let again = false;
   let current = 0;
+  let afterShow: (() => void) | undefined;
   // bb's refetch cancels the read in flight: one runs at a time, and a call meanwhile reads once more when it settles
   const run = (joinable: boolean): void => {
     if (isHidden()) {
@@ -45,9 +46,14 @@ export function freshRead(read: () => Promise<unknown>, isHidden: () => boolean 
     const settle = () => {
       if (mine !== current) return;
       busy = false;
-      if (!again) return;
-      again = false;
-      run(false);
+      if (again) {
+        again = false;
+        run(false);
+      } else {
+        const settled = afterShow;
+        afterShow = undefined;
+        settled?.();
+      }
     };
     let p: Promise<unknown>;
     try {
@@ -73,14 +79,19 @@ export function freshRead(read: () => Promise<unknown>, isHidden: () => boolean 
       if (cached) now();
     },
     now,
-    shown() {
-      if (due) now();
+    shown(always = false, settled?: () => void) {
+      if (isHidden() || (!due && !always)) return;
+      afterShow = settled;
+      clearTimeout(queued);
+      queued = undefined;
+      now();
     },
     stop() {
       clearTimeout(queued);
       clearTimeout(deadline);
       queued = deadline = undefined;
       due = again = busy = false;
+      afterShow = undefined;
       current++;
     },
   };
@@ -110,25 +121,27 @@ export function spaced(run: () => void, gapMs: number) {
 }
 
 /** A shown read reads again on each opening, after each notice that touches it, and when its answer turns by the clock. */
-export function useFreshRead(read: ChangeRead, q: { refetch: () => unknown; data: unknown; isFetching: boolean }, opts: { on?: boolean; key?: string } = {}): void {
+export function useFreshRead(read: ChangeRead, q: { refetch: () => unknown; data: unknown; isFetching: boolean }, opts: { on?: boolean; key?: string; readOnShow?: boolean; afterShow?: () => void; openIfIdle?: boolean } = {}) {
   const on = opts.on ?? true;
-  const key = opts.key;
+  const { key, readOnShow, afterShow, openIfIdle } = opts;
   const latest = useRef(q);
   latest.current = q;
   const [schedule] = useState(() => freshRead(async () => latest.current.refetch(), undefined, () => latest.current.data === undefined && latest.current.isFetching));
   useEffect(() => {
     if (!on) return;
-    schedule.opened(latest.current.data !== undefined);
-    const back = () => schedule.shown();
+    schedule.opened(latest.current.data !== undefined && (!openIfIdle || !latest.current.isFetching));
+    const back = () => schedule.shown(readOnShow, afterShow);
     document.addEventListener("visibilitychange", back);
     return () => {
       document.removeEventListener("visibilitychange", back);
       schedule.stop();
     };
-  }, [on, key, schedule]);
-  useChangeNotice(useCallback((n: unknown) => void (on && touches(n, read) && schedule.notice()), [on, read, schedule]));
+  }, [on, key, readOnShow, afterShow, openIfIdle, schedule]);
+  const notice = useCallback(() => { if (on) schedule.notice(); }, [on, schedule]);
+  useChangeNotice(useCallback((n: unknown) => { if (touches(n, read)) notice(); }, [notice, read]), { whileHidden: readOnShow });
   const wait = on ? turnDelay(timedOf(q.data)) : null;
   useEffect(() => {
     schedule.turnsIn(wait);
   }, [q.data, wait, schedule]);
+  return notice;
 }

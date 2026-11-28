@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
-import { PROJECTS_VIEWS, WRITES, rpcContract, type ProjectsViewPick, type ViewPrefBody, type ViewPrefs } from "../contract.ts";
+import { experimental_useRpcQuery, useRealtime } from "@get-bb/plugin-sdk/app";
+import { FOCUS_CHANNEL, PROJECTS_VIEWS, WRITES, rpcContract, type ProjectsViewPick, type ViewPrefBody, type ViewPrefs } from "../contract.ts";
 import { storage } from "./column-widths.ts";
 import { keepPref, type Outcome } from "./store.ts";
+import { useFreshRead } from "./fresh-read.ts";
 
-export const prefKey = (b: ViewPrefBody) => ("projectsView" in b ? "view" : `folds:${b.board}`);
+export const prefKey = (b: ViewPrefBody) => ("projectsView" in b ? "view" : "focusPick" in b ? `focus:${b.focusPick.slug}` : `folds:${b.board}`);
 
 const revOf = (result: unknown): number | null => {
   const rev = (result as { rev?: unknown } | null | undefined)?.rev;
@@ -88,8 +89,10 @@ export function foldWord(prefs: ViewPrefs | undefined, own: ReadonlyMap<string, 
   return prefs === undefined ? undefined : (prefs.boardFolds[board] ?? null);
 }
 
-export function useViewPrefs(): { prefs: ViewPrefs | undefined; own: ReadonlyMap<string, ViewPrefBody>; fetching: boolean; keep: (b: ViewPrefBody) => void } {
+export function useViewPrefs(afterShow?: () => void): { prefs: ViewPrefs | undefined; own: ReadonlyMap<string, ViewPrefBody>; fetching: boolean; keep: (b: ViewPrefBody) => void } {
   const q = experimental_useRpcQuery({ contract: rpcContract, method: "viewPrefs", input: null });
+  const notice = useFreshRead("viewPrefs", q, { on: !!afterShow, readOnShow: true, afterShow });
+  useRealtime(FOCUS_CHANNEL, notice);
   const own = useSyncExternalStore(writes.subscribe, writes.own, writes.own);
   const refetch = useRef(q.refetch);
   useEffect(() => {
@@ -100,7 +103,7 @@ export function useViewPrefs(): { prefs: ViewPrefs | undefined; own: ReadonlyMap
     // the SDK hands the read over unparsed: a server that stamps no revision sends none
     if (q.data) writes.read(q.data.rev);
   }, [q.data]);
-  const prefs = q.data ?? (q.error ? { projectsView: null, boardFolds: {}, rev: 0 } : undefined);
+  const prefs = q.data ?? (q.error ? { projectsView: null, boardFolds: {}, focus: [], rev: 0 } : undefined);
   const keep = useCallback((b: ViewPrefBody) => void writes.keep(b), []);
   return { prefs, own, fetching: q.isFetching, keep };
 }
@@ -126,10 +129,10 @@ export function saveViewCopy(v: ProjectsViewPick, store: Pick<Storage, "setItem"
   }
 }
 
-export type Opening = "waiting" | "copy:list" | "copy:board" | "done";
-export type OpenAt = "list" | "board" | "other";
+export type Opening = "waiting" | `copy:${ProjectsViewPick}` | "done";
+export type OpenAt = ProjectsViewPick | "other";
 
-/** Only the bare list moves; a link that opened the board, a project or an entry stays where it put the page. */
+/** Only the bare list moves; a link that opened the board, What's left, a project or an entry stays where it put the page. */
 export function openStep(o: Opening, k: { server: ProjectsViewPick | null | undefined; copy: ProjectsViewPick | null }, at: OpenAt): { next: Opening; move: ProjectsViewPick | null } {
   if (o === "done") return { next: o, move: null };
   const settled = k.server !== undefined;
@@ -137,10 +140,10 @@ export function openStep(o: Opening, k: { server: ProjectsViewPick | null | unde
   if (o === "waiting") {
     if (at !== "list") return { next: "done", move: null };
     if (word === null) return { next: o, move: null };
-    return { next: settled ? "done" : `copy:${word}`, move: word === "board" ? "board" : null };
+    return { next: settled ? "done" : `copy:${word}`, move: word !== "list" ? word : null };
   }
   if (!settled) return { next: o, move: null };
-  const put = o === "copy:board" ? "board" : "list";
+  const put = o.slice(5) as ProjectsViewPick;
   return { next: "done", move: at === put && word !== put ? word : null };
 }
 

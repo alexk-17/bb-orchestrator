@@ -1,4 +1,4 @@
-// The Projects tab as a command center (2026-11-16, the v2 row): what each project's row says, in one place and without
+// The Projects tab as a command center: what each project's row says, in one place and without
 // JSX, so node --test checks it. One state word, the most pressing first; wait lines in plain words, ending with their
 // source; at most two of them, the lead's own first, then the longest live one; the rest folded into "+N more waits".
 // Rows are ordered by attention: needs you, blocked, the longest wait, moving, the rest.
@@ -73,6 +73,8 @@ export function waitWords(w: SummaryWait, cos: string): [string, string] {
       return ["", l || "a deploy"];
     case "quota":
       return ["", l || "a quota"];
+    case "qa":
+      return [w.who ?? "QA", l];
     case "external":
       return [w.who ?? "", l || host(w.ref) || "something outside"];
     // live facts
@@ -145,7 +147,7 @@ const RANK = { urgent: 0, high: 1, normal: 2, low: 3 } as const;
 
 /**
  * By attention: needs you, blocked, the longest wait, moving, then the rest; then priority, then name. `forYou`: a
- * project with more for the owner than its own state says (its scoping children, Projects 2026-11-22) sorts as "you".
+ * project with more for the owner than its own state says (its scoping children) sorts as "you".
  */
 export function attentionOrder(lanes: Map<string, Lane[]>, now: number, forYou: (p: Project) => number = () => 0) {
   return (a: Project, b: Project) => {
@@ -196,7 +198,7 @@ export function chatPreview(d: Project["direct"]): { you: string; lead: string |
   const last = d?.messages.reduce<DirectMessage | null>((x, m) => (!x || m.at > x.at ? m : x), null);
   if (!d || !last) return null;
   const line = (s: string) => s.replace(/\s+/g, " ").trim();
-  // a message's screenshots (2026-11-17) count in the line; one that is only images says how many
+  // a message's screenshots count in the line; one that is only images says how many
   const n = last.images?.length ?? 0;
   const imgs = n ? `[${n === 1 ? "1 image" : `${n} images`}]` : "";
   return { you: [line(last.text), imgs].filter(Boolean).join(" "), lead: last.note ? line(last.note) : null, unread: d.unread };
@@ -257,7 +259,7 @@ export function outOfDateLine(p: Project): string | null {
 }
 
 /**
- * A quiet row's few words (2026-11-16, the owner: never "no status from the lead"): where its steps stand, then the
+ * A quiet row's few words, never "no status from the lead": where its steps stand, then the
  * latest finished thing and its age, or since when the lead idles; a contradicted status says so, as on a full row.
  */
 export function quietLine(p: Project, now: number): string {
@@ -281,9 +283,9 @@ export function quietWords(p: Project, now: number): string {
 
 /**
  * The row head: the lead's Pokémon (null with the setting off: a neutral avatar), its name, the project's type. With a
- * personas pack (2026-11-18) the lead is a person: no Pokémon, its title and name ("Pilot Vesna"). `shown`: whether the
+ * personas pack the lead is a person: no Pokémon, its title and name ("Pilot Vesna"). `shown`: whether the
  * head names the lead and its type at all (never with the setting off). `type` is the label's words: the person's own
- * specialty type when the pack gives one (the owner, 2026-11-18), else the project's. `accent` is the type every colour
+ * specialty type when the pack gives one, else the project's. `accent` is the type every colour
  * follows (the label's, the accents): always the project's, so a project keeps its colour whoever leads it.
  */
 export function leadHead(p: Project): { mon: string | null; name: string; type: string | null; accent: string | null; persona: AgentPersona | null; shown: boolean } {

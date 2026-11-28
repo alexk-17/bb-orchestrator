@@ -1,4 +1,4 @@
-// The work board's data (2026-11-23, SCOPE st-070570dd piece 1): each project's tasks (core/tasks.ts) with what is
+// The work board's data: each project's tasks (core/tasks.ts) with what is
 // attached to them, and each task's column, derived from the attachments by the rules and precedence contract.ts states
 // above workBoardSchema. No model, no UI: a read over the plugin's own records. readBoard never writes; settleColumns
 // (the engine's, after a publish and from the tick) logs each column change in task_moves.
@@ -34,8 +34,6 @@ export interface DeriveInput extends BoardAttachments {
 /** A task's column without a hand move, when it entered it (where known), and why. Precedence: contract.ts. */
 export function deriveColumn(x: DeriveInput): { column: BoardColumn; since: number | null; why: string } {
   if (x.state === "shipped") return { column: "shipped", since: x.shippedAt, why: "the lead marked it done" };
-  // a PR closed unmerged was superseded and counts for nothing; any other PR not merged (open, draft, or a state not
-  // known or never read) keeps the task from shipping by itself (the lead's call on the Codex review of b1d9fcb)
   const prs = x.prs.filter((p) => p.state !== "closed");
   const dl = x.deliverables.filter((d) => d.state !== "withdrawn");
   // a merged PR with a live thread on the task is not shipped yet: the thread is still at it until it is resolved
@@ -95,6 +93,75 @@ function hash53(s: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, "0");
 }
 
+/**
+ * Each PR's state, per URL: the newest of bb's readings (prs), a PR wait's gh reading (pr_readings) and the PR log (events).
+ * `thread` is who bb or the log last saw hold it, by `addressOf` (thread id to address).
+ */
+export function prStates(db: Db, addressOf: ReadonlyMap<string, string>): Map<string, Pr> {
+  const prs = new Map<string, Pr>();
+  const take = (p: Pr) => {
+    const cur = prs.get(p.url);
+    if (!cur) return void prs.set(p.url, p);
+    const newer = p.at >= cur.at ? p : cur;
+    const older = newer === p ? cur : p;
+    prs.set(p.url, { ...newer, number: newer.number ?? older.number, thread: cur.thread ?? p.thread, checks: newer.checks ?? older.checks, review: newer.review ?? older.review, attention: newer.attention ?? older.attention });
+  };
+  for (const r of db.prepare(`SELECT p.url, p.number, p.state, p.checks, p.attention, p.sig, p.seen_at, p.thread_id FROM prs p`).all() as {
+    url: string;
+    number: number | null;
+    state: string | null;
+    checks: string | null;
+    attention: string | null;
+    sig: string;
+    seen_at: number;
+    thread_id: string;
+  }[])
+    take({ url: prKey(r.url), number: r.number, state: r.state, checks: r.checks, review: reviewOf(r.sig), attention: r.attention, wait: null, at: r.seen_at, thread: addressOf.get(r.thread_id) ?? null, source: "orchestrator" });
+  for (const r of db.prepare(`SELECT url, number, state, checks, attention, sig, seen_at FROM pr_readings`).all() as {
+    url: string;
+    number: number | null;
+    state: string | null;
+    checks: string | null;
+    attention: string | null;
+    sig: string;
+    seen_at: number;
+  }[])
+    take({ url: prKey(r.url), number: r.number, state: r.state, checks: r.checks, review: reviewOf(r.sig), attention: r.attention, wait: null, at: r.seen_at, thread: null, source: "orchestrator" });
+  // the log's last state per URL (SQLite takes the bare columns from the MAX(at) row)
+  for (const r of db.prepare(`SELECT ref AS url, value AS state, note, address, MAX(at) AS at FROM events WHERE kind = 'pr' AND ref IS NOT NULL GROUP BY ref`).all() as {
+    url: string;
+    state: string | null;
+    note: string | null;
+    address: string | null;
+    at: number;
+  }[]) {
+    const url = prKey(r.url);
+    const cur = prs.get(url);
+    // the log has states only; a newer bb or gh reading (checks, review) of the same state wins
+    if (cur && (cur.at >= r.at || cur.state === r.state)) continue;
+    take({ url, number: r.note ? Number(r.note) || null : null, state: r.state, checks: null, review: null, attention: null, wait: null, at: r.at, thread: r.address, source: "orchestrator" });
+  }
+  return prs;
+}
+
+export function prHolderProject(address: string | null): string | null {
+  return address && /^(thread|lead):/.test(address) ? address.split(":")[1] ?? null : null;
+}
+
+export function liveUnfiledPrs(db: Db, prs: Iterable<Pr>, tasksOf: ReadonlyMap<string, string | null>, taskState: ReadonlyMap<string, string>, held: ReadonlySet<string>) {
+  const liveHolders = new Set((db.prepare(`SELECT address FROM agents WHERE retired_at IS NULL AND status NOT IN ('stopped', 'archived')`).all() as { address: string }[]).map((r) => r.address));
+  const unfiled: { project: string; pr: Pr }[] = [];
+  for (const pr of prs) {
+    if (held.has(pr.url) || (pr.state !== "open" && pr.state !== "draft") || !pr.thread) continue;
+    const project = prHolderProject(pr.thread);
+    if (!project || !liveHolders.has(pr.thread)) continue;
+    const state = taskState.get(tasksOf.get(pr.thread) ?? "");
+    if (state && state !== "dropped") continue;
+    unfiled.push({ project, pr });
+  }
+  return unfiled;
+}
+
 interface Gathered {
   projects: string[];
   status: Map<string, LeadStatus>;
@@ -137,56 +204,10 @@ function gather(db: Db, only: string | null, pick: (t: TaskRow) => boolean): Gat
     const live = r.retired_at === null && state !== "released";
     addr.set(r.address, { thread: { address: r.address, threadId: r.thread_id, state, live }, project: r.project });
   }
-  const liveHolders = new Set((db.prepare(`SELECT address FROM agents WHERE retired_at IS NULL AND status NOT IN ('stopped', 'archived')`).all() as { address: string }[]).map((r) => r.address));
   const tasksOf = addressTasks(db); // the one address rule the links use too (core/tasks.ts)
   const taskOfAddress = (a: string | null) => (a ? (tasksOf.get(a) ?? null) : null);
 
-  // PR state, per URL: the newest of bb's readings (prs), a PR wait's gh reading (pr_readings) and the PR log (events).
-  // `thread` here is who bb or the log last saw hold it, for Unfiled only: a task's PRs are its task_prs links.
-  const prs = new Map<string, Pr>();
-  const take = (p: Pr) => {
-    const cur = prs.get(p.url);
-    if (!cur) return void prs.set(p.url, p);
-    const newer = p.at >= cur.at ? p : cur;
-    const older = newer === p ? cur : p;
-    prs.set(p.url, { ...newer, number: newer.number ?? older.number, thread: cur.thread ?? p.thread, checks: newer.checks ?? older.checks, review: newer.review ?? older.review, attention: newer.attention ?? older.attention });
-  };
-  const projectOf = (address: string | null) => (address?.startsWith("thread:") || address?.startsWith("lead:") ? address.split(":")[1]! : null);
-  for (const r of db.prepare(`SELECT p.url, p.number, p.state, p.checks, p.attention, p.sig, p.seen_at, p.thread_id FROM prs p`).all() as {
-    url: string;
-    number: number | null;
-    state: string | null;
-    checks: string | null;
-    attention: string | null;
-    sig: string;
-    seen_at: number;
-    thread_id: string;
-  }[])
-    take({ url: prKey(r.url), number: r.number, state: r.state, checks: r.checks, review: reviewOf(r.sig), attention: r.attention, wait: null, at: r.seen_at, thread: addressOf.get(r.thread_id) ?? null, source: "orchestrator" });
-  for (const r of db.prepare(`SELECT url, number, state, checks, attention, sig, seen_at FROM pr_readings`).all() as {
-    url: string;
-    number: number | null;
-    state: string | null;
-    checks: string | null;
-    attention: string | null;
-    sig: string;
-    seen_at: number;
-  }[])
-    take({ url: prKey(r.url), number: r.number, state: r.state, checks: r.checks, review: reviewOf(r.sig), attention: r.attention, wait: null, at: r.seen_at, thread: null, source: "orchestrator" });
-  // the log's last state per URL (SQLite takes the bare columns from the MAX(at) row)
-  for (const r of db.prepare(`SELECT ref AS url, value AS state, note, address, MAX(at) AS at FROM events WHERE kind = 'pr' AND ref IS NOT NULL GROUP BY ref`).all() as {
-    url: string;
-    state: string | null;
-    note: string | null;
-    address: string | null;
-    at: number;
-  }[]) {
-    const url = prKey(r.url);
-    const cur = prs.get(url);
-    // the log has states only; a newer bb or gh reading (checks, review) of the same state wins
-    if (cur && (cur.at >= r.at || cur.state === r.state)) continue;
-    take({ url, number: r.note ? Number(r.note) || null : null, state: r.state, checks: null, review: null, attention: null, wait: null, at: r.at, thread: r.address, source: "orchestrator" });
-  }
+  const prs = prStates(db, addressOf);
   // the PR links (durable, one per PR and task; the tasks migration's seed settles the board before task_prs exists)
   const links = db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_prs'`).get()
     ? (db.prepare(`SELECT url, task, project, by, first_at FROM task_prs ORDER BY first_at, rowid`).all() as { url: string; task: string; project: string; by: string | null; first_at: number }[])
@@ -227,13 +248,8 @@ function gather(db: Db, only: string | null, pick: (t: TaskRow) => boolean): Gat
     pr.wait = prWait(pr);
     put(l.task, l.project, (a) => a.prs.push(pr));
   }
-  // Unfiled holds only what is live: an open or draft PR that no task (still open or shipped) holds, read by a live
-  // holder that is on no task (a retired thread's last reading of "open" is stale: nothing reads that PR any more)
-  for (const p of prs.values()) {
-    if (held.has(p.url) || (p.state !== "open" && p.state !== "draft") || !p.thread || !liveHolders.has(p.thread)) continue;
-    const t = taskOfAddress(p.thread);
-    if (filed(t) && taskState.get(t!) !== "dropped") continue; // its holder's task links it on bb's next reading
-    put(null, projectOf(p.thread), (a) => a.prs.push({ ...p, wait: prWait(p) }));
+  for (const { project, pr } of liveUnfiledPrs(db, prs.values(), tasksOf, taskState, held)) {
+    put(null, project, (a) => a.prs.push({ ...pr, wait: prWait(pr) }));
   }
   for (const r of db.prepare(`SELECT id, project, title, state, rev, updated_at, json FROM deliverables WHERE json_extract(json, '$.task') IS NOT NULL OR state IN ('review', 'changes')`).all() as {
     id: string;

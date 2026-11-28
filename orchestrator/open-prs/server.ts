@@ -4,11 +4,11 @@
 //
 // Kept in plugin storage (kv): each PR's summary and changed files, by its head sha, so neither is read or recomputed until
 // the head changes. CODEOWNERS and a repo's recent reviewers are kept in memory for six hours.
-// Fast first paint (2026-11-17): the last good read is kept in kv too (core's KeptSnapshot), loaded once at start and
+// Fast first paint: the last good read is kept in kv too (core's KeptSnapshot), loaded once at start and
 // served at once, marked with when it was checked, while a new read runs; the read never waits on GitHub.
-// Post (2026-11-17): with a Slack token, openPrsPrepare finds the channel and the mentions and keeps the exact message
+// Post: with a Slack token, openPrsPrepare finds the channel and the mentions and keeps the exact message
 // under the page's key; post(key) sends that message once (open-prs/slack.ts). The token stays here.
-// Review states and "since your last copy" (2026-11-18, from a contributor's public PR #4): each PR's state is judged at
+// Review states and "since your last copy": each PR's state is judged at
 // refresh (core's reviewState) and kept in the snapshot; each section's baseline is kept in kv (open-prs/copies.ts) and
 // moves only after a successful copy (copied) or post. A baseline PR that left the open list is looked up once a
 // refresh (the PR-wait read, at most 20), so the page says merged or closed only when GitHub does.
@@ -50,6 +50,8 @@ import { SlackError, slackPoster, type SlackFetch } from "./slack.ts";
 import { copyStore } from "./copies.ts";
 import { departedUrls, type CopiedPr, type Departed, type Section } from "../core/open-prs-copies.ts";
 import { orchHostContract } from "../host-contract.ts";
+import { NO_REVIEWERS, type Reviewers } from "../core/whats-left.ts";
+import { prKey } from "../core/tasks.ts";
 
 export interface OpenPrsSettings {
   githubLogin: string;
@@ -173,7 +175,7 @@ export function registerOpenPrs(bb: BbPluginApi, engine: Engine, settings: () =>
     const shown: KeptPr[] = withAgents.map(({ body: _b, branch: _br, author: _a, reviews: _r, requested: _q, agent, ...p }) => {
       const raw = withAgents.find((x) => x.url === p.url)!;
       const cands = asks(raw) ? keptCands(candidatesFor(files[p.url]?.files ?? [], areas.get(p.repo)?.area ?? null, login, {})) : [];
-      return { ...p, agent: agent ? { address: agent.address, role: agent.role, project: agent.project } : null, cands, queue: reviewState(raw, cands.map((c) => c.name)) };
+      return { ...p, agent: agent ? { address: agent.address, role: agent.role, project: agent.project } : null, cands, queue: reviewState(raw, cands.map((c) => c.name)), requested: raw.requested };
     });
     snap = { v: 1, login, at: now, more, prs: shown };
     // baseline PRs no longer open: merged, closed, or still open but missed by the search. A failed read is unconfirmed.
@@ -184,6 +186,25 @@ export function registerOpenPrs(bb: BbPluginApi, engine: Engine, settings: () =>
     }
     departed = { login, states };
     await bb.storage.kv.set(KEPT, snap).catch((e: unknown) => bb.log.warn(`open-prs: keeping the snapshot: ${redact(String(e))}`));
+  }
+
+  /** The login's kept read, and a new fetch started when one is due (never more often than prPollMinutes). */
+  async function current(login: string): Promise<KeptSnapshot | null> {
+    if (!snap || snap.login !== login) snap = parseKept(await keptSnapshot(), login) ?? snap;
+    const mine = snap && snap.login === login ? snap : null;
+    const pollMs = Math.max(0, settings().prPollMinutes) * 60_000;
+    const last = attempt?.login === login ? attempt.at : null;
+    if (dueToFetch({ hasSnapshot: !!mine, lastAttempt: last, now: Date.now(), pollMs })) kick(login);
+    return mine;
+  }
+
+  /** Requested reviewers per PR from the kept read (the login's own PRs; one kept before they were kept has none). */
+  async function reviewers(): Promise<Reviewers> {
+    const login = settings().githubLogin.trim().replace(/^@/, "");
+    if (!LOGIN_RE.test(login)) return NO_REVIEWERS;
+    const mine = await current(login);
+    if (!mine) return NO_REVIEWERS;
+    return { at: mine.at, byUrl: new Map(mine.prs.flatMap((p) => (p.requested ? [[prKey(p.url), p.requested] as const] : []))) };
   }
 
   /** Start a fetch unless one runs; the page hears OPEN_PRS_CHANNEL when it lands. */
@@ -263,11 +284,7 @@ export function registerOpenPrs(bb: BbPluginApi, engine: Engine, settings: () =>
       const base = { login, notes, pollMinutes: s.prPollMinutes, channel, excluded: excludedList, canPost: !!token(), more: false, fetchedAt: null, error: null, checking: false, prs: [], copied, departed: gone };
       if (!login) return { ...base, state: "unset" };
       if (!LOGIN_RE.test(login)) return { ...base, state: "error", error: "githubLogin is not a GitHub login." };
-      if (!snap || snap.login !== login) snap = parseKept(await keptSnapshot(), login) ?? snap;
-      const mine = snap && snap.login === login ? snap : null;
-      const pollMs = Math.max(0, s.prPollMinutes) * 60_000;
-      const last = attempt?.login === login ? attempt.at : null;
-      if (dueToFetch({ hasSnapshot: !!mine, lastAttempt: last, now: Date.now(), pollMs })) kick(login);
+      const mine = await current(login);
       const err = attempt?.login === login ? error : null; // another login's failure isn't this one's
       const checking = running !== null;
       if (!mine) return { ...base, state: err ? "error" : "loading", error: err, checking };
@@ -338,5 +355,5 @@ export function registerOpenPrs(bb: BbPluginApi, engine: Engine, settings: () =>
     await remember(login, section, prs);
     return null;
   };
-  return { readWait, readPathways, post, copied };
+  return { readWait, readPathways, post, copied, reviewers };
 }

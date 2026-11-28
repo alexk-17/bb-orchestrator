@@ -6,11 +6,11 @@ export type StepState = (typeof STEP_STATES)[number];
 export const WAIT_KINDS = ["owner", "pr", "thread", "ci", "external", "none"] as const;
 export type WaitKind = (typeof WAIT_KINDS)[number];
 /**
- * Kinds only the `waits` list carries: a named person who isn't the owner, another
- * project's lead, a deploy, a quota. The stored `waitingOn` keeps the six kinds above (one of these is written there as
+ * Kinds only the `waits` list carries: a named person who isn't the owner, another project's lead, a deploy, a quota, a
+ * PR's QA (a test slot or a QA run). The stored `waitingOn` keeps the six kinds above (one of these is written there as
  * external), so an older page or a rollback still reads it.
  */
-export const EXTRA_WAIT_KINDS = ["colleague", "lead", "deploy", "quota"] as const;
+export const EXTRA_WAIT_KINDS = ["colleague", "lead", "deploy", "quota", "qa"] as const;
 export const LIST_WAIT_KINDS = ["owner", "pr", "thread", "ci", "external", ...EXTRA_WAIT_KINDS] as const;
 export type ListWaitKind = (typeof LIST_WAIT_KINDS)[number];
 
@@ -79,7 +79,7 @@ export const statusParams = z.object({
     .preprocess(fromJson, z.union([waitIn, z.array(waitIn).max(20)]))
     .nullish()
     .describe(
-      `What you wait on now, one wait or a list of at most ${STATUS_CAPS.waits}: {kind: owner|pr|thread|ci|external|colleague|lead|deploy|quota|none, ref: a PR URL, thread address, card id or URL, ` +
+      `What you wait on now, one wait or a list of at most ${STATUS_CAPS.waits}: {kind: owner|pr|thread|ci|external|colleague|lead|deploy|quota|qa|none (qa: a PR waits on a test slot or a QA run; ref the PR), ref: a PR URL, thread address, card id or URL, ` +
         `label (at most ${STATUS_CAPS.label}), who: the person, the project of another lead, or a PR's reviewer (at most ${STATUS_CAPS.who})}; null or [] clears it`,
     ),
   blockers: z
@@ -303,6 +303,8 @@ export function waitTarget(w: { kind: ListWaitKind | WaitKind; ref: string | nul
       return w.label ?? "a deploy";
     case "quota":
       return w.label ?? "a quota";
+    case "qa":
+      return w.label ?? "QA";
     case "none":
       return null;
     case "owner":

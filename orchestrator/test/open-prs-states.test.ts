@@ -1,9 +1,3 @@
-// Open PRs' review states and "since your last copy" (2026-11-18, folded in from a contributor's public PR #4). Every
-// login, repo, handle and token here is made up. What these guard: the owner asks named people, in a team channel under
-// their own name, to review again or for the first time. So only people count (never a bot, never the author), a review
-// on an older commit is what makes a re-review, an approval GitHub still shows is never called current when the head
-// moved, and "what changed since your last copy" is measured from what was really copied or posted, never from a copy
-// or a post that failed.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
@@ -62,7 +56,6 @@ test("the Re-review ask says the PRs changed since they were reviewed, and asks 
   const p = { url: "https://github.com/acme-co/widgets/pull/7", title: "Spin it", repo: "acme-co/widgets", summary: "Spins.", candidates: [{ name: "rev-a", say: "@alpha.slack", owner: true, recent: 0 }] };
   const text = buildPrompt([p], 5, true);
   assert.match(text, /^This PR changed since it was reviewed:/);
-  // the owner (2026-11-18): they reviewed before, so the line asks them again rather than "suggesting" them
   assert.match(text, /\n\nReviewers to re-ask: @alpha\.slack$/);
   assert.doesNotMatch(text, /Suggested reviewers/);
   assert.deepEqual(mentionHandles(text), ["alpha.slack"], "the re-ask line's handles are still mentions");
@@ -74,7 +67,6 @@ test("the Re-review ask says the PRs changed since they were reviewed, and asks 
 // ---------------------------------------------------------------- the summary stays ours
 
 test("the summary is the author's own words, never a generated summary section further down", () => {
-  // on the owner's real PRs, preferring a Summary/What heading picked CodeRabbit's generated block 13 times in 38
   const body = "Fixes the widget's spin when the page reloads. Nothing else changes.\n\n<!-- generated -->\n## Summary by CodeRabbit\n\n* **New Features**\n  * Added spin.";
   assert.equal(extractSummary(body, "fix: spin"), "Fixes the widget's spin when the page reloads. Nothing else changes.");
 });
@@ -125,7 +117,6 @@ test("the change header: at most six PRs then a count; nothing when nothing chan
   assert.equal(h[7], "• 2 more changed PRs");
   assert.equal(changeHeader([]), "");
   assert.equal(withChanges("ASK", null), "ASK", "no baseline, or the box unticked: the ask alone");
-  // the owner (2026-11-18): a message never opens with "Since the last copy: no changes."
   assert.equal(withChanges("ASK", []), "ASK", "nothing changed: the ask alone");
 });
 
@@ -222,8 +213,6 @@ test("the page keeps a baseline only after the clipboard took the copy, and the 
 });
 
 test("Post, its ticks and the review ask sit in a dialog over the list, so opening it can't move the list (source)", () => {
-  // the owner (2026-11-18): "when you click 'post a code review,' the checkboxes come up then. it's just too much to
-  // scroll". The browser check is test/e2e/open-prs-post.mjs; this keeps the page from growing an inline block again.
   const src = readFileSync(new URL("../app/open-prs.tsx", import.meta.url), "utf8");
   const post = src.slice(src.indexOf("function Post("), src.indexOf("function PostConfirm("));
   assert.match(post, /return \(\s*<Dialog open /, "Post draws only a Dialog");
@@ -252,7 +241,7 @@ const raw = (n: number, o: Record<string, unknown> = {}) => ({
   url: `${GH}${n}`, number: n, title: `PR ${n}`, body: "Spins it.", repo: "acme-co/widgets", draft: false, updatedAt: "2026-01-02T03:04:05Z", branch: `b${n}`, sha: `s${n}`,
   reviewDecision: "REVIEW_REQUIRED", mergeable: "MERGEABLE", mergeState: "BLOCKED", checks: "SUCCESS", approvedBy: [], required: 1, author: "dev-one", reviews: [], requested: [], ...o,
 });
-async function readServer(o: { host?: (m: string, i: any) => Promise<any>; seed?: Record<string, unknown> } = {}) {
+async function readServer(o: { host?: (m: string, i: any) => Promise<any>; seed?: Record<string, unknown>; publish?: () => void } = {}) {
   const { registerOpenPrs } = await import("../open-prs/server.ts");
   const handlers: Record<string, (i: any) => Promise<any>> = {};
   const kv = memKv();
@@ -262,11 +251,11 @@ async function readServer(o: { host?: (m: string, i: any) => Promise<any>; seed?
     sdk: { hosts: { list: async () => [{ id: "h1", type: "persistent", lifecycle: { phase: "active" }, status: "connected" }] }, threads: { get: async () => null } },
     storage: { kv },
     rpc: { register: (_c: unknown, h: any) => Object.assign(handlers, h) },
-    realtime: { publish: () => {} },
+    realtime: { publish: o.publish ?? (() => {}) },
     log: { warn: () => {}, info: () => {} },
   };
   const settings = { githubLogin: "dev-one", reviewChannel: "", reviewExcludedProjects: "", slackHandleMap: JSON.stringify({ "Rev-A": "alpha.slack" }), prPollMinutes: 5 };
-  registerOpenPrs(bb, { agents: () => [], prByUrl: () => null } as any, () => settings);
+  const api = registerOpenPrs(bb, { agents: () => [], prByUrl: () => null } as any, () => settings);
   const read = async () => {
     for (let i = 0; i < 100; i++) {
       const v = await handlers.openPrs!(null);
@@ -275,7 +264,7 @@ async function readServer(o: { host?: (m: string, i: any) => Promise<any>; seed?
     }
     throw new Error("the read never landed");
   };
-  return { read, view: () => handlers.openPrs!(null) };
+  return { read, view: () => handlers.openPrs!(null), api };
 }
 
 test("the server's read: states and their people through the owner's map, candidates for a failing first review, departed PRs only as GitHub says", async () => {
@@ -312,4 +301,51 @@ test("a snapshot kept before the review states still paints at once, with no sta
   const v = await s.view();
   assert.equal(v.state, "ok");
   assert.deepEqual([v.prs[0].state, v.prs[0].stateWho, v.prs[0].sha], [null, [], ""]);
+});
+
+test("reviewers alone requests a snapshot only when due", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  let fetches = 0;
+  let published: () => void;
+  const notice = () => new Promise<void>((resolve) => { published = resolve; });
+  let landed = notice();
+  const s = await readServer({
+    publish: () => published(),
+    host: async (m) => {
+      if (m === "prs.open") {
+        fetches++;
+        return { prs: [raw(1, { requested: ["rev-a", "rev-b"] }), raw(2)], more: false };
+      }
+      if (m === "prs.files") return { sha: "s", files: [] };
+      if (m === "prs.area") return { codeowners: "", recent: [] };
+      throw new Error(m);
+    },
+  });
+  assert.deepEqual([...(await s.api.reviewers()).byUrl], [], "nothing read yet: no names, never a guess");
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(fetches, 1);
+  await landed;
+  const r = await s.api.reviewers();
+  assert.deepEqual([...r.byUrl], [[`${GH}1`, ["rev-a", "rev-b"]], [`${GH}2`, []]]);
+  assert.equal(typeof r.at, "number");
+  await s.api.reviewers();
+  assert.equal(fetches, 1);
+  t.mock.timers.tick(5 * 60_000 - 1);
+  assert.equal((await s.api.reviewers()).at, r.at);
+  assert.equal(fetches, 1);
+  t.mock.timers.tick(1);
+  landed = notice();
+  assert.equal((await s.api.reviewers()).at, r.at);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  assert.equal(fetches, 2);
+  await landed;
+  assert.equal((await s.api.reviewers()).at, Date.now());
+});
+
+test("a snapshot kept before reviewer names were kept gives no names; a malformed one is no snapshot", async () => {
+  const pr = { url: `${GH}1`, number: 1, title: "PR 1", repo: "acme-co/widgets", draft: false, updatedAt: "2026-01-02T03:04:05Z", approvedBy: [], summary: "Spins it.", agent: null, cands: [] };
+  const old = await readServer({ seed: { "openPrs.snapshot.v1": { v: 1, login: "dev-one", at: 1, more: false, prs: [pr] } } });
+  assert.deepEqual(await old.api.reviewers(), { at: 1, byUrl: new Map() });
+  const bad = await readServer({ seed: { "openPrs.snapshot.v1": { v: 1, login: "dev-one", at: 1, more: false, prs: [{ ...pr, requested: "rev-a" }] } } });
+  assert.equal((await bad.api.reviewers()).at, null);
 });

@@ -4,7 +4,7 @@ import { usePaneId } from "./key-state.ts";
 import { Fragment, useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import type { z } from "zod";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { WRITES, type Agents, type Board, type Deliverables, type NeedsYou, type Projects, type Scope, type archiveProjectBody, type directMessageBody, type holdBody, type priorityBody, type projectModeBody, type roleStartBody, type startLeadBody } from "../contract.ts";
+import { PROJECTS_VIEWS, WRITES, type ProjectsViewPick, type Agents, type Board, type Deliverables, type NeedsYou, type Projects, type Scope, type archiveProjectBody, type directMessageBody, type holdBody, type priorityBody, type projectModeBody, type roleStartBody, type startLeadBody } from "../contract.ts";
 import { ASK_STATUS_TEXT, FILTERS, FILTER_WORD, attentionOrder, isQuiet, leadHead, matches, statusStale, waitLine, type Filter } from "./command-center.ts";
 import { ccCss } from "./cc-lines.tsx";
 import { INLINE_LINK, ProjectRefs, RefsContext, refCss, type SharedRefs } from "./ref-text.tsx";
@@ -44,6 +44,7 @@ import { pinsCss } from "./pins.tsx";
 import { BoardView, type BoardPlace } from "./work-board.tsx";
 import { BoardSince, MovedChip } from "./board-since.tsx";
 import { openStep, saveViewCopy, useProjectsView, type OpenAt, type Opening } from "./view-pref.ts";
+import { WhatsLeftView } from "./whats-left.tsx";
 
 type Query = { data: Projects | undefined; error: { message: string } | null; refetch: () => Promise<void> };
 type Project = Projects[number];
@@ -604,6 +605,8 @@ export function ProjectsView({
   accents,
   board = null,
   onBoard = () => {},
+  left = false,
+  onLeft = () => {},
 }: {
   q: Query;
   refetchAll: () => void;
@@ -625,6 +628,8 @@ export function ProjectsView({
   accents: ReadonlyMap<string, string | null>;
   board?: BoardPlace | null;
   onBoard?: (place: BoardPlace | null, how?: "push" | "replace") => void;
+  left?: boolean;
+  onLeft?: (how?: "push" | "replace") => void;
 }) {
   useGate();
   const { ownerName, cosTitle } = useIdentity();
@@ -650,40 +655,42 @@ export function ProjectsView({
   const wide = isWide(width);
   const kept = useProjectsView();
   const [opening, setOpening] = useState<Opening>("waiting");
-  const at: OpenAt = board ? (board.project === null && board.task === null ? "board" : "other") : !detail && !picked && !scopeOpen && !pathwaysOpen ? "list" : "other";
+  const at: OpenAt = left ? "left" : board ? (board.project === null && board.task === null ? "board" : "other") : !detail && !picked && !scopeOpen && !pathwaysOpen ? "list" : "other";
   const step = openStep(opening, kept, at);
-  const toBoard = step.move === "board" && at === "list";
+  const toBoard = !!step.move && step.move !== "list" && at === "list";
+  const goTo = (v: ProjectsViewPick, how?: "push" | "replace") => (v === "left" ? onLeft(how) : onBoard(v === "board" ? { project: null, task: null } : null, how));
   // after this mount's effects: the app's own, in a parent, settles the URL first, and a move made before it would be undone
   useEffect(() => {
     if (step.next === opening && !step.move) return;
     const t = setTimeout(() => {
       setOpening(step.next);
       if (step.next === "done" && kept.server && kept.server !== kept.copy) saveViewCopy(kept.server);
-      if (step.move) onBoard(step.move === "board" ? { project: null, task: null } : null, "replace");
+      if (step.move) goTo(step.move, "replace");
     });
     return () => clearTimeout(t);
   }, [opening, step.next, step.move]);
   // only the list's root fits the pane ([data-fits-pane]): the board and web project page return before it
-  const listShown = !toBoard && !board && !!q.data && !(detail && !phone && q.data.some((p) => p.slug === detail));
+  const listShown = !toBoard && !left && !board && !!q.data && !(detail && !phone && q.data.some((p) => p.slug === detail));
   usePaneFits(wide && listShown);
   const now = useMinute();
   const busy = gate.lock !== null;
   useEffect(() => {
     if (phone || scopeOpen || (picked && !wide)) document.querySelector(`${here} [data-projects-width]`)?.closest(".orch-pane__scroll")?.scrollTo({ top: 0 });
   }, [detail, scopeOpen, phone, picked]);
+  const shownView: ProjectsViewPick = left ? "left" : board ? "board" : "list";
   const switcher = (
     <ToggleGroup
       type="single"
       variant="outline"
       size="sm"
       aria-label="View"
-      data-projects-view={board ? "board" : "list"}
-      value={board ? "board" : "list"}
+      data-projects-view={shownView}
+      value={shownView}
       onValueChange={(v) => {
-        const to = v === "board" || v === "list" ? v : board ? "board" : "list";
+        const to = (PROJECTS_VIEWS as readonly string[]).includes(v) ? (v as ProjectsViewPick) : shownView;
         setOpening("done");
         kept.pick(to);
-        if ((to === "board") !== !!board) onBoard(to === "board" ? { project: null, task: null } : null);
+        if (to !== shownView) goTo(to);
       }}
     >
       <ToggleGroupItem value="list" data-view-pick="list">
@@ -692,9 +699,18 @@ export function ProjectsView({
       <ToggleGroupItem value="board" data-view-pick="board">
         Board
       </ToggleGroupItem>
+      <ToggleGroupItem value="left" data-view-pick="left">
+        What's left
+      </ToggleGroupItem>
     </ToggleGroup>
   );
   if (toBoard) return null;
+  if (left)
+    return (
+      <div className="orch-cc tab pb-8" data-phone={phone || undefined} data-projects-tab="" data-layout="left">
+        <WhatsLeftView switcher={switcher} projects={q.data} onTask={(project, task) => onBoard({ project, task })} />
+      </div>
+    );
   if (board)
     return (
       <div className="orch-cc tab pb-8" data-phone={phone || undefined} data-projects-tab="" data-layout="board">

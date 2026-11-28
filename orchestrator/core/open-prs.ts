@@ -1,4 +1,4 @@
-// The Open PRs tab's logic (2026-11-16): the owner's open PRs across repos, which of them need review, a plain-words
+// The Open PRs tab's logic: the owner's open PRs across repos, which of them need review, a plain-words
 // summary per PR read from its body, suggested reviewers, and the one block of text the owner pastes in the code-review
 // channel. Pure: the host entry (gh), the server and the page all import it, so the prompt block, the Post preview, what
 // Confirm copies and the dry-run are one function's output.
@@ -30,7 +30,7 @@ export const CODEOWNERS_PATHS = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEO
 const WAIT_FIELDS = "url,number,state,isDraft,reviewDecision,statusCheckRollup,mergeable,mergeStateStatus,headRefOid";
 const PATHWAYS_FIELDS = "url,number,title,state,isDraft,createdAt,baseRefName,headRefOid,commits,reviews,reviewDecision,statusCheckRollup,mergeable,mergeStateStatus";
 /** What the search can't return about an open PR: review, checks, merge state, branches, body. */
-// author and reviewRequests (2026-11-18): the review states read who wrote it and who was asked; gh pages reviews in full
+// author and reviewRequests: the review states read who wrote it and who was asked; gh pages reviews in full
 const VIEW_FIELDS = "url,body,isDraft,headRefName,headRefOid,baseRefName,reviewDecision,mergeable,mergeStateStatus,statusCheckRollup,reviews,author,reviewRequests";
 
 const must = (ok: boolean, what: string, v: unknown) => {
@@ -131,7 +131,6 @@ const enumOf = (v: unknown): string | null => (typeof v === "string" && v.trim()
  * Bots among review authors. gh gives a review's author only as a login (GraphQL's Bot type is gone), so a bot is a
  * login ending in [bot], or one of GitHub's own reviewer apps that don't.
  */
-// coderabbitai (2026-11-18): gh prints CodeRabbit's reviews under the bare login, so its approval counted as a person's
 const BOT_LOGINS = new Set(["copilot-pull-request-reviewer", "copilot", "github-actions", "coderabbitai", "dependabot", "renovate"]);
 export const isBot = (login: string): boolean => login.toLowerCase().endsWith("[bot]") || BOT_LOGINS.has(login.toLowerCase());
 
@@ -266,7 +265,7 @@ export function parseRepoArea(codeowners: string | null, merged: Json): RepoArea
   return { codeowners, recent };
 }
 
-// ---------------------------------------------------------------- PR waits read through gh (2026-11-17)
+// ---------------------------------------------------------------- PR waits read through gh
 //
 // A PR wait whose PR no live environment's bb reading covered in a pass reads its own PR by URL, so a wait on anyone's
 // PR can fire. The reading is put in bb's PR-status shape, so the engine's one rule for each condition decides.
@@ -387,12 +386,6 @@ export function fullyApproved(pr: Pick<RawPr, "reviewDecision" | "approvedBy" | 
 export function needsReview(pr: Pick<RawPr, "draft" | "reviewDecision" | "approvedBy" | "required" | "checks">): boolean {
   return !pr.draft && !fullyApproved(pr) && ciOf(pr.checks) !== "fail";
 }
-
-// ---------------------------------------------------------------- the review states (2026-11-18)
-//
-// Three states beside Needs review, from a contributor's review queue (folded in from public PR #4): a first review (no
-// person has reviewed it yet), a re-review (someone's latest review is on an older head commit), and approved on this
-// head. Only people count: bots (isBot) and the PR's author never do. A comment after an approval doesn't take it back.
 
 export type ReviewState = "first" | "rereview" | "approved";
 export interface Queue {
@@ -731,13 +724,13 @@ export const promptTitle = (title: string, repo: string): string => noBareRefs(t
  * The text the owner pastes, written as Slack shows it: each PR as its title in bold, its full URL on its own line
  * (Slack links a bare URL, and the URL stays readable) and a one-bullet summary; then the suggested reviewers (from
  * these PRs only, mapped ones as @handle). Empty when no PR is given. The preview, the HTML flavour and the copy are
- * all this string, through slackLines (2026-11-16 rev 2).
+ * all this string, through slackLines.
  */
 export function buildPrompt(prs: PromptPr[], max = 5, again = false): string {
   if (prs.length === 0) return "";
   const blocks = prs.map((p) => `*${promptTitle(p.title, p.repo) || p.url}*\n${p.url}\n• ${noBareRefs(p.summary, p.repo).replace(/\s+/g, " ").trim()}`);
   const who = suggestReviewers(prs, max).map((c) => c.say);
-  // again (2026-11-18): the Re-review filter's ask, to the people whose review is on an older head
+  // again: the Re-review filter's ask, to the people whose review is on an older head
   const head = again
     ? prs.length === 1 ? "This PR changed since it was reviewed:" : `These ${prs.length} PRs changed since they were reviewed:`
     : prs.length === 1 ? "This PR is ready for review:" : `These ${prs.length} PRs are ready for review:`;
@@ -745,7 +738,7 @@ export function buildPrompt(prs: PromptPr[], max = 5, again = false): string {
 }
 
 export const REVIEWERS_LEAD = "Suggested reviewers: ";
-/** Re-review's people line (2026-11-18, the owner's layout feedback): they reviewed before, so they are asked again. */
+/** Re-review's people line: they reviewed before, so they are asked again. */
 export const REASK_LEAD = "Reviewers to re-ask: ";
 /** The lines whose @handles are mentions: the people lines, and no other (a title's "@" stays text). */
 const isPeopleLine = (line: string) => line.startsWith(REVIEWERS_LEAD) || line.startsWith(REASK_LEAD);
@@ -813,7 +806,7 @@ export function slackHtml(lines: SlackLine[]): string {
   return lines.map((l) => l.toks.map(tok).join("")).join("<br>");
 }
 
-// ---------------------------------------------------------------- the posted message (2026-11-17)
+// ---------------------------------------------------------------- the posted message
 
 /** The @handles a Post would mention: the reviewers line's mention tokens, without "@". */
 export const mentionHandles = (text: string): string[] => [...new Set(slackLines(text).flatMap((l) => l.toks.filter((t) => t.kind === "mention").map((t) => t.raw.slice(1))))];
@@ -870,10 +863,10 @@ export function dueToFetch(s: { hasSnapshot: boolean; lastAttempt: number | null
   return s.now - s.lastAttempt >= gap;
 }
 
-// ---------------------------------------------------------------- the kept snapshot (2026-11-17)
+// ---------------------------------------------------------------- the kept snapshot
 //
 // The last good read is kept in plugin storage, so a restart (an install, a reload) shows the PRs at once, marked with
-// when they were checked, while a new read runs: the owner measured 18-21 s of an empty tab after each install. Only
+// when they were checked, while a new read runs, instead of an empty tab for the whole first read. Only
 // what the page shows is kept (no PR bodies, no changed files): each PR's suggested reviewers are kept as computed,
 // without their @handle, which the read adds from the current slackHandleMap.
 
@@ -881,9 +874,10 @@ export const KEPT_VERSION = 1;
 /** One PR as kept: the fields the read shows and needsReview judges, its summary, its agent and its candidates. */
 export interface KeptPr extends Omit<RawPr, "body" | "branch" | "sha" | "author" | "reviews" | "requested"> {
   summary: string;
-  // the review states (2026-11-18): optional, so a snapshot kept before them still loads (no state until the next read)
+  // optional, so an older kept snapshot still loads (no state or reviewer names until the next read)
   sha?: string;
   queue?: Queue;
+  requested?: string[];
   agent: { address: string; role: string; project: string | null } | null;
   cands: Omit<Candidate, "say">[];
 }
@@ -901,7 +895,8 @@ const keptPrOk = (v: unknown): boolean => {
   const a = p.agent === null ? true : isStr(obj(p.agent).address) && isStr(obj(p.agent).role);
   return (
     isStr(p.url) && PR_URL_RE.test(p.url) && typeof p.number === "number" && isStr(p.title) && isStr(p.repo) && isStr(p.updatedAt) && typeof p.draft === "boolean" &&
-    Array.isArray(p.approvedBy) && p.approvedBy.every(isStr) && isStr(p.summary) && Array.isArray(p.cands) && p.cands.every((c) => isStr(obj(c).name)) && a
+    Array.isArray(p.approvedBy) && p.approvedBy.every(isStr) && isStr(p.summary) && Array.isArray(p.cands) && p.cands.every((c) => isStr(obj(c).name)) && a &&
+    (p.requested === undefined || (Array.isArray(p.requested) && p.requested.every(isStr)))
   );
 };
 

@@ -1,8 +1,3 @@
-// A screen's change-notice listener, paused while the page is in the background (lag fix, 2026-11-24). A hidden page
-// (another bb tab, a minimised window, a phone's app in the background) refetched on every notice like a visible one,
-// so each open client cost the server its reads. While hidden, the notices are only gathered; when the page is shown
-// again the listener gets them once, as one notice (change-notice.ts mergeNotices). The rail badge's reads are the
-// exception (whileHidden): the owner watches that badge from bb's other pages.
 import { useCallback, useEffect, useRef } from "react";
 import { useRealtime } from "@get-bb/plugin-sdk/app";
 import { CHANGED_CHANNEL } from "../contract.ts";

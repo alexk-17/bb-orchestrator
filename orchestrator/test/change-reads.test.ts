@@ -8,7 +8,7 @@ import plugin from "../server.ts";
 import { Engine } from "../core/engine.ts";
 import { BB, DERIVED, KNOWN_TABLES, LIVE, NEXT_MOVES, OWNER_MAIL, READS, STATUS, touches, type ChangeRead, type DerivedTable } from "../change-notice.ts";
 import { statusParams } from "../core/status.ts";
-import { WRITES } from "../contract.ts";
+import { FOCUS_CHANNEL, FOCUS_MAX, WRITES, type ViewPrefs, type WhatsLeft } from "../contract.ts";
 import { ChangeTables, DerivedTables, recordWrites } from "../core/write-log.ts";
 import { pr, seedBusy } from "./fixtures/busy-seed.ts";
 import { withinKinds } from "./fixtures/derived-sql.ts";
@@ -26,7 +26,7 @@ const readTables = (sql: string) => [...sql.replace(/\s+/g, " ").matchAll(/\b(?:
 
 type Handler = (input: unknown, ctx?: unknown) => unknown;
 
-async function host(opts: { batchInbox?: boolean; kv?: unknown } = {}) {
+async function host(opts: { batchInbox?: boolean; kv?: unknown; githubLogin?: string; hostCall?: (method: string) => unknown } = {}) {
   const root = mkdtempSync(join(tmpdir(), "orch-reads-"));
   roots.push(root);
   const projects = join(root, "projects");
@@ -77,11 +77,15 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown } = {}) {
   };
   const noop: any = new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : noop), apply: () => noop });
   const sdk: any = { threads };
+  if (opts.hostCall) {
+    sdk.hosts = { list: async () => [{ id: "host-1", type: "persistent", lifecycle: { phase: "active" }, status: "connected" }] };
+  }
   let handlers: Record<string, Handler> = {};
   const events = new Map<string, (p: any) => unknown>();
   const routes = new Map<string, (c: any) => Promise<any>>();
   const services = new Map<string, { start: (s: AbortSignal) => Promise<void> }>();
   const notices: unknown[] = [];
+  const focusNotices: unknown[] = [];
   const tools = new Map<string, any>();
   const settingsChange: ((v: any) => void)[] = [];
   let settingsValues: any = {};
@@ -95,7 +99,10 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown } = {}) {
             define: (schema: Record<string, { default: unknown }>) => {
               const v: any = Object.fromEntries(Object.entries(schema).map(([key, d]) => [key, d.default]));
               Object.assign(v, { stateDir: join(root, "state"), projectsDir: projects, memoryConfig: "", diskPath: root, ownerName: "Robin", batchInbox: opts.batchInbox ?? false });
-              if ("ownerName" in schema) settingsValues = v;
+              if ("ownerName" in schema) {
+                if (opts.githubLogin) v.githubLogin = opts.githubLogin;
+                settingsValues = v;
+              }
               return { get: async () => v, onChange: (f: (v: any) => void) => settingsChange.push(f), values: v };
             },
           };
@@ -103,8 +110,9 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown } = {}) {
         if (k === "rpc") return { register: (_c: unknown, h: Record<string, Handler>) => void (handlers = { ...handlers, ...h }), experimental_invalidate: () => {}, experimental_invalidateAll: () => {}, experimental_whileWatched: () => {} };
         if (k === "events") return { on: (n: string, f: (p: any) => unknown) => events.set(n, f) };
         if (k === "http") return { route: (m: string, p: string, f: (c: any) => Promise<any>) => routes.set(`${m} ${p}`, f), experimental_websocket: () => {} };
-        if (k === "realtime") return { publish: (ch: string, p: unknown) => ch === "changed" && notices.push(p), subscribe: noop };
+        if (k === "realtime") return { publish: (ch: string, p: unknown) => ch === "changed" ? notices.push(p) : ch === FOCUS_CHANNEL ? focusNotices.push(p) : undefined, subscribe: noop };
         if (k === "background") return { service: (n: string, s: { start: (s: AbortSignal) => Promise<void> }) => services.set(n, s) };
+        if (k === "hosts" && opts.hostCall) return { experimental_client: () => ({ call: async (method: string) => opts.hostCall!(method) }) };
         if (k === "sdk") return sdk;
         if (k === "agents") return new Proxy({ registerTool: (t: { name: string }) => void tools.set(t.name, t) }, { get: (a: any, n) => a[n] ?? noop });
         if (k === "log") return { info: () => {}, warn: (m: string) => void warnings.push(m), error: () => {}, debug: () => {} };
@@ -153,7 +161,7 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown } = {}) {
     const r = await t.execute(t.parameters.parse(raw), { threadId });
     return { ok: !r.isError, text: r.content[0]!.text as string };
   };
-  return { raw, reads, sqls, seeded, seedEngine, seedNotice, sdkCalls, warnings, slowThreads, prompts, read, events, post, tool, notices, announce, quiet, calm, stop, settingsChange, settingsValues: () => settingsValues };
+  return { raw, reads, sqls, seeded, seedEngine, seedNotice, sdkCalls, warnings, slowThreads, prompts, read, events, post, tool, notices, focusNotices, announce, quiet, calm, stop, settingsChange, settingsValues: () => settingsValues };
 }
 
 const INPUTS: Record<ChangeRead, unknown> = {
@@ -178,6 +186,7 @@ const INPUTS: Record<ChangeRead, unknown> = {
   workBoard: { since: 0, project: null },
   boardSince: { since: 0, project: null },
   viewPrefs: null,
+  whatsLeft: { projects: ["kite-app"] },
 };
 
 const inputOf = (h: { raw: unknown }, m: ChangeRead) => {
@@ -188,7 +197,7 @@ const inputOf = (h: { raw: unknown }, m: ChangeRead) => {
 
 for (const batchInbox of [false, true])
 test(`every read reads only the tables its READS entry declares${batchInbox ? " (batched inbox on)" : ""}`, async () => {
-  const h = await host({ batchInbox });
+  const h = await host({ batchInbox, kv: { get: async () => ({ focus: ["kite-app"], looks: { "kite-app": { since: 0, seen: 0, shownAt: 0 } } }) } });
   const missing: string[] = [];
   for (const m of Object.keys(READS) as ChangeRead[]) {
     const declared = READS[m];
@@ -556,21 +565,21 @@ test("which change refetches which read", () => {
   assert.deepEqual(touched({ tables: null }), Object.keys(READS));
   assert.deepEqual(touched({ tables: [] }), ["projectBook"], "Delivered's file lists read again on each opening, not on every notice");
   assert.deepEqual(touched({ tables: ["outputs"] }), reads("outputs"));
-  assert.deepEqual(touched({ tables: [STATUS] }), reads("needsYou", "board", "projects", "agents", "scope", "projectHistory", "workBoard"));
+  assert.deepEqual(touched({ tables: [STATUS] }), reads("needsYou", "board", "projects", "agents", "scope", "projectHistory", "workBoard", "whatsLeft"));
   assert.deepEqual(touched({ tables: ["deliverables"] }), reads("projects", "scope", "deliverables", "deliverable", "deliverableIndex", "deliverableFolders", "feed", "feedThread", "workBoard", "boardSince"));
-  assert.deepEqual(touched({ tables: ["decisions"] }), reads("needsYou", "board", "projects", "scope", "projectHistory", "feed", "feedThread", "workBoard", "boardSince"));
+  assert.deepEqual(touched({ tables: ["decisions"] }), reads("needsYou", "board", "projects", "scope", "projectHistory", "feed", "feedThread", "workBoard", "boardSince", "whatsLeft"), "an owner card on a PR is its wait");
   assert.deepEqual(touched({ tables: [BB] }), reads("needsYou", "agents", "scope", "feed"));
   assert.deepEqual(touched({ tables: ["items"] }), reads("board", "projects", "directHistory", "projectHistory", "feedLeftOut"), "mail: Delivered only on a next move's, the Feed's list only on the owner's");
   assert.deepEqual(touched({ tables: ["inbox_entries"] }), reads());
   assert.deepEqual(touched({ tables: [NEXT_MOVES] }), reads("deliverables", "deliverable"));
   assert.deepEqual(touched({ tables: [OWNER_MAIL] }), reads("feed", "feedThread"), "an open conversation shows the owner's mail too");
-  assert.deepEqual(touched({ tables: ["prs"] }), reads("needsYou", "board", "projects", "agents", "scope", "deliverables", "deliverable", "projectHistory", "workBoard", "boardSince"));
+  assert.deepEqual(touched({ tables: ["prs"] }), reads("needsYou", "board", "projects", "agents", "scope", "deliverables", "deliverable", "projectHistory", "workBoard", "boardSince", "whatsLeft"));
   assert.deepEqual(touched({ tables: ["xp"] }), reads("board", "projects", "agents"), "Delivered shows a lead's persona, which no XP changes");
-  assert.deepEqual(touched({ tables: ["pr_readings"] }), reads("board", "workBoard", "boardSince"), "a PR read merged can ship a card off the board, and its count with it");
-  assert.deepEqual(touched({ tables: ["tasks", "task_moves"] }), reads("workBoard", "boardSince"));
-  assert.deepEqual(touched({ tables: ["task_prs"] }), reads("workBoard", "boardSince"));
+  assert.deepEqual(touched({ tables: ["pr_readings"] }), reads("board", "workBoard", "boardSince", "whatsLeft"), "a PR read merged can ship a card off the board, and its count with it, and moves it to What's left's merged line");
+  assert.deepEqual(touched({ tables: ["tasks", "task_moves"] }), reads("workBoard", "boardSince", "whatsLeft"));
+  assert.deepEqual(touched({ tables: ["task_prs", "task_pr_owners"] }), reads("workBoard", "boardSince", "whatsLeft"));
   assert.deepEqual(touched({ tables: ["task_moves"] }), reads("boardSince"));
-  assert.deepEqual(touched({ tables: [STATUS, LIVE] }), reads("needsYou", "board", "projects", "agents", "scope", "deliverables", "deliverable", "projectHistory", "feed", "feedThread", "workBoard"));
+  assert.deepEqual(touched({ tables: [STATUS, LIVE] }), reads("needsYou", "board", "projects", "agents", "scope", "deliverables", "deliverable", "projectHistory", "feed", "feedThread", "workBoard", "whatsLeft"));
 });
 
 test("mail between agents moves the Feed's count and leaves its list; the owner's mail, its answer and its receipt refetch the list", async (tc) => {
@@ -654,23 +663,23 @@ test("the viewer's pick of Board and a board's folds are kept by the plugin and 
   const kv = { get: async (k: string) => kept.get(k) ?? null, set: async (k: string, v: unknown) => void kept.set(k, structuredClone(v)), delete: async (k: string) => void kept.delete(k) };
   const first = await host({ kv });
   try {
-    assert.deepEqual(await first.read("viewPrefs"), { projectsView: null, boardFolds: {}, rev: 0 }, "a fresh install holds nothing: List, and Shipped folded");
+    assert.deepEqual(await first.read("viewPrefs"), { projectsView: null, boardFolds: {}, focus: [], rev: 0 }, "a fresh install holds nothing: List, and Shipped folded");
     assert.deepEqual(await first.post(WRITES.viewPref, { projectsView: "board" }), { ok: true, result: { rev: 1 } }, "a save answers with its revision, so the page can tell a read holding it from one before it");
     await first.post(WRITES.viewPref, { board: "-", folded: [] });
     assert.deepEqual(await first.post(WRITES.viewPref, { board: "kite-app", folded: ["planned", "shipped"] }), { ok: true, result: { rev: 3 } });
-    assert.deepEqual(await first.read("viewPrefs"), { projectsView: "board", boardFolds: { "-": [], "kite-app": ["planned", "shipped"] }, rev: 3 });
+    assert.deepEqual(await first.read("viewPrefs"), { projectsView: "board", boardFolds: { "-": [], "kite-app": ["planned", "shipped"] }, focus: [], rev: 3 });
   } finally {
     first.stop.abort();
   }
   const again = await host({ kv });
   try {
-    assert.deepEqual(await again.read("viewPrefs"), { projectsView: "board", boardFolds: { "-": [], "kite-app": ["planned", "shipped"] }, rev: 3 }, "the plugin started again (a reload, a new window): Board, Shipped open on all projects, kite-app's folds");
+    assert.deepEqual(await again.read("viewPrefs"), { projectsView: "board", boardFolds: { "-": [], "kite-app": ["planned", "shipped"] }, focus: [], rev: 3 }, "the plugin started again (a reload, a new window): Board, Shipped open on all projects, kite-app's folds");
     assert.deepEqual(await again.post(WRITES.viewPref, { projectsView: "list" }), { ok: true, result: { rev: 4 } }, "the revision goes on across a restart");
-    assert.deepEqual(await again.read("viewPrefs"), { projectsView: "list", boardFolds: { "-": [], "kite-app": ["planned", "shipped"] }, rev: 4 }, "a new pick changes the pick alone");
+    assert.deepEqual(await again.read("viewPrefs"), { projectsView: "list", boardFolds: { "-": [], "kite-app": ["planned", "shipped"] }, focus: [], rev: 4 }, "a new pick changes the pick alone");
     kept.set("viewPrefs", { projectsView: "grid", boardFolds: { "-": ["blocked"] } });
-    assert.deepEqual(await again.read("viewPrefs"), { projectsView: null, boardFolds: { "-": ["blocked"] }, rev: 0 }, "an unreadable field is no choice, the rest stands");
+    assert.deepEqual(await again.read("viewPrefs"), { projectsView: null, boardFolds: { "-": ["blocked"] }, focus: [], rev: 0 }, "an unreadable field is no choice, the rest stands");
     kept.set("viewPrefs", "junk");
-    assert.deepEqual(await again.read("viewPrefs"), { projectsView: null, boardFolds: {}, rev: 0 }, "something unreadable is no choice, never an error");
+    assert.deepEqual(await again.read("viewPrefs"), { projectsView: null, boardFolds: {}, focus: [], rev: 0 }, "something unreadable is no choice, never an error");
   } finally {
     again.stop.abort();
   }
@@ -695,20 +704,168 @@ test("saves of different choices at once all survive: the pick, and two boards' 
     delete: async (k: string) => void kept.delete(k),
   };
   const h = await host({ kv });
+
   try {
     await Promise.all([
       h.post(WRITES.viewPref, { projectsView: "board" }),
       h.post(WRITES.viewPref, { board: "-", folded: ["planned", "shipped"] }),
       h.post(WRITES.viewPref, { board: "kite-app", folded: ["blocked"] }),
     ]);
-    assert.deepEqual(await h.read("viewPrefs"), { projectsView: "board", boardFolds: { "-": ["planned", "shipped"], "kite-app": ["blocked"] }, rev: 3 });
+    assert.deepEqual(await h.read("viewPrefs"), { projectsView: "board", boardFolds: { "-": ["planned", "shipped"], "kite-app": ["blocked"] }, focus: [], rev: 3 });
     failNext = true;
     const [failed, next] = await Promise.allSettled([h.post(WRITES.viewPref, { projectsView: "list" }), h.post(WRITES.viewPref, { board: "-", folded: [] })]);
     assert.equal(failed.status, "rejected", "the save that failed says so");
     assert.equal(next.status, "fulfilled", "the save after it still runs");
     assert.deepEqual(next.status === "fulfilled" && next.value, { ok: true, result: { rev: 4 } }, "a failed save takes no revision");
-    assert.deepEqual(await h.read("viewPrefs"), { projectsView: "board", boardFolds: { "-": [], "kite-app": ["blocked"] }, rev: 4 });
+    assert.deepEqual(await h.read("viewPrefs"), { projectsView: "board", boardFolds: { "-": [], "kite-app": ["blocked"] }, focus: [], rev: 4 });
   } finally {
     h.stop.abort();
   }
+});
+
+test("the server persists per-project looks, ignores legacy client times and repairs future values", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000_000 });
+  const kept = new Map<string, unknown>();
+  const kv = { get: async (k: string) => kept.get(k) ?? null, set: async (k: string, v: unknown) => void kept.set(k, structuredClone(v)), delete: async (k: string) => void kept.delete(k) };
+  kept.set("viewPrefs", { projectsView: "left", boardFolds: { "-": ["shipped"] }, focus: ["kite-app"], look: { since: 1, seen: 90_000_000 }, rev: 9 });
+  const first = await host({ kv });
+  const looks = () => (kept.get("viewPrefs") as { looks: Record<string, { since: number; seen: number; shownAt: number; version: number }> }).looks;
+  const read = () => first.read("whatsLeft", { projects: ["kite-app"] }) as Promise<{ shown: string }>;
+  try {
+    assert.deepEqual(await first.read("viewPrefs"), { projectsView: "left", boardFolds: { "-": ["shipped"] }, focus: ["kite-app"], rev: 9 });
+    assert.deepEqual(looks()["kite-app"], { since: 10_000_000, seen: 10_000_000, shownAt: 10_000_000, version: 0 });
+    t.mock.timers.tick(60_000);
+    const firstRead = await read();
+    assert.equal(looks()["kite-app"]?.seen, 10_000_000);
+    assert.equal((await first.post(WRITES.whatsLeftShown, { shown: firstRead.shown + "z" })).result, false);
+    await first.post(WRITES.whatsLeftShown, { shown: firstRead.shown });
+    assert.equal(looks()["kite-app"]?.seen, 10_060_000);
+    t.mock.timers.tick(31 * 60_000);
+    const next = await read();
+    await first.post(WRITES.whatsLeftShown, { shown: next.shown });
+    assert.equal((await first.post(WRITES.whatsLeftShown, { shown: firstRead.shown })).result, false);
+    assert.equal(looks()["kite-app"]?.since, 10_060_000);
+    await first.post(WRITES.viewPref, { focusPick: { slug: "kite-app", selected: false } });
+    await first.post(WRITES.viewPref, { focusPick: { slug: "pine-api", selected: true } });
+    assert.equal(looks()["pine-api"]?.since, Date.now());
+    await first.post(WRITES.viewPref, { focusPick: { slug: "kite-app", selected: true } });
+    assert.equal(looks()["kite-app"]?.since, 10_060_000);
+  } finally {
+    first.stop.abort();
+  }
+  const stored = kept.get("viewPrefs") as { looks: ReturnType<typeof looks> };
+  stored.looks["pine-api"] = { since: 80_000_000, seen: 90_000_000, shownAt: 90_000_000, version: 0 };
+  const again = await host({ kv });
+  try {
+    assert.deepEqual(await again.read("viewPrefs"), { projectsView: "left", boardFolds: { "-": ["shipped"] }, focus: ["pine-api", "kite-app"], rev: 12 });
+    assert.deepEqual(looks()["pine-api"], { since: Date.now(), seen: Date.now(), shownAt: Date.now(), version: 1 });
+  } finally {
+    again.stop.abort();
+  }
+});
+
+
+test("an Unfiled PR refreshes on holder stop and resume", async (t) => {
+  const kv = { get: async () => ({ focus: ["kite-app"], looks: { "kite-app": { since: 0, seen: 0, shownAt: 0 } } }) };
+  const h = await host({ kv });
+  t.after(() => h.stop.abort());
+  const e = h.seedEngine;
+  const agent = e.register("thr_unfiled", "thread", "kite-app", h.seeded.leads[0]!.threadId);
+  e.setEnvironment(agent.threadId, "env-unfiled");
+  e.prSeen(agent, "env-unfiled", pr(912, "open", "passing"));
+  const hasPr = async () => (await h.read("whatsLeft", INPUTS.whatsLeft) as WhatsLeft).open.some((p) => p.number === 912);
+  assert.equal(await hasPr(), true);
+  for (const [status, open] of [["stopped", false], ["active", true]] as const) {
+    h.seedNotice();
+    e.setStatus(agent.threadId, status);
+    assert.ok(touches(h.seedNotice(), "whatsLeft"), status);
+    assert.equal(await hasPr(), open);
+  }
+});
+
+test("a stale picker adds just its selected project and publishes the current focus", async (t) => {
+  const kept = new Map<string, unknown>([["viewPrefs", { focus: ["kite-app", "pine-api"] }]]);
+  const h = await host({ kv: { get: async (k: string) => kept.get(k), set: async (k: string, v: unknown) => { kept.set(k, v); } } });
+  t.after(() => h.stop.abort());
+  assert.deepEqual((await h.read("viewPrefs") as ViewPrefs).focus, ["kite-app", "pine-api"]);
+  await Promise.all([
+    h.post(WRITES.viewPref, { focusPick: { slug: "pine-api", selected: false } }),
+    h.post(WRITES.viewPref, { focusPick: { slug: "fjord-mobile", selected: true } }),
+  ]);
+  assert.deepEqual((await h.read("viewPrefs") as ViewPrefs).focus, ["kite-app", "fjord-mobile"]);
+  assert.equal(h.focusNotices.length, 2);
+});
+
+test("archiving frees a saved focus slot and keeps that project's last look", async (t) => {
+  const focus = Array.from({length: FOCUS_MAX - 1}, (_, i) => `made-up-${i}`);
+  const old = { since: 1, seen: 2, shownAt: 3 };
+  const kept = new Map<string, any>([["viewPrefs", { focus: ["kite-app", ...focus], looks: { "kite-app": old } }]]);
+  const h = await host({ kv: { get: async (k: string) => kept.get(k), set: async (k: string, v: unknown) => { kept.set(k, v); } } });
+  t.after(() => h.stop.abort());
+  for (const slug of focus) h.seedEngine.register(`lead-${slug}`, "lead", slug);
+  await h.post(WRITES.viewPref, { focusPick: { slug: "pine-api", selected: true } });
+  assert.equal((await h.read("viewPrefs") as ViewPrefs).focus.length, FOCUS_MAX);
+  assert.ok(!(await h.read("viewPrefs") as ViewPrefs).focus.includes("pine-api"));
+  h.raw.prepare("UPDATE projects SET archived_at = ? WHERE slug = ?").run(Date.now(), "kite-app");
+  assert.deepEqual((await h.read("viewPrefs") as ViewPrefs).focus, focus);
+  assert.deepEqual(kept.get("viewPrefs").focus, focus);
+  await h.post(WRITES.viewPref, { focusPick: { slug: "pine-api", selected: true } });
+  assert.deepEqual((await h.read("viewPrefs") as ViewPrefs).focus, [...focus, "pine-api"]);
+  h.raw.prepare("UPDATE projects SET archived_at = NULL WHERE slug = ?").run("kite-app");
+  await h.post(WRITES.viewPref, { focusPick: { slug: "pine-api", selected: false } });
+  await h.post(WRITES.viewPref, { focusPick: { slug: "kite-app", selected: true } });
+  assert.deepEqual(kept.get("viewPrefs").looks["kite-app"], { ...old, version: 0 });
+});
+
+test("an ineligible focus makes zero GitHub calls", async (t) => {
+  const calls: string[] = [];
+  const kv = { get: async (key: string) => key === "viewPrefs" ? { focus: ["kite-app"], looks: { "kite-app": { since: 0, seen: 0, shownAt: 0 } } } : null };
+  const h = await host({ kv, githubLogin: "dev-one", hostCall: (method) => {
+    calls.push(method);
+    return { prs: [], more: false };
+  } });
+  t.after(() => h.stop.abort());
+  const e = h.seedEngine;
+  const agent = e.register("thr_unfiled", "thread", "kite-app", h.seeded.leads[0]!.threadId);
+  e.setEnvironment(agent.threadId, "env-unfiled");
+  e.prSeen(agent, "env-unfiled", pr(912, "open", "passing"));
+  await h.read("whatsLeft", { projects: [] });
+  const { open } = await h.read("whatsLeft", INPUTS.whatsLeft) as WhatsLeft;
+  assert.ok(open.length && open.every((p) => p.wait.kind !== "review"));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, []);
+  await h.read("openPrs", null);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(calls, ["prs.open"]);
+});
+
+
+test("a snapshot opened just before the visit cutoff can finish painting just after it", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000_000 });
+  const look = { since: 7_000_000, seen: 8_000_000, shownAt: Date.now() - 30 * 60_000 + 1000 };
+  const kept = new Map<string, any>([["viewPrefs", { focus: ["kite-app"], looks: { "kite-app": look } }]]);
+  const h = await host({ kv: { get: async (k: string) => kept.get(k), set: async (k: string, v: unknown) => { kept.set(k, v); } } });
+  t.after(() => h.stop.abort());
+  const snapshot = (await h.read("whatsLeft", INPUTS.whatsLeft)) as WhatsLeft;
+  t.mock.timers.tick(2000);
+  const afterCutoff = await h.read("whatsLeft", INPUTS.whatsLeft) as WhatsLeft;
+  assert.equal((await h.post(WRITES.whatsLeftShown, { shown: snapshot.shown })).result, true);
+  assert.equal((await h.post(WRITES.whatsLeftShown, { shown: afterCutoff.shown })).result, false);
+  assert.deepEqual(kept.get("viewPrefs").looks["kite-app"], { since: look.since, seen: 10_000_000, shownAt: Date.now(), version: 0 });
+});
+
+test("clock repair invalidates a receipt even when the cutoff stays the same", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 10_000_000 });
+  const look = { since: 9_000_000, seen: 9_100_000, shownAt: 9_500_000, version: 0 };
+  const kept = new Map<string, any>([["viewPrefs", { focus: ["kite-app"], looks: { "kite-app": look } }]]);
+  const h = await host({ kv: { get: async (k: string) => kept.get(k), set: async (k: string, v: unknown) => { kept.set(k, v); } } });
+  t.after(() => h.stop.abort());
+  const snapshot = await h.read("whatsLeft", INPUTS.whatsLeft) as WhatsLeft;
+  t.mock.timers.setTime(9_250_000);
+  await h.read("viewPrefs");
+  const repaired = { ...look, shownAt: Date.now(), version: 1 };
+  assert.deepEqual(kept.get("viewPrefs").looks["kite-app"], repaired);
+  t.mock.timers.setTime(10_100_000);
+  assert.equal((await h.post(WRITES.whatsLeftShown, { shown: snapshot.shown })).result, false);
+  assert.deepEqual(kept.get("viewPrefs").looks["kite-app"], repaired);
 });

@@ -1,4 +1,4 @@
-// What a pane shows (split panes, 2026-11-20); the focused pane's route is the URL's sub-path, so it links, reloads and undoes.
+// What a pane shows; the focused pane's route is the URL's sub-path, so it links, reloads and undoes.
 
 export type Route = {
   view: string;
@@ -12,15 +12,16 @@ export type ViewPath = { id: string; subPath: string };
 export const HOME_FILTERS = ["all", "needs", "delivered", "alerts"] as const;
 /** Old tabs that are Home's filters now (their sub-paths stay valid links). */
 const FOLDED_IN: Record<string, Record<string, string>> = { "needs-you": { filter: "needs" }, deliverables: { filter: "delivered" }, outputs: { filter: "delivered", files: "1" }, feed: {} };
-/** Views that went into another, by old id (links, saved layouts): Agents, Outputs (2026-11-16); the Feed, Needs you and Deliverables are Home, Scope and Pathways are in Projects (2026-11-20). */
+/** Views that went into another, by old id (links, saved layouts): Agents and Outputs; the Feed, Needs you and Deliverables are Home; Scope and Pathways are in Projects. */
 export const RENAMED_VIEWS: Record<string, string> = { agents: "projects", outputs: "home", feed: "home", "needs-you": "home", deliverables: "home", scope: "projects", pathways: "projects" };
 
 /** The work board's place under Projects: "~" is unreserved in a URL, so no encoding pass changes it, and no project slug starts with it. */
 export const BOARD = "~board";
+export const LEFT = "~left";
 
 export const rootOf = (view: string): Route => ({ view, path: [], params: {} });
 
-// bb encodes our sub-path once more ("%3A" came back as "%253A", 2026-11-20), so decode until stable; keys never hold "%".
+// bb encodes our sub-path once more ("%3A" comes back as "%253A"), so decode until stable; keys never hold "%".
 const dec = (s: string): string | null => {
   try {
     let d = s;
@@ -41,7 +42,8 @@ export function toPath(r: Route, views: readonly ViewPath[]): string {
     return `home/${f}${r.params.item ? `/${enc(r.params.item)}` : ""}`;
   }
   if (r.view === "projects") {
-    // the work board (2026-11-23): projects/~board, then a project's slice ("-" for every project, before an open task: no slug starts with "-"), then the task
+    // the work board: projects/~board, then a project's slice ("-" for every project, before an open task: no slug starts with "-"), then the task
+    if (r.params.left) return `projects/${LEFT}`;
     if (r.params.board) return `projects/${BOARD}${r.params.in ? `/${enc(r.params.in)}` : r.params.task ? "/-" : ""}${r.params.task ? `/${enc(r.params.task)}` : ""}`;
     if (r.params.scope) return `scope/${enc(r.params.scope)}`;
     if (r.params.open) return `projects/@${enc(r.params.open)}`;
@@ -66,6 +68,7 @@ export function fromPath(subPath: string, views: readonly ViewPath[]): Route {
     const key = rest.length ? dec(rest.join("/")) : null;
     return { view: "projects", path: [], params: key ? { scope: key } : {} };
   }
+  if (first === "projects" && one === LEFT) return { view: "projects", path: [], params: { left: "1" } };
   if (first === "projects" && one === BOARD) {
     const slice = rest[1] ? dec(rest[1]) : null;
     const task = rest[2] ? dec(rest[2]) : null;

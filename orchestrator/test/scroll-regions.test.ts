@@ -49,7 +49,8 @@ test("Projects asks its pane to fit only while it draws the list that fits: the 
   assert.match(view, /usePaneFits\(wide && listShown\);/);
   assert.doesNotMatch(view, /usePaneFits\(wide\);/, "the ask that cut the Timeline page off");
   const shown = view.match(/const listShown = (.*);/)?.[1] ?? "";
-  assert.deepEqual(earlyReturns(view), ["toBoard", "board", "!all", "linked && !phone"]);
+  assert.deepEqual(earlyReturns(view), ["toBoard", "left", "board", "!all", "linked && !phone"]);
+  assert.match(shown, /!left\b/, "What's left draws no [data-fits-pane] root");
   assert.match(shown, /!toBoard\b/, "nor does the frame before the kept board opens (it draws nothing)");
   assert.match(shown, /!board\b/, "the board draws no [data-fits-pane] root");
   assert.match(shown, /!!q\.data\b/, "nor does the loading state (all = q.data)");

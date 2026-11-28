@@ -37,11 +37,12 @@ import {
   unpinBody,
   type Outputs,
   CHANGED_CHANNEL,
+  FOCUS_CHANNEL,
+  FOCUS_MAX,
   holdBody,
   boardMoveBody,
   viewPrefBody,
   viewPrefsSchema,
-  type ViewPrefs,
   directMessageBody,
   directImageBody,
   cosImageBody,
@@ -102,6 +103,8 @@ import { cosTitleOf, ownerWords, type OwnerWords } from "./core/owner.ts";
 import { type DreamOptions, Dreams, loadDreamConfig, parseTimers, parseUnits, realDreamPorts, toolsDir } from "./core/dreams.ts";
 import { registerCloud } from "./cloud/server.ts";
 import { registerOpenPrs } from "./open-prs/server.ts";
+import { NO_REVIEWERS, readWhatsLeft, withReviewers } from "./core/whats-left.ts";
+import { ensureLooks, keptPrefsSchema, lookReceipts, shownLooks, snapshotLooks, type KeptPrefs } from "./core/whats-left-look.ts";
 import { registerBoardSince, sinceRead } from "./board-since.ts";
 import { FILE_KINDS, TIDY_ACTIONS } from "./core/board-tidy.ts";
 import { OPEN_PRS_COPIED, OPEN_PRS_POST, openPrsCopiedBody, openPrsPostBody } from "./open-prs/contract.ts";
@@ -334,11 +337,26 @@ export default async function plugin(bb: BbPluginApi) {
   const openPrs = registerOpenPrs(bb, engine, () => cfg);
   const boardSince = registerBoardSince(bb, { db, engine, login: () => cfg.githubLogin, mark, sleep });
   const VIEW_PREFS = "viewPrefs";
-  const viewPrefs = async (): Promise<ViewPrefs> => {
-    const kept = viewPrefsSchema.safeParse(await bb.storage.kv.get<unknown>(VIEW_PREFS));
-    return kept.success ? kept.data : { projectsView: null, boardFolds: {}, rev: 0 };
+  const receipts = lookReceipts();
+  const isLiveFocusProject = (slug: string) => engine.project(slug)?.archivedAt === null;
+  let prefSaves: Promise<unknown> = Promise.resolve();
+  const withPrefs = <T>(updatePrefs: (prefs: KeptPrefs, now: number) => { next: KeptPrefs; result: T }) => {
+    const save = prefSaves.then(async () => {
+      const kept = keptPrefsSchema.safeParse(await bb.storage.kv.get<unknown>(VIEW_PREFS));
+      const was = kept.success ? kept.data : { projectsView: null, boardFolds: {}, focus: [], looks: {}, rev: 0 };
+      const now = Date.now();
+      const live = [...new Set(was.focus)].filter((slug) => isLiveFocusProject(slug));
+      const focus = live.length === was.focus.length ? was.focus : live;
+      const looks = ensureLooks(was.looks, focus, now);
+      const prefs = focus === was.focus && looks === was.looks ? was : { ...was, focus, looks, rev: was.rev + Number(focus !== was.focus) };
+      const { next, result } = updatePrefs(prefs, now);
+      if (next !== was) await bb.storage.kv.set(VIEW_PREFS, next);
+      if (next.focus !== was.focus) bb.realtime.publish(FOCUS_CHANNEL, {});
+      return result;
+    });
+    prefSaves = save.catch(() => undefined);
+    return save;
   };
-  // After the engine, whose migrations made its tables.
   const reviewQueue = registerReviewQueue(bb, { db, dryRun: () => cfg.reviewQueueDryRun !== false });
   const multiplayer = registerMultiplayer(bb, { db, engine, dir: join(dataDir, "multiplayer"), settings: () => cfg, routes: effectiveRoutes });
   slackWatch = registerSlackWatch(bb, {
@@ -2449,8 +2467,18 @@ export default async function plugin(bb: BbPluginApi) {
     async boardSince(input) {
       return sinceRead(db, engine, await boardSince.cache(), cfg.githubLogin, input);
     },
-    async viewPrefs() {
-      return viewPrefs();
+    viewPrefs() {
+      return withPrefs((prefs) => ({ next: prefs, result: viewPrefsSchema.parse(prefs) }));
+    },
+    async whatsLeft({ projects }) {
+      const data = await withPrefs((prefs, at) => {
+        const snapshot = snapshotLooks(prefs, projects, at);
+        const since = new Map(snapshot.projects.map(([slug, from]) => [slug, from]));
+        const data = readWhatsLeft(db, { projects: [...since.keys()], since, reviewers: NO_REVIEWERS });
+        if (data.focus.length) data.shown = receipts.issue({ at, projects: snapshot.projects.filter(([slug]) => data.focus.includes(slug)) });
+        return { next: prefs, result: data };
+      });
+      return data.open.some((p) => p.wait.kind === "review") ? withReviewers(data, await openPrs.reviewers()) : data;
     },
     async projectHistory({ slug }) {
       const ids = engine.projectThreadIds(slug);
@@ -2572,18 +2600,28 @@ export default async function plugin(bb: BbPluginApi) {
   write(WRITES.priority, priorityBody, (b) => engine.setPriority(b.slug, b.priority));
   write(WRITES.hold, holdBody, (b) => engine.setHold(b.slug, b.held));
   write(WRITES.boardMove, boardMoveBody, (b) => engine.boardMove(b.task, b.to));
-  // One save at a time, in order: each reads the kept choices and writes them back whole, so two at once would lose one.
-  let prefSaves: Promise<unknown> = Promise.resolve();
-  write(WRITES.viewPref, viewPrefBody, (b) => {
-    const save = prefSaves.then(async () => {
-      const was = await viewPrefs();
+  write(WRITES.viewPref, viewPrefBody, (b) => withPrefs((was, now) => {
+    if ("focusPick" in b) {
+      const { slug, selected } = b.focusPick;
+      const picked = was.focus.includes(slug);
+      if (picked === selected || (selected && (was.focus.length >= FOCUS_MAX || !isLiveFocusProject(slug)))) {
+        return { next: was, result: { rev: was.rev } };
+      }
+      const focus = selected ? [...was.focus, slug] : was.focus.filter((p) => p !== slug);
       const rev = was.rev + 1;
-      const next: ViewPrefs = "projectsView" in b ? { ...was, projectsView: b.projectsView, rev } : { ...was, boardFolds: { ...was.boardFolds, [b.board]: b.folded }, rev };
-      await bb.storage.kv.set(VIEW_PREFS, next);
-      return { rev };
+      return { next: { ...was, focus, looks: ensureLooks(was.looks, focus, now), rev }, result: { rev } };
+    }
+    const rev = was.rev + 1;
+    const next = "projectsView" in b ? { ...was, projectsView: b.projectsView, rev } : { ...was, boardFolds: { ...was.boardFolds, [b.board]: b.folded }, rev };
+    return { next, result: { rev } };
+  }));
+  write(WRITES.whatsLeftShown, z.object({ shown: z.string().max(2048) }).strict(), ({ shown }) => {
+    const receipt = receipts.verify(shown);
+    if (!receipt) return false;
+    return withPrefs((prefs, now) => {
+      const { looks, accepted } = shownLooks(prefs, receipt, now);
+      return { next: looks === prefs.looks ? prefs : { ...prefs, looks }, result: accepted };
     });
-    prefSaves = save.catch(() => undefined);
-    return save;
   });
   write(WRITES.directMessage, directMessageBody, (b) => engine.ownerMessage(b.slug, b.text, b.followUp ?? null, b.images ?? [], b.about ?? null, b.task ?? null).id);
   write(WRITES.feedSeen, feedSeenBody, (b) => engine.markFeedSeen(b.upTo));

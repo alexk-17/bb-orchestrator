@@ -69,8 +69,9 @@ test("this browser's copy: kept and read back, and blocked or junk storage is no
 test("Projects keeps the toggle's pick, settles for good on it, and moves by replacing the list's entry", () => {
   const src = readFileSync(new URL("../app/projects.tsx", import.meta.url), "utf8");
   assert.match(src, /setOpening\("done"\);\n\s+kept\.pick\(to\);/, "the List | Board toggle keeps its pick, a click on the view shown included, and ends the opening");
-  assert.match(src, /onBoard\(step\.move === "board" \? \{ project: null, task: null \} : null, "replace"\)/, "a move replaces the list, so Back doesn't bounce");
-  assert.match(src, /: !detail && !picked && !scopeOpen && !pathwaysOpen \? "list" : "other";/, "only the bare list is the list");
+  assert.match(src, /if \(step\.move\) goTo\(step\.move, "replace"\);/, "a move replaces the list, so Back doesn't bounce");
+  assert.match(src, /const goTo = \(v: ProjectsViewPick, how\?: "push" \| "replace"\) => \(v === "left" \? onLeft\(how\) : onBoard\(v === "board" \? \{ project: null, task: null \} : null, how\)\);/);
+  assert.match(src, /const at: OpenAt = left \? "left" : board \? .*: !detail && !picked && !scopeOpen && !pathwaysOpen \? "list" : "other";/, "only the bare list is the list");
 });
 
 function posts() {
@@ -92,7 +93,7 @@ test("the page's saves go one after another, in the order made, so the server ke
   assert.deepEqual(sent.map((s) => s.body), [{ board: "-", folded: ["shipped"] }, { projectsView: "board" }], "then goes, even after a failed save");
 });
 
-const listKept: ViewPrefs = { projectsView: "list", boardFolds: { "-": ["shipped"] }, rev: 3 };
+const listKept: ViewPrefs = { projectsView: "list", boardFolds: { "-": ["shipped"] }, focus: [], rev: 3 };
 const none = new Map<string, ViewPrefBody>();
 
 test("Projects left and opened again opens on the pick just made, not on the read from before it", () => {
@@ -281,7 +282,7 @@ test("a change made while a save is sent stays the page's own; a save that faile
 });
 
 test("a click on the view already kept writes nothing; a pick that differs from the pending or kept one is written", () => {
-  const boardKept: ViewPrefs = { projectsView: "board", boardFolds: {}, rev: 3 };
+  const boardKept: ViewPrefs = { projectsView: "board", boardFolds: {}, focus: [], rev: 3 };
   assert.equal(pickSave("board", viewWord(boardKept, none, false)), null, "Board kept, Board clicked: no write");
   const w = new PrefWrites(() => new Promise<Outcome>(() => undefined));
   void w.keep({ projectsView: "list" });
@@ -289,7 +290,7 @@ test("a click on the view already kept writes nothing; a pick that differs from 
   assert.deepEqual(pickSave("board", viewWord(boardKept, w.own(), false)), { projectsView: "board" }, "Board kept, List pending, Board clicked: written, or List would land last");
   assert.deepEqual(pickSave("board", viewWord(boardKept, none, true)), { projectsView: "board" }, "the read is being refreshed: no word to trust, so written");
   assert.deepEqual(pickSave("list", viewWord(undefined, none, false)), { projectsView: "list" }, "no read yet: written");
-  assert.deepEqual(pickSave("list", viewWord({ projectsView: null, boardFolds: {}, rev: 0 }, none, false)), { projectsView: "list" }, "none kept: written");
+  assert.deepEqual(pickSave("list", viewWord({ projectsView: null, boardFolds: {}, focus: [], rev: 0 }, none, false)), { projectsView: "list" }, "none kept: written");
   const src = readFileSync(new URL("../app/view-pref.ts", import.meta.url), "utf8");
   assert.match(src, /saveViewCopy\(v\);\n\s+const save = pickSave\(v, server\);\n\s+if \(save\) keep\(save\);/, "the toggle keeps this browser's copy always, and writes the plugin only for a change");
 });

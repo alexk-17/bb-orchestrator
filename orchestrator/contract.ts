@@ -8,6 +8,7 @@ export { IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGES };
 export const PLUGIN_ID = "orchestrator";
 export const WRITE_BASE = `/api/v1/plugins/${PLUGIN_ID}/http`;
 export const CHANGED_CHANNEL = "changed";
+export const FOCUS_CHANNEL = "focus";
 
 const opt = z.object({ id: z.string(), label: z.string(), detail: z.string(), recommended: z.boolean() });
 
@@ -552,17 +553,34 @@ export const boardSinceSchema = z.object({
 });
 export type BoardSince = z.infer<typeof boardSinceSchema>;
 
-export const PROJECTS_VIEWS = ["list", "board"] as const;
+export const WHATS_LEFT_WAITS = ["owner", "thread", "ci", "qa", "review", "declared", "unknown"] as const;
+const whatsLeftWait = z.object({ kind: z.enum(WHATS_LEFT_WAITS), who: z.array(z.string()), detail: z.string().nullable(), card: z.string().nullable() });
+export type WhatsLeftWait = z.infer<typeof whatsLeftWait>;
+const whatsLeftPr = z.object({ url: z.string(), number: z.number().nullable(), repo: z.string().nullable(), project: z.string(), projects: z.array(z.string()), task: z.object({ id: z.string(), title: z.string() }).nullable() });
+export const whatsLeftSchema = z.object({
+  shown: z.string().nullable(),
+  focus: z.array(z.string()),
+  open: z.array(whatsLeftPr.extend({ state: z.string().nullable(), wait: whatsLeftWait, at: z.number() })),
+  merged: z.array(whatsLeftPr.extend({ mergedAt: z.number() })),
+  reviewersAt: z.number().nullable(),
+});
+export type WhatsLeft = z.infer<typeof whatsLeftSchema>;
+
+export const PROJECTS_VIEWS = ["list", "board", "left"] as const;
 export type ProjectsViewPick = (typeof PROJECTS_VIEWS)[number];
+export const FOCUS_MAX = 12;
+const focusSlugs = z.array(z.string().min(1).max(40)).max(FOCUS_MAX);
 export const viewPrefsSchema = z.object({
   projectsView: z.enum(PROJECTS_VIEWS).nullable().catch(null),
   boardFolds: z.record(z.string(), z.array(z.string())).catch({}),
+  focus: focusSlugs.catch([]),
   rev: z.number().int().nonnegative().catch(0),
 });
 export type ViewPrefs = z.infer<typeof viewPrefsSchema>;
 export const viewPrefBody = z.union([
   z.object({ projectsView: z.enum(PROJECTS_VIEWS) }).strict(),
   z.object({ board: z.string().min(1).max(40), folded: z.array(z.enum(BOARD_COLUMNS)).max(BOARD_COLUMNS.length) }).strict(),
+  z.object({ focusPick: z.object({ slug: z.string().min(1).max(40), selected: z.boolean() }).strict() }).strict(),
 ]);
 export type ViewPrefBody = z.infer<typeof viewPrefBody>;
 
@@ -590,6 +608,7 @@ export const rpcContract = defineRpcContract({
   workBoard: { input: z.object({ since: z.number().nullable().optional(), project: z.string().min(1).max(40).nullable().optional() }).strict(), output: workBoardSchema },
   boardSince: { input: z.object({ since: z.number().nullable(), project: z.string().min(1).max(40).nullable().optional() }).strict(), output: boardSinceSchema },
   viewPrefs: { input: z.null(), output: viewPrefsSchema },
+  whatsLeft: { input: z.object({ projects: focusSlugs }).strict(), output: whatsLeftSchema },
   feedLeftOut: { input: z.object({ since: z.number() }).strict(), output: z.number() },
   feedThread: { input: z.object({ about: z.string().min(1).max(400), before: z.number().nullable() }).strict(), output: z.object({ messages: z.array(feedMsgSchema), more: z.boolean(), now: z.number(), turnsAt: z.number().nullable() }) },
 });
@@ -683,4 +702,5 @@ export const WRITES = {
   feedResend: "/feed/resend",
   boardMove: "/board/move",
   viewPref: "/view-pref",
+  whatsLeftShown: "/whats-left-shown",
 } as const;
