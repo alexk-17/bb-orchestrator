@@ -801,7 +801,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     <IdentityContext.Provider value={config.data ?? DEFAULT_IDENTITY}>
     <TooltipProvider>
     <DeliverableIndexProvider>
-    <div ref={root} data-orch="" data-view={focusedView} data-phone={phone || undefined} onPointerDownCapture={pointerPressed} onClickCapture={(e) => (besideNext.current = !compact && (e.metaKey || e.ctrlKey) ? Date.now() : 0)} className="flex h-full min-h-0 flex-1 flex-col">
+    <div ref={root} data-orch="" data-view={focusedView} data-phone={phone || undefined} onPointerDownCapture={pointerPressed} onClickCapture={(e) => (besideNext.current = !compact && (e.metaKey || e.ctrlKey) ? Date.now() : 0)} className="flex h-full min-h-0 flex-1 flex-col" style={config.data?.pageBackground ? { background: config.data.pageBackground } : undefined}>
       <Look />
       <style href={styleHref("orch-panes", paneCss)} precedence="default">
         {paneCss}
