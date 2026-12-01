@@ -14,7 +14,7 @@
       "author": { "name": "alexk-17", "github": "alexk-17" },
       "source": {
         "git": {
-          "url": "https://github.com/alexk-17/bb-orchestrator.git",
+          "url": "https://github.com/jc-wears-many-hatz/bb-orchestrator.git",
           "subdir": "orchestrator",
           "range": "^1.0.0",
           "tagPrefix": "orchestrator-"

@@ -28,6 +28,8 @@ type RawInteraction = { id: string; createdAt?: number; kind?: string; status?: 
 import { type Deliverable, oneLine, PROJECT_MODES, PROOF_KINDS, type ProjectMode } from "./core/model.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { organize } from "./core/settings-sections.ts";
+import { sessionEnv, sessionRole, type SessionRole } from "./core/session-limits.ts";
 import {
   type Agents,
   answerBody,
@@ -155,7 +157,7 @@ function fail(text: string) {
 }
 
 export default async function plugin(bb: BbPluginApi) {
-  const settings = bb.settings.define({
+  const settings = bb.settings.define(organize({
     ownerName: { type: "string", label: "Your name, as agents and screens say it (empty: agents say \"the owner\", screens say \"you\")", default: "" },
     cosTitle: { type: "string", label: "The CoS's name on its thread and in the app", default: "Chief of Staff" },
     stateDir: { type: "string", label: "State folder: decisions/<id>.json, the CoS and Steward folders, dream jobs (empty: state/ in the plugin's data folder)", default: "" },
@@ -225,7 +227,11 @@ export default async function plugin(bb: BbPluginApi) {
     aiPlayerSessionCalls: { type: "number", label: "Game Boy AI player: calls per session (one toggle-on)", default: 100 },
     aiPlayerDayCalls: { type: "number", label: "Game Boy AI player: calls per day (UTC)", default: 500 },
     linearApiKey: { type: "string", secret: true, label: "Pathways: Linear personal API key" },
-  });
+    cosContextWindow: { type: "number", label: "CoS: context window limit (tokens; 0 = Claude Code's own)", description: "The context window the CoS's Claude Code session plans around: it compacts before this many tokens (less a 20 000-token buffer) are in use. 0 leaves Claude Code's own window. At least 50 000 when set. Applies to Claude Code sessions only, and is read when a session starts.", default: 0 },
+    stewardContextWindow: { type: "number", label: "Steward: context window limit (tokens; 0 = Claude Code's own)", description: "As for the CoS, for the Steward's session.", default: 0 },
+    leadContextWindow: { type: "number", label: "Leads: context window limit (tokens; 0 = Claude Code's own)", description: "As for the CoS, for every project lead's session.", default: 0 },
+    threadContextWindow: { type: "number", label: "Threads: context window limit (tokens; 0 = Claude Code's own)", description: "As for the CoS, for every thread a lead starts: its limit is the one that applies when the thread's session starts, so a change reaches threads started after it.", default: 0 },
+  }));
   const retired = bb.settings.define({
     cosClearTokens: { type: "number", label: "Retired: replaced by cosCompactTokens, never carried over (unset at load; leave unset)" },
   });
@@ -408,6 +414,21 @@ export default async function plugin(bb: BbPluginApi) {
     reloadMemory();
     if (notifyFlip) void notifyOnly();
   });
+
+  // Session management: the context window limit of each role's Claude Code session, by the thread's role.
+  const roleOfThread = async (threadId: string): Promise<SessionRole | null> => {
+    const known = sessionRole(engine.agentByThread(threadId)?.role);
+    if (known) return known;
+    // A thread bb is only now starting is not registered yet; the role it was spawned with is in its plugin metadata.
+    try {
+      const meta = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: [threadId] });
+      return sessionRole((meta.threads.find((m) => m.threadId === threadId)?.metadata as { role?: unknown } | undefined)?.role);
+    } catch (e) {
+      bb.log.warn(`session limits: couldn't read the role of ${threadId}: ${errText(e)}`);
+      return null;
+    }
+  };
+  bb.providers.experimental_contributeEnv?.("claude-code", async ({ threadId }) => (threadId ? sessionEnv(await roleOfThread(threadId), cfg) : []));
 
   // Read outside configure, which must stay synchronous and fast.
   let memory: MemoryLocal | null = null;

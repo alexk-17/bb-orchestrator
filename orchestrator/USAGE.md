@@ -83,3 +83,4 @@ Press **?** on the page for the full list.
 | `githubLogin`, `reviewChannel` | empty | Open PRs and its review ask. |
 | `reviewQueueDryRun` | on | CodeRabbit's queue shows what it would post, and posts nothing. |
 | `pokemon` | off | A Pokémon per agent that evolves as it levels. |
+| `cosContextWindow`, `stewardContextWindow`, `leadContextWindow`, `threadContextWindow` | 0 | Session management: the context window, in tokens, each role's Claude Code session plans around. 0: Claude Code's own. Read when a session starts. |

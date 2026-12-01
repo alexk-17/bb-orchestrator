@@ -75,7 +75,9 @@ matter), see the usage guide: [orchestrator/USAGE.md](orchestrator/USAGE.md).
 
 ## Settings
 
-**Context:** the plugin never clears an agent's context. Claude Code's auto-compaction handles it, tunable with `CLAUDE_CODE_AUTO_COMPACT_WINDOW` and `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` in your Claude Code settings. The plugin's own idle compaction (`cosCompactTokens`) is off by default.
+**Context:** the plugin never clears an agent's context. Claude Code's auto-compaction handles it. Under **Session management** you can set the context window each role's Claude Code session plans around (below). The plugin's own idle compaction (`cosCompactTokens`) is off by default.
+
+**Sections:** bb lists a plugin's settings in one flat list, so this plugin orders them in groups and starts each label with its group: General, Folders, Session management, Starting agents, Mail and inbox, Host alarms, Notifications, Retention, Pull requests, Linear, Memory and dreams, Cloud, Game Boy. The setting keys did not change, so saved values and `bb plugin config orchestrator set <key>` work as before.
 
 Each plugin's settings are in bb under Settings → Installed plugins, or from the CLI:
 
@@ -102,6 +104,22 @@ The Orchestrator's main settings:
 | `retentionDays` | 0 | Delete finished mail, settled cards, closed PR waits, old Board rows and Steward alarms after this many days, once a day. Open items, and anything they point at, always stay. 0: keep forever. |
 | `activityRetentionDays` | 0 | The same for the activity log (the project pages' history). 0: keep forever. `bb orchestrator prune --dry-run` shows what either would delete. |
 | `pokemon` | off | Gives each agent a Pokémon that evolves as it levels, and each project a Pokémon type: its lead and threads share the type, and its colour is the project's accent. Off: neutral avatars, no Pokémon name anywhere, and no project accent. See [orchestrator/NOTICE-pokemon.md](orchestrator/NOTICE-pokemon.md). |
+
+### Session management
+
+One context window limit per role, in tokens. It is passed to each Claude Code session of that role as `CLAUDE_CODE_AUTO_COMPACT_WINDOW`: Claude Code compacts before that window (less a 20 000-token buffer) is full. It wins over an `autoCompactWindow` in your Claude Code settings (checked on Claude Code 2.1.333: 380000 with only the settings file, 103000 with the variable at 123000).
+
+| Setting | Default | Role it applies to |
+|---|---|---|
+| `cosContextWindow` | 0 | The Chief of Staff. |
+| `stewardContextWindow` | 0 | The Steward. |
+| `leadContextWindow` | 0 | Every project lead. |
+| `threadContextWindow` | 0 | Every thread a lead starts. |
+
+- **0** leaves the role on Claude Code's own window. A positive value below 50 000 is raised to 50 000.
+- **Claude Code sessions only.** Other providers are not changed.
+- **When it applies:** the limit is read when bb starts the session, so a change reaches sessions that start after it. A session already running keeps the window it started with until it is restarted. A thread is matched by its role as the plugin recorded it when it was spawned.
+- `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` (the percent threshold the plugin writes to each role's folder) is not changed by these settings.
 
 Other settings cover how long a question waits before it reaches you, how often PRs are checked, the Steward's host
 alarm thresholds, the model and reasoning level of each role, and the Cloud tab's config file. `bb orchestrator --help`
