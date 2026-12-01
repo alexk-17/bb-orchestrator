@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { Engine, HUNG_MS, STUCK_MS, type DeliverResult } from "../core/engine.ts";
+import { Engine, STUCK_MS, type DeliverResult } from "../core/engine.ts";
 import { INBOX_READ_BUDGET, REARM_CAP, REARM_COOLDOWN_MS, REARM_WINDOW_MS } from "../core/batch-inbox.ts";
 import type { Item } from "../core/model.ts";
+import { DAY_MS, prune } from "../core/retention.ts";
 
 const inboxResponseBytes = (text: string) => Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text }] }));
 
@@ -15,9 +16,7 @@ function setup() {
   const pushed: string[] = [];
   const failFor = new Set<string>();
   const db = new DatabaseSync(":memory:");
-  const e = new Engine(
-    db as never,
-    {
+  const ports = {
       now: () => clock.t,
       deliver: async (threadId: string, text: string, item: Item): Promise<DeliverResult> => {
         if (failFor.has(threadId)) throw new Error("bb unreachable");
@@ -27,10 +26,11 @@ function setup() {
       mirror: () => {},
       changed: () => {},
       log: () => {},
-      cardUp: (d) => pushed.push(d.id),
-    },
-    { batchInbox: true, inboxDebounceMs: 2000, resendMs: 10 * MIN, inboxGapMs: 0 },
-  );
+      cardUp: (d: { id: string }) => pushed.push(d.id),
+  };
+  const settings = { batchInbox: true, inboxDebounceMs: 2000, resendMs: 10 * MIN, inboxGapMs: 0 };
+  const e = new Engine(db as never, ports, settings);
+  const restart = (over: Partial<typeof settings> = {}) => new Engine(db as never, ports, { ...settings, ...over });
   const cos = e.register("T-cos", "cos", null);
   const lead = e.register("T-lead", "lead", "demo");
   for (const a of [cos, lead]) e.setStatus(a.threadId, "idle");
@@ -52,8 +52,11 @@ function setup() {
   };
   const stuckCards = () => e.needsYou().cards.filter((c) => c.request_key?.startsWith("inbox-stuck:"));
   const stuckCosNotices = () => e.items(5000).filter((i) => i.recipient === "cos" && i.sender === "orchestrator" && /no wake got read/.test(i.body));
+  const openNotices = () => stuckCosNotices().filter((i) => i.state !== "closed");
+  const allStuckCards = () => (db.prepare(`SELECT COUNT(*) AS n FROM decisions WHERE json_extract(json, '$.request_key') LIKE 'inbox-stuck:%'`).get() as { n: number }).n;
   const rearmCount = (address: string) => (db.prepare("SELECT COUNT(*) AS n FROM inbox_wake_rearms WHERE recipient=?").get(address) as { n: number }).n;
-  return { db, e, clock, sent, pushed, failFor, cos, lead, wakesTo, wake, run, kill, tick, stuckCards, stuckCosNotices, rearmCount };
+  const item = (id: string) => e.items(5000).find((i) => i.id === id);
+  return { item, db, e, clock, sent, pushed, failFor, cos, lead, wakesTo, wake, run, kill, tick, stuckCards, stuckCosNotices, openNotices, allStuckCards, rearmCount, restart };
 }
 
 test("a dead wake re-arms by itself after the cooldown, at most REARM_CAP times in the window", async () => {
@@ -169,7 +172,7 @@ test("a 2,000-item backlog pages under the read budget; each cursor covers only 
   assert.equal(seen.size, 2000);
 });
 
-test("many inboxes stuck for an hour: one owner card listing every one, updated in place, an ACTION notice each to the CoS", async () => {
+test("inboxes stuck for an hour: one ACTION notice to the CoS, revised in place as they join and leave, and no owner card", () => {
   const s = setup();
   const threads = [1, 2, 3, 4].map((n) => {
     const t = s.e.register(`T-w${n}`, "thread", "demo", "T-lead");
@@ -179,34 +182,36 @@ test("many inboxes stuck for an hour: one owner card listing every one, updated 
   for (const t of threads.slice(0, 3)) s.e.send(s.lead, t.address, "do the thing", null);
   s.e.setStatus(s.cos.threadId, "active");
   s.tick();
-  assert.equal(s.stuckCards().length, 0, "not before an hour");
+  assert.equal(s.stuckCosNotices().length, 0, "not before an hour");
   s.clock.t += STUCK_MS;
   s.tick();
-  const cards = s.stuckCards();
-  assert.equal(cards.length, 1, "one card for the whole burst");
-  for (const t of threads.slice(0, 3)) assert.match(cards[0]!.ask!.question, new RegExp(t.address));
-  assert.equal(s.stuckCosNotices().length, 3);
-  const cosText = s.e.batch.read(s.cos).text;
-  for (const n of s.stuckCosNotices()) assert.match(cosText, new RegExp(`\\[${n.id}\\] notice from orchestrator; ACTION`), "an ACTION notice, which wakes the CoS");
+  assert.equal(s.stuckCosNotices().length, 1, "one notice for the whole burst");
+  const notice = s.stuckCosNotices()[0]!;
+  for (const t of threads.slice(0, 3)) assert.match(notice.body, new RegExp(`${t.address}: error`));
+  assert.equal(s.stuckCards().length, 0, "the CoS has them: nothing reaches the owner");
+  const page = s.e.batch.read(s.cos);
+  assert.match(page.text, new RegExp(`\\[${notice.id}\\] notice from orchestrator; ACTION`), "an ACTION notice, which wakes the CoS");
 
   s.e.send(s.lead, threads[3]!.address, "and this", null);
   s.clock.t += STUCK_MS;
   s.tick();
-  const now = s.stuckCards();
-  assert.equal(now.length, 1, "a newly stuck inbox revises the card, it never files another");
-  assert.equal(now[0]!.id, cards[0]!.id);
-  assert.match(now[0]!.ask!.question, /4 inboxes/);
+  assert.deepEqual(s.stuckCosNotices().map((i) => i.id), [notice.id], "a newly stuck inbox revises the notice, it never files another");
+  assert.match(s.stuckCosNotices()[0]!.body, /^4 inboxes/);
+  s.e.batch.ack(s.cos, page.cursor!);
+  assert.equal(s.e.batch.readAt(notice.id), null, "a cursor read before the revision doesn't ack it unseen");
+  const body = s.stuckCosNotices()[0]!.body;
   s.tick();
-  assert.equal(s.e.decision(cards[0]!.id)!.rev, now[0]!.rev, "an unchanged list leaves the card alone");
-  assert.equal(s.stuckCosNotices().length, 4, "the CoS hears once per inbox per episode");
-  assert.equal(s.pushed.length, 0);
+  assert.equal(s.stuckCosNotices()[0]!.body, body, "an unchanged list leaves it alone");
 
-  for (const t of threads) {
-    const r = s.e.batch.read(t);
-    s.e.batch.ack(t, r.cursor!);
-  }
+  s.e.batch.ack(threads[0]!, s.e.batch.read(threads[0]!).cursor!);
   s.tick();
-  assert.equal(s.stuckCards().length, 0, "it closes once all recover");
+  assert.match(s.stuckCosNotices()[0]!.body, /^3 inboxes/, "one that reads again leaves the list");
+  assert.doesNotMatch(s.stuckCosNotices()[0]!.body, new RegExp(`${threads[0]!.address}:`));
+  for (const t of threads.slice(1)) s.e.batch.ack(t, s.e.batch.read(t).cursor!);
+  s.tick();
+  assert.equal(s.openNotices().length, 0, "it closes once every one reads again");
+  assert.equal(s.e.batch.readAt(notice.id), null, "dropped, never counted as the CoS reading it");
+  assert.equal(s.pushed.length, 0);
 });
 
 test("when the only stuck inbox is the CoS's, only the owner hears", () => {
@@ -219,21 +224,46 @@ test("when the only stuck inbox is the CoS's, only the owner hears", () => {
   assert.equal(s.stuckCosNotices().length, 0);
 });
 
-test("an agent mid-turn is not stuck, unless its turn has run past HUNG_MS since it started", () => {
+test("a thread mid-turn is never stuck, however long its turn runs, nor until it has been out of it for an hour", () => {
   const s = setup();
   const busy = s.e.register("T-busy", "thread", "demo", "T-lead");
-  s.e.setStatus(busy.threadId, "idle");
-  s.clock.t += 8 * HUNG_MS;
   s.e.setStatus(busy.threadId, "active");
   s.e.send(s.lead, busy.address, "when you're done", null);
-  s.clock.t += STUCK_MS + MIN;
+  for (let h = 0; h < 8; h++) {
+    s.clock.t += STUCK_MS;
+    s.tick();
+  }
+  assert.equal(s.stuckCosNotices().length, 0, "an 8 h turn is normal: the digest comes when it ends");
+  assert.equal(s.stuckCards().length, 0);
+  s.e.setStatus(busy.threadId, "idle");
   s.tick();
-  assert.equal(s.stuckCards().length, 0, "a long turn is normal: the digest comes when it ends");
-  s.clock.t += HUNG_MS - STUCK_MS;
+  assert.equal(s.stuckCosNotices().length, 0, "its wake goes now that the turn has ended");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.equal(s.openNotices().length, 1, "idle for an hour with its mail still unread: stuck");
   s.e.setStatus(busy.threadId, "active");
   s.tick();
-  assert.equal(s.stuckCards().length, 1, "active for over 3 h since its turn started: likely hung");
-  assert.match(s.stuckCards()[0]!.ask!.question, new RegExp(busy.address));
+  assert.equal(s.openNotices().length, 0, "a thread that starts a turn leaves the alarm");
+});
+
+test("an idle thread whose wake died, and a stopped one, get one CoS notice after the hour and no owner card", async () => {
+  const s = setup();
+  const idle = s.e.register("T-w1", "thread", "demo", "T-lead");
+  const stopped = s.e.register("T-w2", "thread", "demo", "T-lead");
+  s.e.setStatus(idle.threadId, "idle");
+  s.e.setStatus(stopped.threadId, "stopped");
+  s.e.send(s.lead, idle.address, "do the thing", null);
+  s.e.send(s.lead, stopped.address, "and this", null);
+  s.failFor.add("T-w1");
+  await s.kill(idle.address);
+  s.e.batch.ack(s.cos, s.e.batch.read(s.cos).cursor!);
+  s.clock.t += STUCK_MS;
+  s.tick();
+  s.tick();
+  assert.equal(s.stuckCosNotices().length, 1);
+  assert.match(s.stuckCosNotices()[0]!.body, new RegExp(`${idle.address}: idle\n`));
+  assert.match(s.stuckCosNotices()[0]!.body, new RegExp(`${stopped.address}: stopped \\(needs a Start\\)`));
+  assert.equal(s.stuckCards().length, 0);
 });
 
 test("an agent that reads part of its mail after its wake died is woken again for the rest at once", async () => {
@@ -251,18 +281,20 @@ test("an agent that reads part of its mail after its wake died is woken again fo
   assert.ok(s.wakesTo("T-cos").length > before, "its read showed it is alive: the rest wakes it within the debounce");
 });
 
-test("the owner's Retry on the card wakes every listed inbox and closes it", async () => {
+test("with no CoS, the owner gets the card; Retry wakes every listed inbox and closes it", async () => {
   const s = setup();
+  s.e.setStatus(s.cos.threadId, "archived");
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "idle");
   s.e.send(s.lead, t.address, "do the thing", null);
   s.failFor.add("T-w1");
   await s.kill(t.address);
   s.failFor.delete("T-w1");
-  s.e.batch.ack(s.cos, s.e.batch.read(s.cos).cursor!);
   s.clock.t += STUCK_MS;
   s.tick();
   const card = s.stuckCards()[0]!;
+  assert.match(card.ask!.question, new RegExp(t.address));
+  assert.match(card.ask!.context, /no CoS/);
   s.e.personAnswer(card.id, card.rev, "1", null, "desktop");
   s.tick();
   assert.equal(s.wake(t.address)?.state, "pending", "woken at once, as Resend does");
@@ -270,27 +302,22 @@ test("the owner's Retry on the card wakes every listed inbox and closes it", asy
   assert.notEqual(s.e.decision(card.id)!.state, "answered", "closed, not left answered");
 });
 
-test("a card the owner answered still lets a newly failing CoS wake reach the owner", async () => {
+test("a CoS whose wake dies reaches the owner, with the inboxes it can no longer act on", async () => {
   const s = setup();
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
-  s.e.setStatus(t.threadId, "stopped");
-  s.e.setStatus(t.threadId, "active");
   s.e.setStatus(t.threadId, "error");
   s.e.send(s.lead, t.address, "do the thing", null);
   s.clock.t += STUCK_MS;
   s.tick();
-  const first = s.stuckCards()[0]!;
-  s.e.personAnswer(first.id, first.rev, "2", null, "desktop");
-  s.tick();
-  assert.equal(s.stuckCards().length, 0, "answered: the owner chose to leave it");
-  s.tick();
-  assert.equal(s.stuckCards().length, 0, "the same stuck inbox files no new card");
+  assert.equal(s.stuckCards().length, 0, "the CoS has it");
+  assert.equal(s.openNotices().length, 1);
   s.failFor.add("T-cos");
   s.e.send(s.lead, "cos", "need a hand", null);
   await s.kill("cos");
   const cards = s.stuckCards();
-  assert.equal(cards.length, 1, "an inbox the closed card didn't list gets a new card");
+  assert.equal(cards.length, 1, "the CoS is stuck: now the owner hears");
   assert.match(cards[0]!.ask!.question, /cos/);
+  assert.match(cards[0]!.ask!.question, new RegExp(t.address));
 });
 
 test("delivery errors on an automatic re-arm retain its origin and do not send another death notice", async () => {
@@ -329,46 +356,241 @@ test("a shared outage paces re-arms and carries the remaining wakes forward", as
   assert.equal(count(), 5);
 });
 
-test("an inbox keeps its card and notice through an unread retry and a later owner answer", async () => {
+test("a thread that leaves the alarm by starting a turn comes back in a new notice only after another quiet hour", () => {
   const s = setup();
   const t = s.e.register("T-w", "thread", "demo", s.lead.threadId);
   s.e.setStatus(t.threadId, "error");
   s.e.send(s.lead, t.address, "please review", null);
   s.clock.t += STUCK_MS;
   s.tick();
-  const first = s.stuckCards()[0]!;
-  assert.equal(s.stuckCosNotices().length, 1);
+  const first = s.openNotices()[0]!;
+  assert.match(first.body, new RegExp(t.address));
   s.e.setStatus(t.threadId, "active");
   s.tick();
-  assert.equal(s.stuckCards()[0]?.id, first.id);
+  assert.equal(s.openNotices().length, 0);
   s.e.setStatus(t.threadId, "error");
   s.tick();
-  assert.equal(s.stuckCards()[0]?.id, first.id);
-  s.e.personAnswer(first.id, s.stuckCards()[0]!.rev, "2", null, "desktop");
-  s.tick();
-  const other = s.e.register("T-other", "thread", "demo", s.lead.threadId);
-  s.e.setStatus(other.threadId, "idle");
-  s.e.send(s.lead, other.address, "please review too", null);
+  assert.equal(s.openNotices().length, 0, "just out of its turn: not yet");
   s.clock.t += STUCK_MS;
   s.tick();
-  const second = s.stuckCards()[0]!;
-  assert.ok(second && second.id !== first.id);
-  assert.deepEqual(s.stuckCosNotices().map((i) => i.body.split(" ")[0]).sort(), [t.address, other.address].sort());
-  assert.equal(s.stuckCards().length, 1);
+  assert.equal(s.openNotices().length, 1);
+  assert.notEqual(s.openNotices()[0]!.id, first.id, "a new episode, a new notice");
+  assert.equal(s.stuckCards().length, 0);
+});
+
+test("a CoS that starts a turn leaves the owner card, a Retry then never reopens it, and its return reopens the same card", async () => {
+  const s = setup();
+  s.failFor.add("T-cos");
+  s.e.send(s.lead, "cos", "need a hand", null);
+  await s.kill("cos");
+  const card = s.stuckCards()[0]!;
+  s.e.setStatus(s.cos.threadId, "active");
+  s.tick();
+  assert.equal(s.stuckCards().length, 0, "mid-turn: off Needs you");
+  s.e.setStatus(s.cos.threadId, "idle");
+  s.tick();
+  assert.deepEqual(s.stuckCards().map((c) => c.id), [card.id], "idle again with its wake still dead: the same card");
+  s.e.setStatus(s.cos.threadId, "active");
+  s.e.personAnswer(card.id, s.e.decision(card.id)!.rev, "1", null, "desktop");
+  assert.equal(s.stuckCards().length, 0, "a Retry while the CoS is mid-turn does not put the card back");
+  assert.equal(s.e.items(5000).filter((i) => i.recipient === "orchestrator" && i.ref === card.id && i.state !== "closed").length, 0);
+  const entries = () => Object.values(s.e.needsYou()).flat().filter((d) => d.id === card.id).length;
+  for (let turn = 0; turn < 5; turn++) {
+    s.e.setStatus(s.cos.threadId, "idle");
+    s.tick();
+    assert.deepEqual(s.stuckCards().map((c) => c.id), [card.id]);
+    assert.equal(entries(), 1, "one Needs-you entry, never a second");
+    s.e.setStatus(s.cos.threadId, "active");
+    s.tick();
+    assert.equal(entries(), 0);
+  }
+  assert.equal(s.pushed.length, 0, "withdrawing and reopening never pushes");
+  s.e.setStatus(s.cos.threadId, "idle");
+  s.tick();
+  s.failFor.delete("T-cos");
+  s.e.personAnswer(card.id, s.e.decision(card.id)!.rev, "1", null, "desktop");
+  assert.equal(s.wake("cos")?.state, "pending", "the reopened card takes an answer");
+  assert.equal(s.stuckCards().length, 0);
+  assert.equal(s.allStuckCards(), 1, "five turns, one card");
+});
+
+test("a failing wake skips the hour only while its thread is out of a turn", async () => {
+  const s = setup();
+  s.e.setStatus(s.cos.threadId, "archived");
+  const t = s.e.register("T-w1", "thread", "demo", "T-lead");
+  s.e.setStatus(t.threadId, "idle");
+  s.e.send(s.lead, t.address, "do the thing", null);
+  s.failFor.add("T-w1");
+  await s.kill(t.address);
+  s.tick();
+  assert.equal(s.stuckCards().length, 1, "no CoS: an idle thread whose wake died reaches the owner before the hour");
+  s.e.setStatus(t.threadId, "active");
+  s.tick();
+  assert.equal(s.stuckCards().length, 0, "mid-turn, its dead wake raises nothing");
+});
+
+test("an inbox that reads part of its mail leaves the alarm; its unread already listed brings the card back only with new mail", () => {
+  const s = setup();
+  const t = s.e.register("T-w1", "thread", "demo", "T-lead");
+  s.e.setStatus(t.threadId, "idle");
+  const first = s.e.send(s.lead, t.address, "one", null);
+  s.e.send(s.lead, t.address, "two", null);
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.equal(s.openNotices().length, 1);
+  s.e.batch.readOne(first.id);
+  s.tick();
+  assert.equal(s.openNotices().length, 0, "a fresh read takes it off, though some mail is still unread");
+
+  s.e.setStatus(s.cos.threadId, "archived");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  const card = s.stuckCards()[0]!;
+  s.e.personAnswer(card.id, card.rev, "2", null, "desktop");
+  s.e.setStatus(t.threadId, "active");
+  s.tick();
+  s.e.setStatus(t.threadId, "idle");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.equal(s.stuckCards().length, 0, "the same unread the owner already answered for files nothing");
+  s.e.send(s.lead, t.address, "three", null);
+  s.tick();
+  assert.deepEqual(s.stuckCards().map((c) => c.id), [card.id], "new mail brings back the same card");
+  assert.equal(s.allStuckCards(), 1);
+});
+
+test("one owner card per episode: inboxes that leave and return, or join later, reuse it", () => {
+  const s = setup();
+  s.e.setStatus(s.cos.threadId, "archived");
+  const [a, b, c] = [1, 2, 3].map((n) => {
+    const t = s.e.register(`T-w${n}`, "thread", "demo", "T-lead");
+    s.e.setStatus(t.threadId, "idle");
+    return t;
+  });
+  for (const t of [a!, b!]) s.e.send(s.lead, t.address, "please review", null);
+  s.clock.t += STUCK_MS;
+  s.tick();
+  const card = s.stuckCards()[0]!;
+  s.e.personAnswer(card.id, card.rev, "2", null, "desktop");
+  s.e.setStatus(a!.threadId, "active");
+  s.e.send(s.lead, c!.address, "and this", null);
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.deepEqual(s.stuckCards().map((x) => x.id), [card.id], "a newly stuck inbox reopens the episode's card");
+  assert.match(s.stuckCards()[0]!.ask!.question, new RegExp(`${b!.address}, ${c!.address}`));
+  s.e.personAnswer(card.id, s.e.decision(card.id)!.rev, "2", null, "desktop");
+  s.e.setStatus(a!.threadId, "idle");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.equal(s.stuckCards().length, 0, "back with the same unread: nothing new");
+  assert.equal(s.allStuckCards(), 1);
+});
+
+test("an inbox already with the CoS reaches the owner once the CoS is archived or stopped", () => {
+  for (const gone of ["archived", "stopped"]) {
+    const s = setup();
+    const t = s.e.register("T-w1", "thread", "demo", "T-lead");
+    s.e.setStatus(t.threadId, "error");
+    s.e.send(s.lead, t.address, "do the thing", null);
+    s.clock.t += STUCK_MS;
+    s.tick();
+    assert.equal(s.openNotices().length, 1);
+    assert.equal(s.stuckCards().length, 0);
+    s.e.setStatus(s.cos.threadId, gone);
+    s.tick();
+    assert.match(s.stuckCards()[0]?.ask?.question ?? "", new RegExp(t.address), `the CoS ${gone}: the owner hears`);
+    s.restart();
+    s.tick();
+    assert.equal(s.allStuckCards(), 1);
+  }
+});
+
+test("a stopped inbox, the CoS's included, reaches the owner marked needs a Start, and Retry reports it", () => {
+  const s = setup();
+  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.setStatus(s.cos.threadId, "stopped");
+  s.clock.t += STUCK_MS + MIN;
+  s.tick();
+  const card = s.stuckCards()[0]!;
+  const items = s.e.decision(card.id)!.request.blocks!.flatMap((b) => (b.kind === "list" ? b.items : []));
+  assert.deepEqual(items.map((i) => [i.label, i.meta]), [["cos", "stopped: needs a Start"]]);
+  s.e.personAnswer(card.id, card.rev, "1", null, "desktop");
+  const after = s.e.decision(card.id)!;
+  assert.equal(after.state, "asked");
+  assert.equal(after.request.blocks![0]!.kind === "list" && after.request.blocks![0]!.items[0]!.meta, "stopped: needs a Start; last retry: unavailable", "the Start stays beside the retry result");
+});
+
+test("a CoS notice revised after it was read stays read unless an inbox joins; unread, it takes a fresh place", () => {
+  const s = setup();
+  const [a, b] = [1, 2].map((n) => {
+    const t = s.e.register(`T-w${n}`, "thread", "demo", "T-lead");
+    s.e.setStatus(t.threadId, "idle");
+    s.e.send(s.lead, t.address, "please review", null);
+    return t;
+  });
+  s.e.setStatus(s.cos.threadId, "active");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  const notice = s.openNotices()[0]!;
+  const page = s.e.batch.read(s.cos);
+  s.e.batch.ack(a!, s.e.batch.read(a!).cursor!);
+  s.tick();
+  assert.match(s.stuckCosNotices()[0]!.body, /^1 inbox has/);
+  s.e.batch.ack(s.cos, page.cursor!);
+  assert.equal(s.e.batch.readAt(notice.id), null, "a cursor from before a departure doesn't ack the revision unseen");
+
+  s.e.batch.ack(s.cos, s.e.batch.read(s.cos).cursor!);
+  const readAt = s.e.batch.readAt(notice.id);
+  assert.ok(readAt);
+  s.e.setStatus(b!.threadId, "error");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.match(s.stuckCosNotices()[0]!.body, new RegExp(`${b!.address}: error`));
+  assert.equal(s.e.batch.readAt(notice.id), readAt, "read already: a status change leaves it read");
+});
+
+test("the CoS notice follows current members and statuses, also across a new CoS", () => {
+  const s = setup();
+  const [a, b] = [1, 2].map((n) => {
+    const t = s.e.register(`T-w${n}`, "thread", "demo", "T-lead");
+    s.e.setStatus(t.threadId, "idle");
+    return t;
+  });
+  s.e.send(s.lead, a!.address, "please review", null);
+  s.e.setStatus(s.cos.threadId, "active");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  s.e.setStatus(a!.threadId, "stopped");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.match(s.openNotices()[0]!.body, new RegExp(`${a!.address}: stopped.*needs a Start`));
+  s.e.setStatus(s.cos.threadId, "archived");
+  s.e.batch.ack(a!, s.e.batch.read(a!).cursor!);
+  s.e.send(s.lead, b!.address, "and this", null);
+  s.clock.t += STUCK_MS;
+  s.tick();
+  s.e.retire(s.cos.threadId);
+  const cos2 = s.e.register("T-cos2", "cos", null);
+  s.e.setStatus(cos2.threadId, "active");
+  s.tick();
+  const body = s.openNotices().at(-1)!.body;
+  assert.match(body, new RegExp(`${b!.address}: idle`));
+  assert.doesNotMatch(body, new RegExp(`${a!.address}:`));
 });
 
 test("a deadline before arrival cannot make an inbox stuck on arrival", () => {
   const s = setup();
   s.e.send(s.cos, s.lead.address, "late arrival", null, null, { severity: "INFO", dueAt: s.clock.t - 2 * STUCK_MS });
   s.tick();
-  assert.equal(s.stuckCards().length, 0);
+  assert.equal(s.stuckCosNotices().length, 0);
   s.clock.t += STUCK_MS;
   s.tick();
-  assert.equal(s.stuckCards().length, 1);
+  assert.equal(s.stuckCosNotices().length, 1);
 });
 
 test("a wide incident lists every inbox and does not reopen after the owner answers", () => {
   const s = setup();
+  s.e.setStatus(s.cos.threadId, "archived");
   const addresses = Array.from({ length: 51 }, (_, i) => {
     const t = s.e.register(`T-w${i}`, "thread", "demo", s.lead.threadId);
     s.e.setStatus(t.threadId, "idle");
@@ -384,7 +606,7 @@ test("a wide incident lists every inbox and does not reopen after the owner answ
   s.tick();
   s.tick();
   assert.equal(s.stuckCards().length, 0);
-  assert.equal(s.stuckCosNotices().length, addresses.length);
+  assert.equal(s.allStuckCards(), 1);
 });
 
 test("a failed re-arm ledger insert rolls back the wake reset", async () => {
@@ -428,7 +650,7 @@ test("simultaneous recovery to idle shares the cooldown pacing budget", async ()
   assert.equal(s.rearmCount(deferred!.address), 1);
 });
 
-test("archiving projects drops their unread mail and revises or closes the stuck card", () => {
+test("archiving projects drops their unread mail and revises or closes the stuck notice", () => {
   const s = setup();
   const other = s.e.register("T-other", "lead", "other");
   const worker = s.e.register("T-demo-w", "thread", "demo", s.lead.threadId);
@@ -439,53 +661,295 @@ test("archiving projects drops their unread mail and revises or closes the stuck
   ];
   s.clock.t += STUCK_MS;
   s.tick();
-  const card = s.stuckCards()[0]!;
-  assert.match(card.ask!.question, /3 inboxes/);
+  const notice = s.openNotices()[0]!;
+  assert.match(notice.body, /^3 inboxes/);
   s.e.archiveProject("demo");
-  assert.deepEqual(s.stuckCards().map((d) => d.id), [card.id]);
-  assert.match(s.stuckCards()[0]!.ask!.question, /lead:other/);
-  assert.doesNotMatch(s.stuckCards()[0]!.ask!.question, /demo/);
+  assert.deepEqual(s.openNotices().map((i) => i.id), [notice.id]);
+  assert.match(s.openNotices()[0]!.body, /lead:other/);
+  assert.doesNotMatch(s.openNotices()[0]!.body, /demo/);
   assert.equal(s.e.batch.read(s.lead).count, 0);
   assert.equal(s.e.batch.read(worker).count, 0);
   assert.equal(s.e.batch.readAt(mail[0]!.id), null);
   s.e.archiveProject("other");
+  assert.equal(s.openNotices().length, 0);
   assert.equal(s.stuckCards().length, 0);
-  assert.equal(s.e.decision(card.id)!.state, "withdrawn");
 });
 
-test("Retry keeps active, pending and queued inboxes visible and records only a real retry as retried", async () => {
+test("a Retry that changes nothing keeps the same card open at a new revision and files no other", () => {
   const s = setup();
-  const workers = Array.from({ length: 4 }, (_, i) => {
+  s.e.send(s.lead, "cos", "need a hand", null);
+  s.clock.t += STUCK_MS + MIN;
+  s.tick();
+  const card = s.stuckCards()[0]!;
+  assert.equal(s.allStuckCards(), 1);
+  let rev = card.rev;
+  for (let press = 0; press < 5; press++) {
+    s.e.personAnswer(card.id, s.e.decision(card.id)!.rev, "1", null, "desktop");
+    const after = s.e.decision(card.id)!;
+    assert.equal(after.state, "asked", "back on Needs you, not closed");
+    assert.ok(after.rev > rev, "its revision moves");
+    rev = after.rev;
+    assert.equal(after.request.blocks![0]!.kind === "list" && after.request.blocks![0]!.items[0]!.meta, "Last retry: no wake to retry");
+    assert.deepEqual(s.stuckCards().map((c) => c.id), [card.id]);
+    s.tick();
+  }
+  assert.equal(s.allStuckCards(), 1, "five Retries that change nothing: still the one card");
+  assert.equal(s.e.items(5000).filter((i) => i.recipient === "orchestrator" && i.ref === card.id && i.state !== "closed").length, 0);
+});
+
+test("with no CoS, a Retry that restarts something closes the card, and the inboxes it couldn't restart file no new one", async () => {
+  const s = setup();
+  s.e.setStatus(s.cos.threadId, "archived");
+  const workers = Array.from({ length: 3 }, (_, i) => {
     const t = s.e.register(`T-w${i}`, "thread", "demo", s.lead.threadId);
     s.e.setStatus(t.threadId, "idle");
     s.e.send(s.lead, t.address, "please review", null);
     return t;
   });
-  const [ready, busy, pending, queued] = workers;
+  const [ready, pending, queued] = workers;
   await s.run(4);
-  s.e.batch.ack(s.cos, s.e.batch.read(s.cos).cursor!);
-  s.e.setStatus(busy!.threadId, "active");
-  s.e.setStatus(pending!.threadId, "active");
-  s.e.setStatus(queued!.threadId, "active");
   s.db.prepare("UPDATE inbox_wakes SET state='pending' WHERE recipient=?").run(pending!.address);
   s.db.prepare("UPDATE inbox_wakes SET state='queued', queued_id='queue-1' WHERE recipient=?").run(queued!.address);
-  s.clock.t += HUNG_MS;
+  s.clock.t += STUCK_MS;
   s.tick();
   const card = s.stuckCards()[0]!;
-  s.e.personAnswer(card.id, card.rev, "1", null, "desktop");
-  const immediate = s.stuckCards().map((c) => c.id);
+  s.e.personAnswer(card.id, s.e.decision(card.id)!.rev, "1", null, "desktop");
   s.tick();
-  const note = s.e.decision(card.id)!.ack!.note;
-  assert.equal(note, `${ready!.address} retried; ${busy!.address} blocked by an active turn; ${pending!.address} already pending; ${queued!.address} queued`);
   assert.equal(s.wake(ready!.address)?.state, "pending");
-  assert.equal(s.wake(busy!.address)?.state, "dead");
-  assert.deepEqual(immediate, [s.stuckCards()[0]!.id]);
-  for (let check = 0; check < 2; check++) {
-    const followup = s.stuckCards()[0]!;
-    const items = s.e.decision(followup.id)!.request.blocks!.flatMap((b) => b.kind === "list" ? b.items : []);
-    assert.deepEqual(items.map((i) => i.label), [busy!.address, pending!.address, queued!.address]);
+  assert.equal(s.e.decision(card.id)!.ack!.note, `${ready!.address} retried; ${pending!.address} already pending; ${queued!.address} queued`);
+  for (let i = 0; i < 3; i++) s.tick();
+  assert.equal(s.stuckCards().length, 0);
+  assert.equal(s.allStuckCards(), 1, "the same unread files no second card");
+  assert.equal(s.pushed.length, 0);
+});
+
+test("the CoS notice's own revisions never count as new mail for an answered card; new mail brings it back once", () => {
+  const s = setup();
+  const [a, b, c] = [1, 2, 3].map((n) => {
+    const t = s.e.register(`T-w${n}`, "thread", "demo", "T-lead");
+    s.e.setStatus(t.threadId, "idle");
+    return t;
+  });
+  for (const t of [a!, b!]) s.e.send(s.lead, t.address, "please review", null);
+  s.e.send(s.lead, "cos", "need a hand", null);
+  s.clock.t += STUCK_MS;
+  s.tick();
+  const card = s.stuckCards()[0]!;
+  assert.match(card.ask!.question, new RegExp(`cos, ${a!.address}, ${b!.address}`));
+  s.e.personAnswer(card.id, card.rev, "2", null, "desktop");
+  s.e.batch.ack(a!, s.e.batch.read(a!).cursor!);
+  s.tick();
+  s.tick();
+  assert.equal(s.stuckCards().length, 0, "the notice taking a fresh place in the CoS's inbox is not new mail");
+
+  s.e.send(s.lead, c!.address, "and this", null);
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.deepEqual(s.stuckCards().map((x) => x.id), [card.id]);
+  s.e.personAnswer(card.id, s.e.decision(card.id)!.rev, "2", null, "desktop");
+  s.tick();
+  s.tick();
+  assert.equal(s.stuckCards().length, 0, "answered before the next scan: it does not bounce back");
+
+  const before = s.e.decision(card.id)!.rev;
+  for (let n = 0; n < 5; n++) {
+    s.e.send(s.lead, "cos", `more ${n}`, null);
     s.tick();
   }
-  assert.equal(s.stuckCosNotices().length, 4);
-  assert.equal(s.pushed.length, 0);
+  assert.deepEqual(s.stuckCards().map((x) => x.id), [card.id], "new mail brings the same card back");
+  assert.equal(s.e.decision(card.id)!.rev, before + 1, "five new mails while it is open: one reopen, no other revision");
+});
+
+test("a CoS handed over after reading the notice gets it unread", () => {
+  const s = setup();
+  const t = s.e.register("T-w1", "thread", "demo", "T-lead");
+  s.e.setStatus(t.threadId, "idle");
+  s.e.send(s.lead, t.address, "please review", null);
+  s.e.setStatus(s.cos.threadId, "active");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  const notice = s.openNotices()[0]!;
+  s.e.batch.ack(s.cos, s.e.batch.read(s.cos).cursor!);
+  assert.ok(s.e.batch.readAt(notice.id));
+  s.clock.t += MIN;
+  s.e.takeOver(s.cos.threadId, "T-cos2", "handover");
+  s.tick();
+  assert.equal(s.e.batch.readAt(notice.id), null, "the new holder never read it");
+  assert.match(s.e.batch.read(s.e.agentByAddress("cos")!).text, new RegExp(notice.id));
+});
+
+test("an inbox that leaves and returns within one episode reopens the same CoS notice", () => {
+  const s = setup();
+  const t = s.e.register("T-w1", "thread", "demo", "T-lead");
+  s.e.setStatus(t.threadId, "idle");
+  s.e.send(s.lead, t.address, "please review", null);
+  s.e.send(s.lead, "cos", "need a hand", null);
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.equal(s.stuckCards().length, 1, "the CoS is stuck too: the episode goes on");
+  const notice = s.openNotices()[0]!;
+  s.e.setStatus(t.threadId, "active");
+  s.tick();
+  s.e.setStatus(t.threadId, "idle");
+  assert.equal(s.openNotices().length, 0);
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.deepEqual(s.stuckCosNotices().map((i) => i.id), [notice.id], "one notice id for the episode");
+  assert.deepEqual(s.openNotices().map((i) => i.id), [notice.id]);
+  assert.equal(s.e.batch.readAt(notice.id), null, "reopened unread");
+});
+
+test("a notice the CoS has read reopens, same id and unread, when an inbox rejoins in the episode", () => {
+  const s = setup();
+  const t = s.e.register("T-w1", "thread", "demo", "T-lead");
+  s.e.setStatus(t.threadId, "idle");
+  s.e.send(s.lead, t.address, "please review", null);
+  s.e.send(s.lead, "cos", "need a hand", null);
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.equal(s.stuckCards().length, 1);
+  const notice = s.openNotices()[0]!;
+  const seq = () => (s.db.prepare("SELECT seq FROM inbox_entries WHERE item_id = ?").get(notice.id) as { seq: number }).seq;
+  const before = seq();
+  s.e.batch.ack(s.cos, s.e.batch.read(s.cos).cursor!);
+  assert.ok(s.e.batch.readAt(notice.id));
+  s.e.setStatus(t.threadId, "active");
+  s.tick();
+  s.e.setStatus(t.threadId, "idle");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.deepEqual(s.stuckCosNotices().map((i) => i.id), [notice.id], "one notice id for the episode");
+  assert.deepEqual(s.openNotices().map((i) => i.id), [notice.id], "reopened");
+  assert.equal(s.e.batch.readAt(notice.id), null, "unread again");
+  assert.ok(seq() > before, "at a fresh place in the inbox");
+  assert.match(s.e.batch.read(s.cos).text, new RegExp(notice.id));
+});
+
+test("on start, old per-recipient stuck notices close once, and nothing else does", () => {
+  const s = setup();
+  const put = (key: string) => {
+    const it = (s.e as unknown as { put(i: object): Item }).put({ recipient: "cos", sender: "orchestrator", kind: "notice", body: "old alarm", key, needsAck: false });
+    s.e.batch.policy(it.id, { severity: "ACTION" });
+    return it.id;
+  };
+  const legacy = put("inbox-stuck:thread:demo:1:42");
+  const answered = put("inbox-stuck:thread:demo:2:43");
+  s.db.prepare("UPDATE items SET state = 'closed', closed_at = ?, outcome = 'done' WHERE id = ?").run(s.clock.t, answered);
+  const current = put("inbox-stuck:1764600000000");
+  s.restart();
+  assert.equal(s.item(legacy)!.state, "closed");
+  const digest = s.e.batch.read(s.cos).text;
+  for (const id of [legacy, answered]) assert.doesNotMatch(digest, new RegExp(id), "an old notice, closed or not, leaves the digest");
+  assert.match(digest, new RegExp(current));
+  assert.notEqual(s.item(current)!.state, "closed");
+  const note = s.item(legacy)!.note;
+  s.restart();
+  assert.equal(s.item(legacy)!.note, note, "a second start changes nothing");
+});
+
+test("retention never prunes the open episode's owner card or CoS notice", () => {
+  const s = setup();
+  const t = s.e.register("T-w1", "thread", "demo", "T-lead");
+  s.e.setStatus(t.threadId, "idle");
+  s.e.send(s.lead, t.address, "please review", null);
+  s.e.setStatus(s.cos.threadId, "active");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  const notice = s.openNotices()[0]!;
+  s.e.batch.ack(s.cos, s.e.batch.read(s.cos).cursor!);
+  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.setStatus(s.cos.threadId, "archived");
+  s.tick();
+  const card = s.stuckCards()[0]!;
+  s.e.personAnswer(card.id, card.rev, "2", null, "desktop");
+  s.tick();
+  assert.equal(s.e.decision(card.id)!.state, "acked");
+  s.clock.t += 3 * DAY_MS;
+  s.db.prepare("UPDATE items SET state = 'closed', closed_at = ? WHERE ref = ?").run(s.clock.t - 2 * DAY_MS, card.id);
+  prune(s.db as never, s.clock.t, { retentionDays: 1, activityRetentionDays: 0 });
+  s.tick();
+  assert.ok(s.e.decision(card.id), "the answered card of an open episode stays");
+  assert.equal(s.stuckCards().length, 0, "and no second card for the same unread");
+  assert.equal(s.allStuckCards(), 1);
+  assert.ok(s.item(notice.id), "the episode's notice stays");
+});
+
+for (const how of ["setting", "restart"] as const) test(`leaving batch mode (${how}) ends the episode, so retention can prune its finished card and notice`, () => {
+  const s = setup();
+  const t = s.e.register("T-w1", "thread", "demo", "T-lead");
+  s.e.setStatus(t.threadId, "idle");
+  s.e.send(s.lead, t.address, "please review", null);
+  s.e.setStatus(s.cos.threadId, "active");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  const notice = s.openNotices()[0]!;
+  s.e.setStatus(s.cos.threadId, "archived");
+  s.tick();
+  const card = s.stuckCards()[0]!;
+  s.e.personAnswer(card.id, card.rev, "2", null, "desktop");
+  s.tick();
+  s.e.batch.ack(t, s.e.batch.read(t).cursor!);
+  if (how === "setting") s.e.settings = { ...s.e.settings, batchInbox: false };
+  else s.restart({ batchInbox: false });
+  s.clock.t += 3 * DAY_MS;
+  s.db.prepare("UPDATE items SET state = 'closed', closed_at = ? WHERE ref = ? OR id = ?").run(s.clock.t - 2 * DAY_MS, card.id, notice.id);
+  prune(s.db as never, s.clock.t, { retentionDays: 1, activityRetentionDays: 0 });
+  assert.equal(s.e.decision(card.id), null, "the finished card is pruned");
+  assert.equal(s.item(notice.id), undefined, "and so is the notice");
+});
+
+test("a card reopened after an answer drops its old ack", () => {
+  const s = setup();
+  s.e.setStatus(s.cos.threadId, "archived");
+  const t = s.e.register("T-w1", "thread", "demo", "T-lead");
+  s.e.setStatus(t.threadId, "idle");
+  s.e.send(s.lead, t.address, "please review", null);
+  s.clock.t += STUCK_MS;
+  s.tick();
+  const card = s.stuckCards()[0]!;
+  s.e.personAnswer(card.id, card.rev, "2", null, "desktop");
+  s.tick();
+  assert.ok(s.e.decision(card.id)!.ack);
+  s.e.send(s.lead, t.address, "and this", null);
+  s.tick();
+  assert.equal(s.e.decision(card.id)!.state, "asked");
+  assert.equal(s.e.decision(card.id)!.ack, null);
+});
+
+test("after a restart the first scan withdraws, with the scan's own rules, every owner card they would not file now", async () => {
+  const s = setup();
+  const busy = s.e.register("T-busy", "thread", "demo", s.lead.threadId);
+  s.e.setStatus(busy.threadId, "active");
+  const file = (episode: number, address: string) => {
+    const d = s.e.orchestratorAsk({
+      title: "Inboxes not waking",
+      question: `1 inbox has unread mail that no wake got read: ${address}. Retry their wakes now?`,
+      options: [{ label: "Retry their wakes now" }, { label: "Leave them to recover" }],
+      key: `inbox-stuck:${episode}`,
+      allowText: false,
+      blocks: [{ kind: "list", title: "Not waking", items: [{ label: address }] }],
+    });
+    s.db.prepare("INSERT INTO cursors(name, value) VALUES('inbox.stuck.episode', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value").run(episode);
+    return d.id;
+  };
+  const older = file(1, busy.address);
+  const read = file(2, "cos");
+  s.restart();
+  s.tick();
+  assert.equal(s.e.decision(older)!.state, "withdrawn");
+  assert.equal(s.e.decision(read)!.state, "withdrawn", "the CoS has no unread: its card goes too");
+
+  s.failFor.add("T-cos");
+  s.e.send(s.lead, "cos", "need a hand", null);
+  await s.kill("cos");
+  const live = s.stuckCards()[0]!.id;
+  s.db.prepare("UPDATE agents SET status = 'active' WHERE thread_id = 'T-cos'").run();
+  const e = s.restart();
+  assert.equal(e.decision(live)!.state, "asked", "a status from before the restart decides nothing");
+  e.setStatus(s.cos.threadId, "idle");
+  e.tick();
+  assert.equal(e.decision(live)!.state, "asked", "once statuses are reconciled, the CoS is idle with a dead wake: kept");
+  const revs = e.decision(live)!.rev;
+  s.restart().tick();
+  assert.equal(e.decision(live)!.rev, revs, "a second start changes nothing");
 });

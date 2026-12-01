@@ -4,7 +4,8 @@
 // runs through bb's SDK. An item is written before it is sent, so a crash between the two re-sends it, marked
 // "(again)" — never loses it. Nothing here calls a model: escalation, resends and dead letters are the `tick`.
 import { cosLine, feedPage, feedThread, leftOutCount, ownerMailPrint, type CosLineEntry, type FeedFilter, type FeedMsg, type FeedPage, type FeedPrompt, type FeedSource, type FeedThread } from "./feed.ts";
-import { BatchInbox, REARM_CAP, REARM_COOLDOWN_MS, REARM_WINDOW_MS, type MailPolicy } from "./batch-inbox.ts";
+import { BUSY_STATUSES } from "./attach-state.ts";
+import { BatchInbox, DROPPED, REARM_CAP, REARM_COOLDOWN_MS, REARM_WINDOW_MS, type MailPolicy } from "./batch-inbox.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, sep } from "node:path";
@@ -158,10 +159,10 @@ export function parseSince(s: string | null | undefined, now: number, fallbackMs
   if (Number.isNaN(at)) throw new EngineError("invalid", `since is an ISO time or a span like 24h or 7d, not ${JSON.stringify(v)}`);
   return at;
 }
-/** How long an inbox may hold actionable unread that no wake gets read before the CoS and the owner hear. */
 export const STUCK_MS = 3_600_000;
-export const HUNG_MS = 3 * 3_600_000;
 const STUCK_EPISODE = "inbox.stuck.episode";
+const STUCK_NOTICE = "inbox.stuck.notice";
+const STUCK_EMPTIED = "inbox.stuck.notice.emptied";
 const STUCK_KEY = "inbox-stuck:";
 const STUCK_OPTIONS = [
   { label: "Retry their wakes now", detail: "Restarts eligible wakes and keeps blocked inboxes visible." },
@@ -747,6 +748,8 @@ export class Engine {
     // pack that failed its checks moves nothing: a typo in it is not its removal.
     if (!this.packBroken) this.settleLogged();
     this.settleRelayedCards();
+    if (this.settings.batchInbox) this.closeLegacyStuckNotices();
+    else this.endStuckEpisode();
     // the project page's history: once, from what the older tables say. It must never stop the plugin from starting.
     try {
       if (backfillEvents(this.db, this.now())) this.ports.log("events: backfilled the project history log");
@@ -907,7 +910,9 @@ export class Engine {
   set settings(next: Settings) {
     const before = this._settings.personas ?? null;
     const wasPeople = this.leadsArePeople;
+    const leavingBatch = this._settings.batchInbox && !next.batchInbox;
     this._settings = next;
+    if (leavingBatch) this.endStuckEpisode();
     if (this.packBroken || ((next.personas ?? null) === before && (wasPeople || !this.leadsArePeople))) return;
     const lines = this.pack?.lines ?? null;
     this.usePackLines({ ...(this.packLines ?? {}), ...(lines ?? {}) });
@@ -1654,90 +1659,173 @@ export class Engine {
 
   private stuckInboxes(): void {
     const now = this.now();
-    const cos = this.agentByAddress("cos");
+    const cos = this.liveAt("cos");
+    const triage = cos && cos.status !== "stopped" ? cos : null;
     const waiting = this.batch.waiting(now, (id) => this.importPaused(id));
+    const stuck = new Map([...waiting].filter(([address, unread]) => this.stuckNow(address, unread.since, now, !!triage)));
     tx(this.db, () => {
-      const members = this.db.prepare(`SELECT * FROM inbox_stuck_members`).all() as { recipient: string; since: number; sequences: string }[];
-      const stuck = new Map<string, number>();
-      for (const member of members) {
-        const unread = this.agentByAddress(member.recipient) ? waiting.get(member.recipient) : undefined;
-        const remaining = (JSON.parse(member.sequences) as number[]).filter((seq) => unread?.sequences.has(seq));
-        if (remaining.length) {
-          stuck.set(member.recipient, member.since);
-          const sequences = JSON.stringify(remaining);
-          if (sequences !== member.sequences)
-            this.db.prepare(`UPDATE inbox_stuck_members SET sequences=? WHERE recipient=?`).run(sequences, member.recipient);
-        } else this.db.prepare(`DELETE FROM inbox_stuck_members WHERE recipient=?`).run(member.recipient);
+      const shown = new Map<string, Set<number>>();
+      for (const row of this.db.prepare(`SELECT recipient, sequences FROM inbox_stuck_members`).all() as { recipient: string; sequences: string }[]) {
+        const unread = waiting.get(row.recipient)?.sequences;
+        const left = (JSON.parse(row.sequences) as number[]).filter((seq) => unread?.has(seq));
+        if (left.length) shown.set(row.recipient, new Set(left));
+        else this.db.prepare(`DELETE FROM inbox_stuck_members WHERE recipient = ?`).run(row.recipient);
       }
-      const added = new Set<string>();
-      for (const [address, unread] of waiting) {
-        if (stuck.has(address)) continue;
-        const a = this.agentByAddress(address);
-        if (!a || a.status === "stopped" || a.status === "archived" || (a.project && this.project(a.project)?.heldAt)) continue;
-        const failing = (address === "cos" || !cos) && this.batch.wakeFailing(address, now);
-        const quiet = (a.status !== "active" || this.activeSince(a.threadId, now) <= now - HUNG_MS)
-          && unread.since <= now - STUCK_MS && (this.batch.lastRead(address) ?? 0) <= now - STUCK_MS;
-        if (!failing && !quiet) continue;
-        stuck.set(address, unread.since);
-        added.add(address);
-        const sequences = [...unread.sequences];
-        this.db.prepare(`INSERT INTO inbox_stuck_members VALUES(?,?,?)`).run(address, unread.since, JSON.stringify(sequences));
-        if (cos && address !== "cos") {
-          const body = `${address} has had unread mail for over an hour that no wake got read (wake ${this.batch.wakeState(address) ?? "none"}). Check the thread, then retry with orch_inbox(retry_wake=${JSON.stringify(address)}).`;
-          const it = this.put({ recipient: "cos", sender: "orchestrator", kind: "notice", body, key: `inbox-stuck:${address}:${sequences[0]}`, needsAck: false });
-          this.batch.policy(it.id, { severity: "ACTION" });
-        }
+      let episode = this.cursor(STUCK_EPISODE) ?? 0;
+      if (!episode && stuck.size) {
+        episode = now;
+        while (this.stuckCardId(episode)) episode++;
+        this.setCursor(STUCK_EPISODE, episode);
       }
-      const episode = this.cursor(STUCK_EPISODE);
       const card = episode ? this.decision(this.stuckCardId(episode) ?? "") : null;
-      const open = card?.state === "open" || card?.state === "asked";
-      const previous = new Map((card?.request.blocks ?? []).flatMap((b) =>
-        b.kind === "list" ? b.items.map(({ label, meta }) => [label, meta] as const) : []));
-      const blocked = new Map<string, string>();
-      const retry = card?.state === "answered" && card.answer?.option === "1";
-      if (card?.state === "answered") {
-        const results: string[] = [];
-        if (retry) for (const address of previous.keys()) {
-          if (!stuck.has(address)) continue;
-          const result = this.retryStuckInbox(address);
-          results.push(`${address} ${result}`);
-          if (result !== "retried") blocked.set(address, result);
-        }
-        this.orchestratorAck(card.id, "done", retry ? results.join("; ") || "no unread inboxes left" : "left to recover");
-      }
-      const listed = [...stuck]
-        .filter(([address]) => added.has(address) || (open ? previous.has(address) : !retry || blocked.has(address)))
-        .map(([address, since]) => ({
-          address,
-          since,
-          meta: open ? previous.get(address) : blocked.has(address) ? `Last retry: ${blocked.get(address)}` : undefined,
-        }))
-        .sort((x, y) => x.address.localeCompare(y.address));
-      if (!listed.length) {
-        if (open) this.mootOne(card, "no listed inbox still needs delivery", "orchestrator");
-        return;
-      }
-      if (!open && !added.size && !blocked.size) return;
-      const text = this.stuckCardText(listed);
-      if (!open) {
-        const start = Math.max(now, (episode ?? 0) + 1);
-        this.setCursor(STUCK_EPISODE, start);
-        const d = this.orchestratorCard(now, { title: text.title, question: text.question, context: text.context, key: `${STUCK_KEY}${start}`, options: STUCK_OPTIONS });
-        d.request.blocks = text.blocks;
-        this.save(d, "add", "orchestrator", null, null);
-        this.putAsk(d, "orchestrator", d.request.title, d.request.question, d.request.context, d.request.options, false);
-        this.save(d, "ask", "orchestrator", null, null);
-        return;
-      }
-      const r = card.request;
-      if (r.question === text.question && JSON.stringify(r.blocks ?? []) === JSON.stringify(text.blocks)) return;
-      r.title = text.title;
-      r.question = text.question;
-      r.context = text.context;
-      r.blocks = text.blocks;
-      if (card.ask) card.ask = { ...card.ask, title: r.title, question: r.question, context: r.context };
-      this.save(card, "revise", "orchestrator", "the stuck inboxes changed", null);
+      const others = this.db.prepare(`SELECT json FROM decisions WHERE asker = 'orchestrator' AND state IN ('open','asked') AND json_extract(json, '$.request_key') LIKE ? AND id IS NOT ?`).all(`${STUCK_KEY}%`, card?.id ?? null) as { json: string }[];
+      for (const { json } of others) this.mootOne(JSON.parse(json) as Decision, "superseded: one stuck-inbox card per episode", "orchestrator");
+      const notices = () => (this.db.prepare(`SELECT e.seq FROM inbox_entries e JOIN items i ON i.id = e.item_id WHERE i.sender = 'orchestrator' AND i.send_key LIKE ?`).all(`${STUCK_KEY}%`) as { seq: number }[]).map((r) => r.seq);
+      const own = new Set(notices());
+      this.stuckNotice(triage ? [...stuck.keys()].filter((address) => address !== "cos").sort() : [], triage);
+      for (const seq of notices()) own.add(seq);
+      this.stuckCard(card, !triage || stuck.has("cos") ? [...stuck.keys()].sort() : [], stuck, shown, own, episode);
+      if (!stuck.size && !this.db.prepare(`SELECT 1 FROM inbox_stuck_members`).get()) this.endStuckEpisode();
     });
+  }
+
+  private endStuckEpisode(): void {
+    tx(this.db, () => {
+      this.db.exec(`DELETE FROM inbox_stuck_members`);
+      for (const name of [STUCK_EPISODE, STUCK_NOTICE, STUCK_EMPTIED]) this.setCursor(name, 0);
+    });
+  }
+
+  private closeLegacyStuckNotices(): void {
+    tx(this.db, () => {
+      const legacy = this.db.prepare(`SELECT id, state FROM items WHERE sender = 'orchestrator' AND send_key LIKE ?`).all(`${STUCK_KEY}%:%`) as { id: string; state: string }[];
+      for (const { id, state } of legacy) {
+        this.batch.dropped(id);
+        if (state !== "closed") this.closeItems(`id = ?`, [id], null, "replaced by one stuck-inbox notice per episode");
+      }
+    });
+  }
+
+  private stuckNow(address: string, since: number, now: number, triage: boolean): boolean {
+    const a = this.liveAt(address);
+    if (!a || BUSY_STATUSES.has(a.status) || (a.project && this.project(a.project)?.heldAt)) return false;
+    if ((address === "cos" || !triage) && this.batch.wakeFailing(address, now)) return true;
+    const hour = now - STUCK_MS;
+    return since <= hour && (this.batch.lastRead(address) ?? 0) <= hour && this.statusSince(a) <= hour;
+  }
+
+  private statusSince(a: Agent): number {
+    const r = this.db.prepare(`SELECT MAX(at) AS at FROM events WHERE project IS ? AND thread_id = ? AND kind = 'status'`).get(a.project, a.threadId) as { at: number | null };
+    return r.at ?? 0;
+  }
+
+  private stuckNotice(listed: string[], triage: Agent | null): void {
+    const start = this.cursor(STUCK_NOTICE) ?? 0;
+    const current = start ? (this.db.prepare(`SELECT * FROM items WHERE sender = 'orchestrator' AND send_key = ?`).get(`${STUCK_KEY}${start}`) as ItemRow | undefined) : undefined;
+    if (!listed.length) {
+      if (current) this.setCursor(STUCK_EMPTIED, 1);
+      if (current && current.state !== "closed") {
+        this.batch.dropped(current.id);
+        this.closeItems(`id = ?`, [current.id], null, triage ? "every listed inbox reads its mail again" : "no CoS to act on it: the owner has these inboxes");
+      }
+      return;
+    }
+    const body = this.stuckNoticeText(listed);
+    if (!current) {
+      let next = this.now();
+      while (this.db.prepare(`SELECT 1 FROM items WHERE sender = 'orchestrator' AND send_key = ?`).get(`${STUCK_KEY}${next}`)) next++;
+      this.setCursor(STUCK_NOTICE, next);
+      const it = this.put({ recipient: "cos", sender: "orchestrator", kind: "notice", body, key: `${STUCK_KEY}${next}`, needsAck: false });
+      this.batch.policy(it.id, { severity: "ACTION" });
+      return;
+    }
+    const read = (this.db.prepare(`SELECT acked_at FROM inbox_entries WHERE item_id = ?`).get(current.id) as { acked_at: number | null } | undefined)?.acked_at ?? null;
+    const holder = (this.db.prepare(`SELECT created_at FROM agents WHERE thread_id = ?`).get(triage!.threadId) as { created_at: number }).created_at;
+    const dropped = read === DROPPED;
+    const unseen = read !== null && !dropped && read < holder;
+    const emptied = !!this.cursor(STUCK_EMPTIED);
+    if (body === current.body && !unseen && !dropped && !emptied) return;
+    const joined = emptied || Number(/^\d+/.exec(current.body)?.[0] ?? 0) < listed.length || listed.slice(0, 50).some((address) => !current.body.includes(`\n- ${address}: `));
+    this.db.prepare(`UPDATE items SET body = ? WHERE id = ?`).run(body, current.id);
+    this.setCursor(STUCK_EMPTIED, 0);
+    if (!joined && read !== null && !unseen && !dropped) return;
+    // a fresh place in the inbox: a cursor issued before this revision must not ack it unseen
+    this.db.prepare(`UPDATE items SET state = 'pending', closed_at = NULL, outcome = NULL, note = NULL WHERE id = ?`).run(current.id);
+    this.batch.reroute(current.id, "cos");
+  }
+
+  private stuckNoticeText(stuck: string[]): string {
+    const n = stuck.length;
+    const lines = stuck.slice(0, 50).map((address) => {
+      const status = this.agentByAddress(address)?.status ?? "gone";
+      return `- ${address}: ${status}${status === "stopped" ? " (needs a Start)" : ""}`;
+    });
+    if (n > 50) lines.push(`- and ${n - 50} more`);
+    return [
+      `${n} inbox${n === 1 ? " has" : "es have"} had unread mail for over an hour that no wake got read, and ${n === 1 ? "its thread isn't" : "their threads aren't"} running a turn:`,
+      ...lines,
+      `Check each thread, then retry with orch_inbox(retry_wake="<address>"). This notice is revised in place until every one reads its mail again.`,
+    ].join("\n");
+  }
+
+  private stuckCard(current: Decision | null, listed: string[], stuck: Map<string, { since: number; sequences: Set<number> }>, shown: Map<string, Set<number>>, own: Set<number>, episode: number): void {
+    let card = current;
+    const results = new Map<string, string>();
+    let reopen = false;
+    if (card?.state === "answered") {
+      const retry = card.answer?.option === "1";
+      if (retry) for (const address of listed) results.set(address, this.retryStuckInbox(address));
+      const note = [...results].map(([address, result]) => `${address} ${result}`).join("; ");
+      if (retry && !listed.length) {
+        this.closeItems(`recipient = 'orchestrator' AND ref = ?`, [card.id], "done", "nothing listed is stuck now");
+        this.mootOne(card, "nothing listed is stuck now", "orchestrator");
+      } else if (results.size && ![...results.values()].includes("retried")) {
+        this.closeItems(`recipient = 'orchestrator' AND ref = ?`, [card.id], "done", note);
+        card.answer = null;
+        card.relay = null;
+        reopen = true;
+      } else {
+        this.orchestratorAck(card.id, "done", retry ? note : "left to recover");
+        card = this.decision(card.id);
+      }
+    }
+    const open = card?.state === "open" || card?.state === "asked";
+    if (!listed.length) {
+      if (open) this.mootOne(card!, stuck.size ? "the CoS has these inboxes" : "no listed inbox still needs delivery", "orchestrator");
+      return;
+    }
+    const fresh = listed.some((address) => [...stuck.get(address)!.sequences].some((seq) => !own.has(seq) && !shown.get(address)?.has(seq)));
+    if (card && !open && !reopen && !card.withdrawn?.moot && !fresh) return;
+    const previous = new Map((open ? (card!.request.blocks ?? []) : []).flatMap((b) => (b.kind === "list" ? b.items.map(({ label, meta }) => [label, meta] as const) : [])));
+    const text = this.stuckCardText(listed.map((address) => ({ address, since: stuck.get(address)!.since, meta: this.liveAt(address)?.status === "stopped" ? `stopped: needs a Start${results.has(address) ? `; last retry: ${results.get(address)}` : ""}` : results.has(address) ? `Last retry: ${results.get(address)}` : previous.get(address) })));
+    for (const address of listed) {
+      const sequences = [...new Set([...(shown.get(address) ?? []), ...stuck.get(address)!.sequences])];
+      this.db.prepare(`INSERT INTO inbox_stuck_members VALUES(?,?,?) ON CONFLICT(recipient) DO UPDATE SET sequences = excluded.sequences`).run(address, stuck.get(address)!.since, JSON.stringify(sequences));
+    }
+    if (!card) {
+      const d = this.orchestratorCard(this.now(), { title: text.title, question: text.question, context: text.context, key: `${STUCK_KEY}${episode}`, options: STUCK_OPTIONS });
+      d.request.blocks = text.blocks;
+      this.save(d, "add", "orchestrator", null, null);
+      this.putAsk(d, "orchestrator", d.request.title, d.request.question, d.request.context, d.request.options, false);
+      this.save(d, "ask", "orchestrator", null, null);
+      return;
+    }
+    const r = card.request;
+    if (open && r.question === text.question && JSON.stringify(r.blocks ?? []) === JSON.stringify(text.blocks)) return;
+    r.title = text.title;
+    r.question = text.question;
+    r.context = text.context;
+    r.blocks = text.blocks;
+    if (open) {
+      if (card.ask) card.ask = { ...card.ask, title: r.title, question: r.question, context: r.context };
+    } else {
+      card.withdrawn = null;
+      card.ack = null;
+      card.answer = null;
+      card.relay = null;
+      this.putAsk(card, "orchestrator", r.title, r.question, r.context, r.options, false);
+    }
+    this.save(card, "revise", "orchestrator", open ? "the stuck inboxes changed" : reopen ? "the retry restarted nothing" : "stuck again", null);
   }
 
   private retryStuckInbox(address: string): string {
@@ -1749,11 +1837,6 @@ export class Engine {
     if (!a || a.status === "stopped" || a.status === "archived" || (a.project && this.project(a.project)?.heldAt)) return "unavailable";
     if (!["idle", "unknown", "error"].includes(a.status)) return "blocked by an active turn";
     return this.batch.rewake(address) ? "retried" : "no wake to retry";
-  }
-
-  private activeSince(threadId: string, now: number): number {
-    const r = this.db.prepare(`SELECT active_at FROM agents WHERE thread_id=?`).get(threadId) as { active_at: number | null };
-    return r.active_at ?? now;
   }
 
   private stuckCardId(episode: number): string | null {
@@ -1770,7 +1853,7 @@ export class Engine {
       : `${n} inbox${n === 1 ? " has" : "es have"} unread mail that no wake got read${names.length <= 480 ? `: ${names}` : ""}. Retry their wakes now?`;
     const context = onlyCos
       ? `Its wake re-arms by itself within the bound, but nothing else reaches the CoS. This card closes itself once the CoS reads its mail again.`
-      : `${stuck.some((s) => s.address !== "cos") ? "The CoS was told about each one, except itself. " : ""}Their wakes re-arm by themselves within a bound. This card closes itself once every one of them reads its mail again.`;
+      : `${stuck.some((s) => s.address === "cos") ? "The CoS is one of them, so nothing else acts on them." : "There is no CoS to hand them to."} Their wakes re-arm by themselves within a bound. This card closes itself once every one of them reads its mail again.`;
     const items = stuck.map((s) => ({ label: s.address, meta: s.meta ?? `unread since ${iso(s.since).slice(5, 16).replace("T", " ")} UTC` }));
     const blocks: Block[] = [];
     for (let i = 0; i < items.length; i += 50) blocks.push({ kind: "list", ...(i ? {} : { title: "Not waking" }), items: items.slice(i, i + 50) });

@@ -39,9 +39,18 @@ and two re-arms across recipients per five seconds. Recovery from an error can
 skip the cooldown once for the same unread mail, within the shared pacing limit. Any cursor ack that reads
 something answers the wake. CoS inspects `orch_inbox(wakes=true)` and retries a recipient's wake with
 `orch_inbox(retry_wake="lead:project")`. These calls do not acknowledge any mail.
-An inbox with actionable unread and nothing read for over an hour is stuck: the CoS
-gets an ACTION notice for it, and the owner gets one Needs-you card listing every
-stuck inbox. Retry restarts eligible wakes and leaves blocked inboxes on Needs you.
+An inbox is stuck when its actionable unread has waited over an hour with nothing
+read, and its thread has been out of a turn (idle, errored, unknown or stopped) for
+that hour; a busy thread never counts. A failing wake may skip the one-hour wait
+only for the CoS, or for anyone when there is no CoS (a stopped CoS counts as none),
+and never while that recipient is mid-turn: an idle CoS whose wake died means nobody
+triages mail. Every scan applies this to every inbox, those already listed included.
+The CoS gets one ACTION notice per episode, revised or reopened in place as inboxes
+join or leave. The owner gets one Needs-you card per episode, only while the CoS's
+own inbox is stuck or there is no CoS. Stopped inboxes show "needs a Start". The
+card leaves Needs you while nothing on it is stuck and comes back, the same card,
+when something is. After an answer it comes back only for mail it never listed. A
+Retry that restarts nothing keeps it open at a new revision.
 
 With `batchInbox=false` the per-item retry/reply-ack descriptions
 below apply. Before changing modes, reconcile queued wakes/messages: changing settings

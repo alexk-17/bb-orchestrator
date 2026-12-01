@@ -38,6 +38,7 @@ function statements(hasInbox: boolean): { table: string; sql: string; setting: k
         AND d.id NOT IN (SELECT decision_id FROM dream_batches WHERE decision_id IS NOT NULL)
         AND d.id NOT IN (SELECT source FROM rules WHERE revoked_at IS NULL)
         AND NOT (json_extract(d.json, '$.kind') = 'plan' AND d.asker IN ${LIVE})
+        AND COALESCE(json_extract(d.json, '$.request_key'), '') IS NOT (SELECT 'inbox-stuck:' || value FROM cursors WHERE name = 'inbox.stuck.episode' AND value <> 0)
         RETURNING id`,
     },
     // closed mail only (a dead letter waits on the CoS); kept while an open item, wait, alarm, deliverable or card names it
@@ -51,6 +52,7 @@ function statements(hasInbox: boolean): { table: string; sql: string; setting: k
         AND id NOT IN (SELECT ref FROM items WHERE ref IS NOT NULL AND state <> 'closed')
         AND id NOT IN (SELECT json_extract(json, '$.next.item') FROM deliverables WHERE json_extract(json, '$.next.item') IS NOT NULL)
         AND id NOT IN (SELECT json_extract(json, '$.deferred.item') FROM decisions WHERE json_extract(json, '$.deferred.item') IS NOT NULL)
+        AND COALESCE(send_key, '') IS NOT (SELECT 'inbox-stuck:' || value FROM cursors WHERE name = 'inbox.stuck.notice' AND value <> 0)
         ${hasInbox ? `AND id NOT IN (SELECT item_id FROM inbox_entries WHERE acked_at IS NULL)` : ""}`,
     },
     // the batched inbox's read marks of the mail just deleted
