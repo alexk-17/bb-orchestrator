@@ -1,6 +1,7 @@
-// The Orchestrator page's content: a split tree of panes (split panes, 2026-11-20); the Sidebar acts on the focused pane.
+// The Orchestrator page's content: a split tree of panes; the Sidebar acts on the focused pane.
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, Columns2, GripVertical, Rows2, X } from "lucide-react";
+import { capped } from "../core/content-width.ts";
 import { gripsAt, minSize, panes, type Edge, type Layout, type Node, type Pane } from "./layout.ts";
 import { dragFrom } from "./drag.ts";
 import { Card } from "./ui/card.tsx";
@@ -12,14 +13,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { Button } from "./ui/button.tsx";
 import { Btn, cx } from "./ui.tsx";
 
-/**
- * A view that lays out its own scroll regions tells its pane so (2026-11-20). This replaces a has-selector rule on the
- * pane's scroller: any element added or removed inside the pane (each keystroke in a reply box) made the browser re-check
- * that rule and restyle the whole pane, a few hundred ms per key on a big Projects page.
- */
+/** A view that lays out its own scroll regions opts in through usePaneFits, and its pane then scrolls nothing itself. */
 const PaneFits = createContext<(delta: 1 | -1) => void>(() => {});
-/** Each view that asks counts once (2026-11-22): Projects and the Scope page open inside it both ask, and the Scope
- * page closing must not switch it off for Projects, which left the list a strip one row tall. */
+/** Each view that asks counts once: Projects and the Scope page open inside it both ask, and the Scope
+ * page closing must not switch it off for Projects. */
 export function usePaneFits(on: boolean) {
   const add = useContext(PaneFits);
   useLayoutEffect(() => {
@@ -28,6 +25,10 @@ export function usePaneFits(on: boolean) {
     return () => add(-1);
   }, [on, add]);
 }
+
+/** False in a pane the solo layout hides: what holds a live subscription (a bb transcript) unmounts until it shows again. */
+const PaneShown = createContext(true);
+export const usePaneShown = () => useContext(PaneShown);
 
 export function useWidth(ref: RefObject<HTMLElement | null>): number {
   const [w, setW] = useState(0);
@@ -166,7 +167,7 @@ export function PaneLayout(p: Props) {
     queueMicrotask(place);
   }, [p.layout.root, p.solo, p.solo ? p.layout.focus : null, place]);
   useEffect(() => () => ro.current?.disconnect(), []);
-  // the library's own cursor is a page-wide rule that restyles every element on each change (S10); this layer holds it instead
+  // the library's own cursor is a page-wide rule that restyles every element on each change; this layer holds it instead
   useEffect(() => {
     const b = box.current;
     if (!b) return;
@@ -341,7 +342,7 @@ function PaneAction({ label, icon, ...p }: { label: string; icon: ReactNode; onC
   );
 }
 
-function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onSplit, onView, pending, overlay, onCancelPending, focused, many, hold, grip }: Props & { pane: Pane; focused: boolean; many: boolean; hold: (id: string, el: HTMLElement | null) => void; grip: (e: ReactPointerEvent) => void }) {
+function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onSplit, onView, pending, overlay, onCancelPending, solo, focused, many, hold, grip }: Props & { pane: Pane; focused: boolean; many: boolean; hold: (id: string, el: HTMLElement | null) => void; grip: (e: ReactPointerEvent) => void }) {
   const ref = useRef<HTMLElement | null>(null);
   const viewTip = useTip();
   const measured = useWidth(ref);
@@ -355,7 +356,8 @@ function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onS
   }, [hold, pane.id]);
   const view = pane.route.view;
   const fills = fill(view);
-  const column = wide?.(view) ? "w-full" : "mx-auto w-full max-w-3xl";
+  const column = wide?.(view) ? "w-full" : "mx-auto w-full";
+  const columnStyle = wide?.(view) ? undefined : { maxWidth: capped("48rem") };
   const take = () => {
     if (!focused) onFocus(pane.id);
   };
@@ -447,15 +449,17 @@ function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onS
       <div className={cx("relative flex min-h-0 flex-1 flex-col", waiting && "bg-muted")} data-pane-body="">
         {waiting ? null : (
           <PaneContext.Provider value={pane.id}>
+          <PaneShown.Provider value={!solo || focused}>
           <PaneFits.Provider value={addFits}>
             {fills ? (
               <div className="flex min-h-0 flex-1 flex-col pt-2">{body}</div>
             ) : (
               <div className="orch-pane__scroll min-h-0 flex-1 overflow-y-auto" data-fits={fits || undefined}>
-                <div className={cx(column, "pb-8", many ? "px-3 pt-3" : "px-4 pt-4")}>{body}</div>
+                <div className={cx(column, "pb-8", many ? "px-3 pt-3" : "px-4 pt-4")} style={columnStyle}>{body}</div>
               </div>
             )}
           </PaneFits.Provider>
+          </PaneShown.Provider>
           </PaneContext.Provider>
         )}
         {/* the picker over this pane: in a split's empty pane, or over a pane's own content, which stays mounted */}
@@ -472,14 +476,16 @@ function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onS
 export const paneCss = /* css */ `
 /* A scrollbar coming or going moves no content: its room is always kept */
 [data-orch] .orch-pane__scroll { scrollbar-gutter: stable; }
-/* 2026-11-17, the owner: on Projects the list and the project's header stay put and only the cards scroll. A tab that
+/* On Projects the list and the project's header stay put and only the cards scroll. A tab that
    lays out its own scroll regions marks its root [data-fits-pane]: the pane hands it its whole height and scrolls nothing
    itself, so there is one scrollbar per region and none for the page */
 [data-orch] .orch-pane__scroll[data-fits] { display: flex; flex-direction: column; overflow: hidden; scrollbar-gutter: auto; }
 [data-orch] .orch-pane__scroll[data-fits] > div { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; padding-bottom: 0; }
 [data-orch] [data-fits-pane] { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
-/* 2026-11-17: in a plugin pane bb-app 0.49.0's ThreadChat caps only the transcript at its 760px column, not the composer (bb's own thread page caps both), so the composer's wrapper (bb's [data-scroll-footer] and [data-app-composer] hooks) gets the same cap; a no-op once bb centres it itself */
-[data-orch] [data-pane-view="chat"] [data-scroll-footer] :has(> [data-app-composer]) { max-width: 760px; margin-inline: auto; }
+/* In a plugin pane bb-app 0.49.0's ThreadChat caps only the transcript at its 760px column, not the composer (bb's own thread page caps both), so the composer's wrapper (bb's [data-scroll-footer] and [data-app-composer] hooks) gets the same cap; a no-op once bb centres it itself */
+[data-orch] [data-pane-view="chat"] [data-scroll-footer] :has(> [data-app-composer]) { max-width: var(--orch-content-max, 760px); margin-inline: auto; }
+/* bb's transcript column ([data-scroll-attached]: 760px in ThreadChat's full variant, uncapped in compact) follows the setting with the composer */
+[data-orch][data-content-width] [data-pane-view="chat"] [data-scroll-attached] { max-width: var(--orch-content-max); }
 /* the view picker fades in over 120 ms, begun one frame in so its first drawn frame already shows it; nothing moves */
 @keyframes orch-picker-in { from { opacity: 0; } }
 [data-orch] :is([data-view-picker], [data-picker-drag-line]) { animation: orch-picker-in 120ms ease-out -17ms backwards; }

@@ -144,14 +144,11 @@ export function scopingThreadStart(project: string, task: { id: string; name: st
 }
 
 /**
- * Start lead:<slug>: one path for the owner's Start lead button and the CoS's orch_start_lead. Refused, before any
- * spawn, when the slug is bad, the project is on hold, a lead is live, there is no project folder, its PROJECT.md names
- * no repo under "## Repos", or that repo isn't on this machine. The hold and live-lead checks run again just before the
- * spawn: the project may have been held meanwhile.
+ * A lead's brief for <slug>: its project folder (the projects folder first; a memory project folder still serves a
+ * project that lives only there), the repo its PROJECT.md names under "## Repos", which must be on this machine, and
+ * the filled brief. `intro`: the {pokemon} sentence.
  */
-export async function startLead(p: LeadStartPorts, slug: string) {
-  const address = p.engine.checkStart("lead", slug);
-  // the projects folder first; a memory project folder still serves a project that lives only there
+export function leadBrief(p: Omit<LeadStartPorts, "bbProject" | "spawn">, slug: string, address: string, intro: string) {
   const own = join(p.projectsDir, slug);
   const folder = SLUG_RE.test(slug) && existsSync(join(own, "PROJECT.md")) ? own : p.memoryFolder(slug);
   if (!folder) throw new EngineError("not_found", `${slug} has no project folder: no ${slug}/PROJECT.md in ${p.projectsDir} or the memory config's project roots (memory: ${p.memoryState})`);
@@ -159,8 +156,19 @@ export async function startLead(p: LeadStartPorts, slug: string) {
   if (!repo) throw new EngineError("bad_state", `${folder}/PROJECT.md names no repo: put its absolute path in backticks under "## Repos"`);
   if (!existsSync(repo.path)) throw new EngineError("bad_state", `${slug}'s repo ${repo.path} isn't on this machine`);
   const base = repo.base ?? "not named in PROJECT.md (leave base_branch out: the repo's default branch)";
-  const brief = loadBrief(p.briefDir, "lead", { slug, address, pokemon: introSentence(p.engine.monForStart("lead", slug), p.engine.personaForStart?.("lead", slug) ?? null), folder, repo: repo.path, base, owner: p.owner });
+  const brief = loadBrief(p.briefDir, "lead", { slug, address, pokemon: intro, folder, repo: repo.path, base, owner: p.owner });
   const prompt = p.engine.project(slug)?.mode === "scoping" ? `${brief.trimEnd()}\n\n${scopingStart(slug, p.owner, folder)}\n` : brief;
+  return { folder, repo, prompt };
+}
+
+/**
+ * Start lead:<slug>: one path for the owner's Start lead button and the CoS's orch_start_lead. Refused, before any
+ * spawn, when the slug is bad, the project is on hold, a lead is live, or leadBrief refuses. The hold and live-lead
+ * checks run again just before the spawn: the project may have been held meanwhile.
+ */
+export async function startLead(p: LeadStartPorts, slug: string) {
+  const address = p.engine.checkStart("lead", slug);
+  const { folder, repo, prompt } = leadBrief(p, slug, address, introSentence(p.engine.monForStart("lead", slug), p.engine.personaForStart?.("lead", slug) ?? null));
   const { projectId, hostId } = await p.bbProject(repo.path);
   p.engine.checkStart("lead", slug); // again: the project may have been held meanwhile
   return p.spawn({ slug, address, projectId, hostId, folder, prompt });

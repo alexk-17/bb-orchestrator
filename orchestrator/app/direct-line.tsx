@@ -1,17 +1,10 @@
-// The owner's direct line to a project's lead on its Projects row (2026-11-16, PLAN 3.4): "You:" lines with their
-// state, the lead's ack note under each, and the composer. Acked means taken, not finished: the note says which. A
-// dead message says it is with the CoS and offers Resend. Never a phone notification: the row's dot is the signal.
-// Since 2026-11-17 the composer is always open under the project's name, wherever the project is open (the detail
-// beside the list, or a row opened in place); the owner: "the message input bar should just always be there".
-// 1.13.0: open, the chat draws the lead's own thread as the Chat tab draws the CoS's (lead-chat.ts says when), and the
-// composer under it is a chat input; the 1.10.0 log is what shows while the lead has no live thread.
-// 1.16.0: one card: the head, the transcript and the composer are its zones, split by a hairline. Nothing about what a
-// send is changed.
-// 2026-11-17: the log and the host's transcript open at the newest message, follow it while the owner is there, and offer
-// "Jump to latest" once they scroll up (stick-bottom.ts, the one helper for both).
-// 2026-11-17, on app/ui (shadcn): the card is app/ui's Card, its head a ghost Button, the composer shadcn's Textarea,
-// Checkbox and Label, a dead message's Resend a link Button; bb's tokens for every colour. The screenshot wiring
-// (image-attach.tsx) and the stick-bottom wiring are as they were, and nothing about what a send is changed.
+// The owner's direct line to a project's lead on its Projects row: "You:" lines with their state, the lead's ack note
+// under each, and the composer, always open wherever the project is open. Acked means taken, not finished: the note says
+// which. A dead message says it is with the CoS and offers Resend. Never a phone notification: the row's dot is the
+// signal. While the lead has a live thread, the chat draws that thread as the Chat tab draws the CoS's (lead-chat.ts
+// says when); otherwise it draws the direct-message log. One card: the head, the transcript and the composer are its
+// zones, split by a hairline. Both the log and the transcript open at the newest message, follow it while the owner is
+// there, and offer "Jump to latest" once they scroll up (stick-bottom.ts).
 import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { z } from "zod";
 import { Markdown, ThreadChat, experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
@@ -25,6 +18,7 @@ import { CompactBar, ReplyField, ReplyHint } from "./reply-composer.tsx";
 import { age } from "./lanes.ts";
 import { INLINE_LINK } from "./ref-text.tsx";
 import { firstScroller, useStickBottom } from "./stick-bottom.ts";
+import { usePaneShown } from "./panes.tsx";
 import { stage, write } from "./store.ts";
 import { Btn, when } from "./ui.tsx";
 import { Button } from "./ui/button.tsx";
@@ -47,11 +41,11 @@ export const directCss = /* css */ `
 [data-orch] .orch-cc .k-chat__bar { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 48px; padding: 8px 16px; }
 [data-orch] .orch-cc .k-chat__bar h3 { margin: 0; }
 [data-orch] .orch-cc .k-chat__bar .tail { margin-left: auto; }
-/* the lead's own thread (1.13.0): the host's transcript in a zone of a fixed height, which it fills and scrolls inside */
+/* the lead's own thread: the host's transcript in a zone of a fixed height, which it fills and scrolls inside */
 [data-orch] .orch-cc .k-leadthread { position: relative; display: flex; flex-direction: column; height: var(--k-leadthread-h, 480px); min-height: 0; overflow: hidden; }
 [data-orch] .orch-cc .k-leadthread > * { flex: 1 1 auto; min-height: 0; }
 [data-orch] .orch-cc .k-leadthread__note { margin: 0 0 8px; font-size: 12px; line-height: 16px; color: var(--muted-foreground); }
-/* the chat log (1.10.0): the owner's messages on the right in a tint, the lead's on the left in a hairline */
+/* the chat log: the owner's messages on the right in a tint, the lead's on the left in a hairline */
 [data-orch] .orch-cc .k-chat__log { display: flex; flex-direction: column; gap: 12px; max-height: 480px; overflow-y: auto; padding: 12px 16px; }
 [data-orch] .orch-cc .k-chat__pair { display: flex; flex-direction: column; gap: 8px; }
 [data-orch] .orch-cc .k-msg { max-width: min(640px, 85%); min-width: 0; padding: 8px 12px; border-radius: var(--radius); overflow-wrap: anywhere; }
@@ -65,13 +59,13 @@ export const directCss = /* css */ `
 [data-orch] .orch-cc .k-msg__imgs { display: flex; align-items: center; gap: 4px; margin-top: 4px; font-size: 12px; line-height: 16px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [data-orch] .orch-cc .k-msg__new { color: var(--k-need); font-weight: 600; }
 [data-orch] .orch-cc .k-chat__older { align-self: center; }
-/* "Jump to latest" (2026-11-17): shows once the owner scrolls up; shadcn's outline button at its 24 px size over the
+/* "Jump to latest": shows once the owner scrolls up; shadcn's outline button at its 24 px size over the
    transcript's bottom edge, held in the log's view by sticky, and over the host's transcript (outside its DOM) by the box */
 [data-orch] .orch-cc .k-jump { flex: none; align-self: center; height: 24px; }
 [data-orch] .orch-cc .k-chat__log > .k-jump { position: sticky; bottom: 0; }
 [data-orch] .orch-cc .k-leadthread > .k-jump { position: absolute; bottom: 8px; left: 50%; transform: translateX(-50%); }
 [data-orch] .orch-cc .k-chat__empty { margin: 0; font-size: 12px; line-height: 16px; color: var(--muted-foreground); }
-/* the composer (1.16.0, back on 2026-11-21: the owner wants the old compact bar) is reply-composer.tsx's CompactBar, the
+/* the composer is reply-composer.tsx's CompactBar, the
    one bar every message box draws: the text area with attach and Send beside it, at its last line while it grows; under
    them the thumbnails and a refusal (image-attach.tsx), then, only when there is something to say, the follow-up switch
    and one quiet line (always mounted: hidden, so a keystroke adds no element), a dead message's warning in the need colour */
@@ -97,7 +91,7 @@ const openChats = new Set<string>();
 const PAGE = 30;
 
 /**
- * The direct line as a chat (1.10.0): a collapsible log on the project, the composer under it. Collapsed, one line
+ * The direct line as a chat: a collapsible log on the project, the composer under it. Collapsed, one line
  * with the last exchange and a dot while the lead's reply is unread; it starts open while one is. Opening it is the
  * explicit act that marks the replies seen (markSeen), never a render. The log reads its own history (directHistory),
  * so the Projects read stays light; "Older" pages back with a before-cursor.
@@ -105,7 +99,7 @@ const PAGE = 30;
 export function ChatLog({ project, now, cos, busy, refetchAll, onPick, startOpen = false }: { project: Project; now: number; cos: string; busy: boolean; refetchAll: () => void; onPick: () => void; startOpen?: boolean }) {
   const slug = project.slug;
   // starts open while a reply is unread: opening the project (an explicit act, projects.tsx) marks it seen, so it must show.
-  // The Scope tab (1.11.0) opens it always: the chat is what the owner came there for.
+  // The Scope tab opens it always: the chat is what the owner came there for.
   const [open, setOpen] = useState(() => startOpen || openChats.has(slug) || !!project.direct?.unread);
   const toggle = () => {
     const next = !open;
@@ -165,7 +159,11 @@ export function ChatBody({ project, now, cos, busy, refetchAll, height }: { proj
  * One agent's bb thread as the Chat tab draws it, transcript only (the host's ThreadChat, variant timeline), in a box of
  * a fixed height that it fills and scrolls inside. No composer of its own: one there would send untracked.
  */
-export function ThreadBox({ threadId, label, height, note }: { threadId: string; label: string; height?: string; note?: ReactNode }) {
+export function ThreadBox(p: { threadId: string; label: string; height?: string; note?: ReactNode }) {
+  return usePaneShown() ? <ThreadBoxShown {...p} /> : null;
+}
+
+function ThreadBoxShown({ threadId, label, height, note }: { threadId: string; label: string; height?: string; note?: ReactNode }) {
   // the host draws the transcript and its scroller (no hook of ours on it, and no follow of its own): found under the box,
   // each message a row of its timeline list. Kept to the bottom from outside, on every mount: a remount resets it to the top
   const stick = useStickBottom<HTMLDivElement>({ items: "[data-timeline-items] > *", find: firstScroller, reset: threadId });
@@ -181,7 +179,7 @@ const JUMP = "k-jump bg-background shadow-xs [&:is(.dark_*)]:bg-background [&:is
 /** Shows while the owner reads above the newest message: back to it, and following it again. */
 function JumpToLatest({ onJump }: { onJump: () => void }) {
   return (
-    // opaque in both themes (2026-11-17): it floats over the messages, and the outline variant's dark fill and hover are
+    // opaque in both themes: it floats over the messages, and the outline variant's dark fill and hover are
     // 30% and 50% see-through, so its label ran into the text under it; bb's background and accent tokens, solid
     <Button type="button" variant="outline" size="xs" className={JUMP} data-jump-latest="" onClick={onJump}>
       Jump to latest
@@ -225,7 +223,7 @@ function ChatPage({ project, before, now, cos, busy, refetchAll, oldest, onOlder
   // the newest page follows the line live (a send, the lead's ack); older pages don't change
   useChangeNotice((n) => latest && touches(n, "directHistory") && void again.current());
   const ms = chatOrder(q.data?.messages ?? []);
-  // an older page on its way holds the button's place (2026-11-17): the button leaving first, at the top of the log, would
+  // an older page on its way holds the button's place: the button leaving first, at the top of the log, would
   // shift the message being read up by its height, where no scroll can make up for it
   if (!q.data) return latest ? <p className="k-chat__empty">{q.error ? `Can't read the chat: ${q.error.message}` : "Loading…"}</p> : oldest ? <Btn tone="ghost" size="sm" className="k-chat__older" disabled>Older messages</Btn> : null;
   const texts = new Map(ms.map((m) => [m.id, m.text]));
@@ -302,7 +300,7 @@ function ChatPage({ project, before, now, cos, busy, refetchAll, oldest, onOlder
  */
 type Draft = { text: string; followUp: { id: string; text: string } | null; follow: boolean; sending: string | null; images: Attached[] };
 /**
- * `images` (2026-11-17): the draft's screenshots; a send that failed after staging them sends the same ids again, not
+ * `images`: the draft's screenshots; a send that failed after staging them sends the same ids again, not
  * the files. `refused`: the line under the field saying why a file stayed out, by project; `staging`: projects whose
  * images are on their way.
  */
@@ -338,7 +336,7 @@ const setStaging = (slug: string, on: boolean) => {
 
 
 /**
- * Resend in a line of 12 px text: a link, its hit area grown to 24 px tall without moving the line. 2026-11-18: its
+ * Resend in a line of 12 px text: a link, its hit area grown to 24 px tall without moving the line. Its
  * underline is the text's own colour, as the Start links', not the inline refs' faint border (almost gone in dark).
  */
 const RESEND = `${INLINE_LINK} -my-1 py-1 decoration-current`;
@@ -356,16 +354,14 @@ function resend(slug: string, id: string, refetchAll: () => void) {
  * Whatever the chat above shows, a send is the owner's tracked direct message (lead-chat.ts directWrite). While the
  * lead's thread shows, the quiet line also says where the latest message is, and offers Resend for a dead one: the
  * transcript doesn't. `via`: where the message goes, when it is not plainly "the lead" (the Scope tab's scoping thread).
- * 2026-11-21, the owner: "can we go back to the old more compact input bars for chatting directly to leads in projects
- * or giving feedback for deliverables the new input bar is terrible". So it is the 1.16.0 bar again: no avatar, a
- * bordered field (ReplyField, still never a controlled textarea) with attach and Send beside it, and under them the
- * follow-up switch and one quiet line. Since the same day it is reply-composer.tsx's CompactBar, which every message box
- * draws ("back to the same one that's there for the talk directly to lead"). The line says only what changes (the last message's state, a dead one's
- * Resend, who passes it on) and "Not an approval", whose detail holds the full rules, the 48 h one included.
+ * It is reply-composer.tsx's CompactBar, the one bar every message box draws: no avatar, a bordered field (ReplyField,
+ * never a controlled textarea) with attach and Send beside it, and under them the follow-up switch and one quiet line.
+ * The line says only what changes (the last message's state, a dead one's Resend, who passes it on) and "Not an
+ * approval", whose detail holds the full rules, the 48 h one included.
  */
 export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact = false, via, task = null }: { project: Project; now: number; cos: string; busy: boolean; refetchAll: () => void; onFocus: () => void; compact?: boolean; via?: string; task?: { id: string; title: string } | null }) {
   const slug = project.slug;
-  // a message about one work-board task (2026-11-23): its own draft, never a follow-up of the project's last message
+  // a message about one work-board task: its own draft, never a follow-up of the project's last message
   const key = task ? `${slug}#${task.id}` : slug;
   useSyncExternalStore(subscribe, () => version);
   const draft = drafts.get(key) ?? null;
@@ -385,7 +381,7 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
     const sending = draft?.sending && t.startsWith(draft.sending) ? draft.sending : null;
     setDraft(key, t || !f || images.length ? { text: t, followUp, follow: f, sending, images } : null);
   };
-  // screenshots (2026-11-17): a paste, a drop or the picker adds them (lead-images.ts admit says which), the remove
+  // screenshots: a paste, a drop or the picker adds them (lead-images.ts admit says which), the remove
   // button takes one off; either is the draft's, like its words
   const attach = (files: File[]) => {
     const cur = drafts.get(key) ?? null;
@@ -461,14 +457,14 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
   const rules = `${to}; the ${cos} gets a copy. Merges, production changes and public pushes still need their card. For 48 h it wins over a ${cos} instruction on its point. No secrets here.`;
   // the message states, while the lead's thread shows instead of the log (which shows them on each message)
   const states = leadChatView(project.lead).kind === "thread" ? messageStates(project.direct, cos) : null;
-  // compact (the detail, 2026-11-17): the quiet line shows once typed in, or while a message needs a Resend; the
+  // compact (the detail): the quiet line shows once typed in, or while a message needs a Resend; the
   // follow-up switch once there is a draft to follow up with
   const quiet = !compact || !!text || !!images.length || !!states?.dead.length;
   const following = !!followUp && (!compact || !!text || !!images.length);
   const why = refused.get(key) ?? null;
   const uploading = staging.has(key);
   return (
-    // a file dropped anywhere on the box attaches (2026-11-17); what isn't an image is refused under the field
+    // a file dropped anywhere on the box attaches; what isn't an image is refused under the field
     <CompactBar
       role="group"
       aria-label={`Message the ${project.slug} lead`}
@@ -488,7 +484,7 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
           aria-label={`Message to lead:${project.slug}`}
           onFocus={onFocus}
           onChange={(e) => update(e.target.value)}
-          // a pasted screenshot attaches (2026-11-17); a paste with no image in it is the text box's own, as before
+          // a pasted screenshot attaches; a paste with no image in it is the text box's own, as before
           onPaste={(e) => {
             const pasted = imageFiles(e.clipboardData.files);
             if (!pasted.length) return;

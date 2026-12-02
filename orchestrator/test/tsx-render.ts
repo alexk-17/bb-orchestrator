@@ -1,8 +1,8 @@
-// Rendering app components in node --test (2026-11-18). Node strips types but can't read JSX, so a .tsx is compiled with
+// Rendering app components in node --test. Node strips types but can't read JSX, so a .tsx is compiled with
 // TypeScript's transpileModule into this process's own folder under test/.tsx-render (git-ignored; the test files run
 // in parallel, each with its own), its relative imports pointed at the compiled .tsx or the original .ts. Under test/,
 // because the tests that walk the plugin's sources skip it: compiled files made and deleted there during a run never
-// race them. Only files that don't import the bb SDK can be loaded this way (app/face.tsx, app/mon.tsx, app/ui/*).
+// race them. A file that imports bb's app SDK loads only after stubSdkApp.
 import ts from "typescript";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
@@ -11,6 +11,12 @@ import { pathToFileURL } from "node:url";
 const ROOT = resolve(import.meta.dirname, "..");
 const OUT = join(ROOT, "test", ".tsx-render", String(process.pid));
 const done = new Map<string, string>();
+let sdkApp: string | null = null;
+
+/** Point every import of bb's app SDK at a stand-in (a path under the plugin), so a .tsx that draws bb's components loads. */
+export function stubSdkApp(path: string) {
+  sdkApp = pathToFileURL(join(ROOT, path)).href;
+}
 
 function emit(file: string): string {
   const known = done.get(file);
@@ -22,7 +28,8 @@ function emit(file: string): string {
     .outputText.replace(/(from\s+|import\s*\(\s*|import\s+)(["'])(\.{1,2}\/[^"']+)\2/g, (_m, pre: string, q: string, spec: string) => {
       const abs = resolve(dirname(file), spec);
       return `${pre}${q}${pathToFileURL(abs.endsWith(".tsx") ? emit(abs) : abs).href}${q}`;
-    });
+    })
+    .replace(/(["'])@get-bb\/plugin-sdk\/app\1/g, (m) => (sdkApp ? JSON.stringify(sdkApp) : m));
   mkdirSync(dirname(out), { recursive: true });
   writeFileSync(out, js);
   return out;

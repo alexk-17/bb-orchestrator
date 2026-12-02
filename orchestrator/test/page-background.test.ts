@@ -52,6 +52,6 @@ test("the page's root takes its style from pageBackgroundStyle, never a backgrou
   const app = readFileSync(join(import.meta.dirname, "..", "app.tsx"), "utf8");
   const root = app.split("\n").find((line) => line.includes('<div ref={root} data-orch=""'));
   assert.ok(root);
-  assert.match(root, /style=\{pageBackgroundStyle\(config\.data\?\.pageBackground, cssSupports\)\}/);
+  assert.match(root, /style=\{\{ \.\.\.pageBackgroundStyle\(config\.data\?\.pageBackground, cssSupports\), \.\.\.contentWidthStyle\(phone \? undefined : config\.data\?\.contentWidth\) \}\}/);
   assert.doesNotMatch(app, /\bbackground:\s*config\.data|\{\s*background:\s*config/);
 });

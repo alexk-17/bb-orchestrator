@@ -1,0 +1,987 @@
+// bb's archive takes a thread's children and removes their worktrees: the fake bb records every stop, archive and update.
+import assert from "node:assert/strict";
+import { after, test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import plugin from "../server.ts";
+import { Engine, type DeliverResult } from "../core/engine.ts";
+import { WRITES } from "../contract.ts";
+import { moveSelection } from "../core/move.ts";
+
+// Scratch space inside the worktree (git-ignored): never the system temp folder, never a real projects folder.
+const SCRATCH = join(import.meta.dirname, "..", ".scratch-test");
+mkdirSync(SCRATCH, { recursive: true });
+const roots: string[] = [];
+after(() => {
+  for (const r of roots) rmSync(r, { recursive: true, force: true });
+});
+
+type Tool = { name: string; parameters: { parse(v: unknown): unknown }; execute(p: unknown, ctx: { threadId: string }): Promise<{ content: { text: string }[]; isError?: boolean }> };
+type Route = (c: unknown) => Promise<Response>;
+type BbThread = { id: string; projectId: string; environmentId: string | null; status: string; archivedAt: number | null; parentThreadId: string | null; parentNotifications: string; visibility: string; title: string; providerId: string; metadata: Record<string, unknown> };
+
+const HOUR = 3_600_000;
+
+/** The real server against a fake bb with a lead (two children in their own worktrees) and the CoS, all idle. */
+async function server({ batchInbox = true, pluginHooks = true }: { batchInbox?: boolean; pluginHooks?: boolean } = {}) {
+  const root = realpathSync(mkdtempSync(join(SCRATCH, "move-")));
+  roots.push(root);
+  const projects = join(root, "projects");
+  const repo = join(root, "repo");
+  const lead = join(projects, "demo");
+  const state = join(root, "state");
+  const cosFolder = join(state, "cos");
+  for (const d of [lead, repo, cosFolder, join(root, "wt1"), join(root, "wt2")]) mkdirSync(d, { recursive: true });
+  writeFileSync(join(lead, "PROJECT.md"), `# demo\n\n## Repos\n- \`${repo}\`, base \`main\`: the repo.\n`);
+  writeFileSync(join(lead, "record.json"), JSON.stringify({ slug: "demo", archived_at: null }));
+  const db = Object.assign(new DatabaseSync(join(root, "data.db")), { name: join(root, "data.db") });
+
+  const threads = new Map<string, BbThread>();
+  const envs = new Map<string, { path: string; hostId: string; status: string }>([
+    ["env-lead", { path: lead, hostId: "host-1", status: "ready" }],
+    ["env-cos", { path: cosFolder, hostId: "host-1", status: "ready" }],
+    ["env-wt1", { path: join(root, "wt1"), hostId: "host-1", status: "ready" }],
+    ["env-wt2", { path: join(root, "wt2"), hostId: "host-1", status: "ready" }],
+  ]);
+  const add = (t: Partial<BbThread> & { id: string }) =>
+    threads.set(t.id, { projectId: "bbp-1", environmentId: null, status: "idle", archivedAt: null, parentThreadId: null, parentNotifications: "stuck", visibility: "visible", title: t.id, providerId: "claude-code", metadata: {}, ...t });
+  add({ id: "T-cos", projectId: "bbp-home", environmentId: "env-cos", title: "Chief of Staff" });
+  add({ id: "T-lead", environmentId: "env-lead", title: "Lead · demo" });
+  add({ id: "T-kid1", environmentId: "env-wt1", parentThreadId: "T-lead" });
+  add({ id: "T-kid2", environmentId: "env-wt2", parentThreadId: "T-lead", parentNotifications: "auto" });
+  add({ id: "T-old", environmentId: "env-wt2", parentThreadId: "T-lead", archivedAt: 1 });
+
+  const calls: { op: string; threadId: string; args?: unknown }[] = [];
+  const spawns: Record<string, any>[] = [];
+  const sends: { threadId: string; text: string }[] = [];
+  const failUpdate = new Set<string>();
+  const ran = new Map<string, { model: string; reasoningLevel: string | null } | Error>();
+  const hooks: { spawn?: (a: Record<string, any>) => void | Promise<void>; send?: (i: { threadId: string }) => void | Promise<void>; get?: (id: string) => void; stop?: (id: string) => void | Promise<void>; update?: (u: Record<string, any>) => void; meta?: (id: string) => void; listRunning?: () => void; queuedList?: (threadId: string) => void; eventsList?: (q: { threadId: string; order?: string }) => void } = {};
+  const failStop = new Set<string>();
+  const failDelete = new Set<string>();
+  /** bb's queue per thread: what a dispatch the plugin held, a scheduled notice, or a typed message leaves there. */
+  const queued = new Map<string, { id: string; content: { type: string; text: string; mentions: unknown[] }[]; senderThreadId: string | null }[]>();
+  const dispatch: { handler?: (ctx: { thread: { id: string } }) => { action: string; reason?: string }; rechecks: number } = { rechecks: 0 };
+  const unqueued: { threadId: string; queuedMessageId: string }[] = [];
+  /** bb's event log per thread, and the threads bb counts as starting or running whatever their status says. */
+  const events = new Map<string, { seq: number; threadId: string; type: string; data: Record<string, unknown> }[]>();
+  let seq = 0;
+  const event = (threadId: string, type: string, data: Record<string, unknown>) => events.set(threadId, [...(events.get(threadId) ?? []), { seq: ++seq, threadId, type, data }]);
+  const turnRequested = (threadId: string, requestId: string, text: string, originPluginId?: string) =>
+    event(threadId, "client/turn/requested", { requestId, input: [{ type: "text", text, mentions: [] }], senderThreadId: null, ...(originPluginId ? { originPluginId } : {}) });
+  const running = new Set<string>();
+  const services = new Map<string, { start: (signal: AbortSignal) => Promise<void> }>();
+  const handlers = new Map<string, (ev: any) => unknown>();
+  const tools = new Map<string, Tool>();
+  const routes = new Map<string, Route>();
+  const noop: any = new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : noop), apply: () => noop });
+  const rpc: Record<string, () => Promise<any>> = {};
+  const warns: string[] = [];
+  const sdk = {
+    environments: { get: async ({ environmentId }: { environmentId: string }) => ({ id: environmentId, ...envs.get(environmentId) }) },
+    providers: { models: async () => ({ modelLoadError: null, providers: [{ id: "claude-code", available: true }, { id: "codex", available: true }], models: ["claude-opus-5-5", "gpt-6-astra"].map((model) => ({ id: model, model, reasoningDiscovery: "known", supportedReasoningEfforts: [{ reasoningEffort: "high" }, { reasoningEffort: "xhigh" }, { reasoningEffort: "medium" }] })) }) },
+    hosts: { list: async () => [{ id: "host-1", status: "connected", lifecycle: { phase: "active" } }] },
+    projects: { list: async () => [{ id: "bbp-1", name: "repo", sources: [{ hostId: "host-1", path: repo }] }], create: noop, get: async () => ({ id: "bbp-home", sources: [{ hostId: "host-1", path: state, isDefault: true }] }) },
+    threads: {
+      spawn: async (a: Record<string, any>) => {
+        await hooks.spawn?.(a);
+        spawns.push(a);
+        const id = `T-new${spawns.length}`;
+        const env = `env-new${spawns.length}`;
+        envs.set(env, { path: a.environment.workspace.path, hostId: a.environment.hostId, status: "ready" });
+        add({ id, projectId: a.projectId, environmentId: env, status: "active", title: a.title, providerId: a.providerId, parentThreadId: a.parentThreadId ?? null, parentNotifications: a.parentNotifications ?? "stuck", metadata: { ...a.pluginMetadata } });
+        return { id, environmentId: env };
+      },
+      send: async (input: { threadId: string; input: { text: string }[] }) => {
+        await Promise.resolve();
+        await hooks.send?.(input);
+        sends.push({ threadId: input.threadId, text: input.input.map((i) => i.text).join("") });
+        return { delivery: "sent" };
+      },
+      defaultExecutionOptions: async ({ threadId }: { threadId: string }) => {
+        const r = ran.get(threadId);
+        if (r instanceof Error) throw r;
+        return r ? { ...r, permissionMode: null, serviceTier: null, source: "turn" } : null;
+      },
+      listRunning: async () => {
+        hooks.listRunning?.();
+        return [...running].map((id) => ({ id, hostId: "host-1" }));
+      },
+      events: {
+        list: async (q: { threadId: string; afterSeq?: string; types?: string[]; order?: "asc" | "desc"; limit?: string }) => {
+          hooks.eventsList?.(q);
+          const rows = (events.get(q.threadId) ?? []).filter((e) => (!q.afterSeq || e.seq > Number(q.afterSeq)) && (!q.types || q.types.includes(e.type)));
+          return (q.order === "desc" ? rows.reverse() : rows).slice(0, Number(q.limit ?? 100));
+        },
+      },
+      queuedMessages: {
+        list: async ({ threadId }: { threadId: string }) => {
+          hooks.queuedList?.(threadId);
+          return [...(queued.get(threadId) ?? [])];
+        },
+        delete: async (q: { threadId: string; queuedMessageId: string }) => {
+          if (failDelete.has(q.queuedMessageId)) throw new Error("bb is busy");
+          queued.set(q.threadId, (queued.get(q.threadId) ?? []).filter((r) => r.id !== q.queuedMessageId));
+          unqueued.push(q);
+          return {};
+        },
+      },
+      updatePluginMetadata: async (p: { threadId: string; set: Record<string, unknown> }) => {
+        hooks.meta?.(p.threadId);
+        Object.assign(threads.get(p.threadId)!.metadata, p.set);
+        return {};
+      },
+      experimental_listPluginMetadata: async ({ threadIds }: { threadIds: string[] }) => ({ threads: threadIds.map((id) => ({ threadId: id, metadata: threads.get(id)?.metadata ?? {} })) }),
+      update: async (u: { threadId: string } & Partial<BbThread>) => {
+        calls.push({ op: "update", threadId: u.threadId, args: u });
+        hooks.update?.(u);
+        if (failUpdate.has(u.threadId)) throw new Error("bb is busy");
+        const { threadId, ...rest } = u;
+        Object.assign(threads.get(threadId)!, rest);
+        return {};
+      },
+      stop: async ({ threadId }: { threadId: string }) => {
+        calls.push({ op: "stop", threadId });
+        await hooks.stop?.(threadId);
+        if (failStop.has(threadId)) throw new Error("bb is busy");
+        threads.get(threadId)!.status = "idle";
+        return {};
+      },
+      archive: async ({ threadId }: { threadId: string }) => {
+        calls.push({ op: "archive", threadId });
+        return {};
+      },
+      get: async ({ threadId }: { threadId: string }) => {
+        hooks.get?.(threadId);
+        const t = threads.get(threadId);
+        if (!t) throw new Error(`no thread ${threadId}`);
+        return { ...t };
+      },
+      list: async (q: { parentThreadId?: string; projectId?: string; hasParent?: boolean; includeHidden?: boolean; limit?: number; offset?: number }) =>
+        [...threads.values()]
+          .filter((t) => (q.parentThreadId === undefined || t.parentThreadId === q.parentThreadId) && (q.projectId === undefined || t.projectId === q.projectId))
+          .filter((t) => (q.hasParent === undefined || !!t.parentThreadId === q.hasParent) && (q.includeHidden || t.visibility !== "hidden"))
+          .slice(q.offset ?? 0, (q.offset ?? 0) + (q.limit ?? 50))
+          .map((t) => ({ ...t })),
+    },
+  };
+  const bb: any = new Proxy(
+    {},
+    {
+      get(_t, k) {
+        if (k === "pluginId") return "orchestrator";
+        if (k === "settings")
+          return {
+            define: (schema: Record<string, { default: unknown }>) => {
+              const v: any = Object.fromEntries(Object.entries(schema).map(([key, d]) => [key, d.default]));
+              Object.assign(v, { batchInbox, stateDir: state, projectsDir: projects, projectRecord: "record.json", memoryConfig: "", diskPath: root, ownerName: "", homeProjectId: "bbp-home" });
+              return { get: async () => v, onChange: () => {} };
+            },
+          };
+        if (k === "storage") return { database: () => db, kv: noop };
+        if (k === "agents") return new Proxy({ registerTool: (t: Tool) => tools.set(t.name, t) }, { get: (a: any, n) => a[n] ?? noop });
+        if (k === "http") return { route: (_m: string, path: string, h: Route) => routes.set(path, h) };
+        if (k === "rpc") return new Proxy({ register: (_c: unknown, h: Record<string, () => Promise<any>>) => void Object.assign(rpc, h) }, { get: (r: any, n) => r[n] ?? noop });
+        if (k === "events") return { on: (name: string, fn: (ev: any) => unknown) => handlers.set(name, fn) };
+        if (k === "sdk") return new Proxy(sdk, { get: (s: any, n) => s[n] ?? noop });
+        if (k === "background") return { service: (name: string, def: { start: (signal: AbortSignal) => Promise<void> }) => services.set(name, def) };
+        if (k === "log") return { info: () => {}, warn: (m: string) => void warns.push(m), error: () => {} };
+        if (k === "experimental_hooks" && !pluginHooks) return undefined;
+        if (k === "experimental_hooks")
+          return {
+            on: (name: string, fn: NonNullable<typeof dispatch.handler>) => {
+              if (name === "message.dispatch") dispatch.handler = fn;
+            },
+            recheck: async () => void dispatch.rechecks++,
+          };
+        return noop;
+      },
+    },
+  );
+  await plugin(bb);
+  const engine = new Engine(db as never, { now: () => Date.now(), deliver: async (): Promise<DeliverResult> => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} }, { batchInbox });
+  engine.register("T-cos", "cos", null);
+  engine.register("T-lead", "lead", "demo");
+  engine.register("T-kid1", "thread", "demo", "T-lead");
+  engine.register("T-kid2", "thread", "demo", "T-lead");
+  for (const id of ["T-cos", "T-lead", "T-kid1", "T-kid2"]) engine.setStatus(id, "idle");
+
+  /** The owner's "Move to a fresh thread": a POST from the app's own screen. */
+  const move = async (threadId: string) => {
+    const c = {
+      req: { url: "http://app.test/x", header: (n: string) => ({ origin: "http://app.test", "sec-fetch-site": "same-origin" })[n.toLowerCase()], json: async () => ({ threadId }) },
+      json: (body: unknown, status = 200) => new Response(JSON.stringify(body), { status }),
+    };
+    return (await (await routes.get(WRITES.moveFresh)!(c)).json()) as { ok: boolean; result?: any; error?: { kind: string; message: string } };
+  };
+  const call = async (name: string, raw: unknown, threadId: string) => {
+    const t = tools.get(name)!;
+    const r = await t.execute(t.parameters.parse(raw), { threadId });
+    return { ok: !r.isError, text: r.content[0]!.text };
+  };
+  const handoff = (folder: string, ageMs = 0) => {
+    const f = join(folder, "handoff-2026-12-01.md");
+    writeFileSync(f, "# handoff\nNext: carry on.\n");
+    const t = new Date(Date.now() - ageMs);
+    utimesSync(f, t, t);
+    return f;
+  };
+  /** bb asks the plugin before it starts a turn on `threadId`. */
+  const dispatches = (threadId: string) => dispatch.handler!({ thread: { id: threadId } }).action;
+  return { root, lead, cosFolder, repo, db, engine, threads, envs, calls, spawns, sends, failUpdate, failStop, failDelete, queued, dispatch, dispatches, warns, ran, hooks, unqueued, services, handlers, rpc, move, call, handoff, event, events, turnRequested, running };
+}
+
+const touched = (calls: { op: string; threadId: string }[], op: string) => calls.filter((c) => c.op === op).map((c) => c.threadId);
+
+test("a move is refused without a fresh handoff file, while the lead is mid-turn, or on hold; nothing is started or stopped", async () => {
+  const s = await server();
+  let r = await s.move("T-lead");
+  assert.equal(r.ok, false);
+  assert.match(r.error!.message, /no handoff-<UTC date>\.md from the last 24 h in .*projects\/demo: have it write one first/);
+  s.handoff(s.lead, 25 * HOUR);
+  r = await s.move("T-lead");
+  assert.match(r.error!.message, /no handoff-<UTC date>\.md from the last 24 h/, "a day-old file is not this move's handoff");
+  s.handoff(s.lead);
+  s.threads.get("T-lead")!.status = "active";
+  r = await s.move("T-lead");
+  assert.equal(r.error!.message, "bad_state: lead:demo is mid-turn (active): wait for idle, then move it");
+  s.threads.get("T-lead")!.status = "idle";
+  s.engine.setHold("demo", true);
+  r = await s.move("T-lead");
+  assert.match(r.error!.message, /demo is on hold: resume it first/);
+  r = await s.move("T-kid1");
+  assert.match(r.error!.message, /only the CoS or a lead moves to a fresh thread/);
+  assert.equal(s.spawns.length, 0);
+  assert.deepEqual(s.calls, [], "no stop, no archive, no update");
+  assert.equal(s.engine.agentByAddress("lead:demo")!.threadId, "T-lead");
+});
+
+test("moving a lead starts the successor in the same folder with the lead's settings, re-parents its threads, and stops the old one without archiving", async () => {
+  const s = await server();
+  const file = s.handoff(s.lead);
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(s.spawns.length, 1);
+  const sp = s.spawns[0]!;
+  assert.deepEqual(sp.environment, { type: "host", hostId: "host-1", workspace: { type: "unmanaged", path: s.lead } }, "the lead's own folder, unmanaged");
+  assert.equal(sp.projectId, "bbp-1");
+  assert.equal(sp.title, "Lead · demo");
+  assert.deepEqual(sp.pluginMetadata, { role: "lead", project: "demo", successorOf: "T-lead" });
+  assert.ok(sp.prompt.startsWith("You are lead:demo") || /lead:demo/.test(sp.prompt.split("\n")[0]), "the lead brief");
+  assert.ok(sp.prompt.trimEnd().endsWith(`Read ${file} before anything else.`), "then the handoff file");
+  assert.equal(sp.providerId, "claude-code");
+  const succ = s.engine.agentByAddress("lead:demo")!;
+  assert.equal(succ.threadId, "T-new1");
+  assert.deepEqual(r.result, {
+    address: "lead:demo",
+    threadId: "T-new1",
+    from: "T-lead",
+    handoff: file,
+    already: false,
+    children: [
+      { threadId: "T-kid1", ok: true, why: null },
+      { threadId: "T-kid2", ok: true, why: null },
+    ],
+    stop: "stopped",
+    hidden: true,
+    failed: [],
+  });
+  assert.deepEqual(touched(s.calls, "archive"), [], "nothing is archived");
+  assert.deepEqual(touched(s.calls, "stop"), ["T-lead"], "only the old lead is stopped");
+  // sidebar placement (placeSections, as after any start) only sets a thread's section
+  const kidUpdates = s.calls.filter((c) => c.op === "update" && c.threadId.startsWith("T-kid")).map((c) => c.args as Record<string, unknown>).filter((u) => Object.keys(u).some((k) => k !== "threadId" && k !== "sectionId"));
+  assert.deepEqual(
+    kidUpdates,
+    [
+      { threadId: "T-kid1", parentThreadId: "T-new1" },
+      { threadId: "T-kid2", parentNotifications: "stuck" },
+      { threadId: "T-kid2", parentThreadId: "T-new1" },
+      { threadId: "T-kid2", parentNotifications: "auto" },
+    ],
+    "children: only their parent changes; an auto child is off auto while it moves, so bb queues no removal notice on the old thread",
+  );
+  assert.equal(s.threads.get("T-kid2")!.parentNotifications, "auto", "each child keeps its notify level");
+  assert.equal(s.threads.get("T-kid1")!.environmentId, "env-wt1", "and its worktree");
+  assert.equal(s.threads.get("T-old")!.parentThreadId, "T-lead", "an archived child is left alone");
+  assert.equal(s.threads.get("T-lead")!.visibility, "hidden");
+  assert.equal(s.threads.get("T-lead")!.archivedAt, null, "the old thread is still there to read");
+  assert.deepEqual(s.threads.get("T-new1")!.metadata, { role: "lead", project: "demo", successorOf: "T-lead", address: "lead:demo" });
+});
+
+test("a lead moved to Codex on purpose stays on Codex with its model and reasoning, whatever the configured default", async () => {
+  const s = await server();
+  s.threads.get("T-lead")!.providerId = "codex";
+  s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+  s.handoff(s.lead);
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  const sp = s.spawns[0]!;
+  assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel], ["codex", "gpt-6-astra", "xhigh"]);
+});
+
+test("when the old thread's model can't be read, the move falls back to the configured model and reasoning", async () => {
+  for (const unread of [null, new Error("bb is busy")]) {
+    const s = await server();
+    if (unread) s.ran.set("T-lead", unread);
+    s.handoff(s.lead);
+    const r = await s.move("T-lead");
+    assert.ok(r.ok, JSON.stringify(r));
+    const sp = s.spawns[0]!;
+    assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel], ["claude-code", "claude-opus-5-5", "high"], String(unread));
+  }
+});
+
+test("config fills only what the old thread doesn't say, and never another provider's model", () => {
+  const cfg = { provider: "claude-code", model: "claude-opus-5-5", reasoning: "high" };
+  assert.deepEqual(moveSelection("codex", { model: "gpt-6-astra", reasoningLevel: "xhigh" }, cfg), { provider: "codex", model: "gpt-6-astra", reasoning: "xhigh" });
+  assert.deepEqual(moveSelection("codex", null, cfg), { provider: "codex", model: "", reasoning: "" }, "codex's own default, not claude-opus-5-5");
+  assert.deepEqual(moveSelection("claude-code", { model: "claude-sonnet-5-5", reasoningLevel: null }, cfg), { provider: "claude-code", model: "claude-sonnet-5-5", reasoning: "high" });
+  assert.deepEqual(moveSelection(null, { model: "gpt-6-astra", reasoningLevel: "xhigh" }, cfg), cfg, "no provider read: all of config");
+});
+
+test("after the move a child's orch_report and orch_ask reach the new lead thread", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  assert.ok((await s.move("T-lead")).ok);
+  assert.ok((await s.call("orch_report", { title: "Built it", body: "tests pass" }, "T-kid1")).ok);
+  const asked = await s.call("orch_ask", { title: "Which?", question: "A or B?", options: [{ label: "A" }, { label: "B" }] }, "T-kid2");
+  assert.ok(asked.ok, asked.text);
+  const inbox = (JSON.parse((await s.call("orch_inbox", {}, "T-new1")).text) as { text: string }).text;
+  assert.match(inbox, /report: "Built it"/);
+  assert.match(inbox, /A or B\?/);
+  assert.deepEqual(s.sends.filter((x) => x.threadId === "T-lead"), [], "nothing reaches the old lead");
+  const kidAsks = await s.call("orch_send", { to: "lead:demo", text: "a note" }, "T-kid1");
+  assert.ok(kidAsks.ok, kidAsks.text);
+});
+
+test("a retry finishes the same move: no second successor, and a child bb refused the first time is re-parented", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  s.failUpdate.add("T-kid2");
+  const first = await s.move("T-lead");
+  assert.ok(first.ok);
+  assert.deepEqual(first.result.children[1], { threadId: "T-kid2", ok: false, why: "bb is busy" });
+  assert.deepEqual(first.result.failed, ["T-kid2 not under the new thread: bb is busy"], "the route names what failed");
+  assert.deepEqual(s.engine.unfinishedMoves().map((m) => [m.from, m.failed]), [["T-lead", ["T-kid2 not under the new thread: bb is busy"]]], "and it is kept for the Retry");
+  assert.ok(s.engine.board().some((b) => b.title === "lead:demo: the move to a fresh thread didn't finish"));
+  assert.deepEqual((await s.rpc.board!()).moves, [{ from: "T-lead", to: "T-new1", address: "lead:demo", failed: ["T-kid2 not under the new thread: bb is busy"] }], "the Projects page gets it, keyed to the old thread");
+  s.failUpdate.clear();
+  const again = await s.move("T-lead");
+  assert.ok(again.ok);
+  assert.equal(again.result.already, true);
+  assert.equal(again.result.threadId, "T-new1");
+  assert.deepEqual(
+    again.result.children,
+    [
+      { threadId: "T-kid2", ok: true, why: null },
+      { threadId: "T-kid1", ok: true, why: null },
+    ],
+    "the child bb refused is re-parented, and the one moved the first time is checked again",
+  );
+  const kid1 = s.calls.filter((c) => c.op === "update" && c.threadId === "T-kid1" && ("parentThreadId" in (c.args as object) || "parentNotifications" in (c.args as object)));
+  assert.equal(kid1.length, 1, "without being changed again");
+  assert.deepEqual(again.result.failed, []);
+  assert.deepEqual(s.engine.unfinishedMoves(), [], "a finished retry clears it");
+  assert.deepEqual((await s.rpc.board!()).moves, []);
+  assert.equal(s.spawns.length, 1, "one successor");
+  assert.equal(s.threads.get("T-kid2")!.parentThreadId, "T-new1");
+  assert.deepEqual(touched(s.calls, "archive"), []);
+  s.threads.get("T-new1")!.status = "idle";
+  const byCos = await s.call("orch_move_fresh", { who: "lead:demo" }, "T-cos");
+  assert.deepEqual(byCos, { ok: false, text: "bad_state: lead:demo is already on a fresh thread (T-new1); its handoff file is older than that thread" }, "the same handoff file can't move the successor again");
+  assert.equal(s.spawns.length, 1);
+});
+
+test("a successor bb started for a move the plugin never finished is taken, not started again", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  s.threads.set("T-orphan", { id: "T-orphan", projectId: "bbp-1", environmentId: "env-lead", status: "idle", archivedAt: null, parentThreadId: null, parentNotifications: "stuck", visibility: "visible", title: "Lead · demo", providerId: "claude-code", metadata: { role: "lead", project: "demo", successorOf: "T-lead" } });
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(s.spawns.length, 0);
+  assert.equal(s.engine.agentByAddress("lead:demo")!.threadId, "T-orphan");
+});
+
+test("the CoS moves a lead with orch_move_fresh; nobody else can", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  assert.deepEqual(await s.call("orch_move_fresh", { who: "lead:demo" }, "T-lead"), { ok: false, text: "forbidden: CoS only" });
+  const r = await s.call("orch_move_fresh", { who: "lead:demo" }, "T-cos");
+  assert.ok(r.ok, r.text);
+  assert.match(r.text, /^lead:demo is now T-new1, told to read .*handoff-2026-12-01\.md first\. 2 of 2 thread\(s\) now report under it in bb\. T-lead is stopped and hidden, never archived\.$/);
+});
+
+test("the CoS moves itself mid-turn: the old CoS is stopped only when that turn ends", async () => {
+  const s = await server();
+  s.handoff(s.cosFolder);
+  s.threads.get("T-cos")!.status = "active";
+  const r = await s.call("orch_move_fresh", { who: "cos" }, "T-cos");
+  assert.ok(r.ok, r.text);
+  assert.match(r.text, /T-cos is stopped when this turn ends and hidden/);
+  const sp = s.spawns[0]!;
+  assert.deepEqual(sp.environment, { type: "host", hostId: "host-1", workspace: { type: "unmanaged", path: s.cosFolder } });
+  assert.equal(sp.projectId, "bbp-home");
+  assert.match(sp.prompt, /Chief of Staff/);
+  assert.equal(s.engine.agentByAddress("cos")!.threadId, "T-new1");
+  assert.deepEqual(touched(s.calls, "stop"), [], "its own turn is not cut off");
+  await s.handlers.get("message.dispatched")!({ entry: { id: "q-steer", threadId: "T-cos", content: [{ type: "text", text: "steer", mentions: [] }], senderThreadId: null } });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(touched(s.calls, "stop"), [], "nor by a message joining that turn");
+  await s.handlers.get("thread.idle")!({ thread: { id: "T-cos", status: "idle" }, lastAssistantText: "moved" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(touched(s.calls, "stop"), ["T-cos"], "stopped at the end of its turn");
+  await s.handlers.get("thread.idle")!({ thread: { id: "T-kid1", status: "idle" }, lastAssistantText: "" });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(touched(s.calls, "stop"), ["T-cos"], "another thread's turn end stops nothing");
+  assert.deepEqual(touched(s.calls, "archive"), []);
+});
+
+test("a thread retired by an ordinary handoff is never stopped or re-parented by a move retry", async () => {
+  const s = await server();
+  s.engine.takeOver("T-kid1", "T-kid1b", "handoff");
+  s.engine.takeOver("T-lead", "T-lead-h", "handoff");
+  for (const id of ["T-kid1", "T-lead"]) {
+    const r = await s.move(id);
+    assert.equal(r.ok, false, id);
+  }
+  assert.match((await s.move("T-kid1")).error!.message, /only the CoS or a lead/);
+  assert.match((await s.move("T-lead")).error!.message, /not the thread of a live CoS or lead/);
+  assert.deepEqual(s.calls, [], "nothing stopped, hidden or re-parented");
+  assert.equal(s.spawns.length, 0);
+});
+
+test("a lead that starts a turn while the move spawns keeps its role; the next move takes the stopped thread and sends its first prompt again", async () => {
+  const s = await server();
+  const file = s.handoff(s.lead);
+  s.hooks.spawn = () => {
+    s.threads.get("T-lead")!.status = "active";
+  };
+  let promptAtStop: string | undefined;
+  s.hooks.stop = (id) => {
+    if (id === "T-new1") promptAtStop = s.engine.moveOf("T-lead")!.prompt;
+  };
+  const r = await s.move("T-lead");
+  assert.equal(r.ok, false);
+  assert.match(r.error!.message, /lead:demo went mid-turn \(active\) during the move: wait for idle/);
+  assert.equal(promptAtStop, "interrupted", "the resend is on record before the successor is stopped, so a reload in between still resends");
+  assert.equal(s.dispatches("T-lead"), "proceed", "bb starts turns on the lead again");
+  assert.equal(s.dispatch.rechecks, 1, "and re-attempts what it held during the move");
+  assert.equal(s.engine.agentByAddress("lead:demo")!.threadId, "T-lead", "the takeover never committed");
+  assert.deepEqual(touched(s.calls, "stop"), ["T-new1"], "the unregistered successor is stopped, the busy lead is not");
+  assert.equal(s.threads.get("T-new1")!.visibility, "hidden");
+  assert.equal(s.engine.moveOf("T-lead")!.prompt, "interrupted");
+  s.hooks.spawn = undefined;
+  s.threads.get("T-lead")!.status = "idle";
+  const again = await s.move("T-lead");
+  assert.ok(again.ok, JSON.stringify(again));
+  assert.equal(s.spawns.length, 1, "no second successor");
+  assert.equal(again.result.threadId, "T-new1");
+  assert.equal(s.threads.get("T-new1")!.visibility, "visible");
+  const resent = s.sends.filter((x) => x.threadId === "T-new1").map((x) => x.text);
+  assert.equal(resent.length, 1, "its cut-off first prompt is sent once, after it took the role");
+  assert.ok(resent[0]!.trimEnd().endsWith(`Read ${file} before anything else.`));
+  assert.equal(s.engine.moveOf("T-lead")!.prompt, "resent");
+});
+
+test("with per-message delivery a move is refused before anything starts", async () => {
+  const s = await server({ batchInbox: false });
+  s.handoff(s.lead);
+  const r = await s.move("T-lead");
+  assert.match(r.error!.message, /turn on batchInbox to move/);
+  assert.equal(s.spawns.length, 0);
+  assert.deepEqual(s.calls, []);
+});
+
+test("a wake bb still holds queued on the old thread is removed, so it never runs there", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  s.db
+    .prepare(`INSERT INTO inbox_wake_log (recipient, thread_id, token, attempt, at, delivery, queued_id, items, actionable) VALUES ('lead:demo', 'T-lead', 'tok', 1, ?, 'queued', 'q-7', 1, 1)`)
+    .run(Date.now());
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual(s.unqueued, [{ threadId: "T-lead", queuedMessageId: "q-7" }]);
+  assert.equal((s.db.prepare(`SELECT delivery FROM inbox_wake_log WHERE queued_id = 'q-7'`).get() as { delivery: string }).delivery, "cancelled");
+});
+
+test("a lead the CoS adopted keeps the CoS as its bb parent, at the same notify level", async () => {
+  const s = await server();
+  Object.assign(s.threads.get("T-lead")!, { parentThreadId: "T-cos", parentNotifications: "off" });
+  s.handoff(s.lead);
+  assert.ok((await s.move("T-lead")).ok);
+  assert.deepEqual([s.spawns[0]!.parentThreadId, s.spawns[0]!.parentNotifications], ["T-cos", "off"]);
+});
+
+test("a thread the old lead was starting as the move committed is registered and parented under the successor", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  const lead = s.engine.agentByThread("T-lead")!;
+  const plan = s.engine.ask(lead, { title: "Plan", question: "Start one?", options: [{ label: "Go" }, { label: "Wait" }], kind: "plan", threads: 1 });
+  s.engine.triageAskPerson(s.engine.agentByThread("T-cos")!, plan.id, { question: "Start one?", options: [{ label: "Go" }, { label: "Wait" }], allowText: false });
+  s.engine.personAnswer(plan.id, s.engine.needsYou().cards[0]!.rev, "1", null, "desktop");
+  s.hooks.spawn = () => {
+    s.hooks.spawn = undefined;
+    s.engine.moveRole("T-lead", "T-lead2", "handoff");
+  };
+  const r = await s.call("orch_spawn_thread", { plan: plan.id, title: "kid", prompt: "do it", model: "claude-opus-5-5" }, "T-lead");
+  assert.ok(r.ok, r.text);
+  const kid = s.engine.agentByThread("T-new1")!;
+  assert.equal(kid.parentThreadId, "T-lead2");
+  assert.equal(s.threads.get("T-new1")!.parentThreadId, "T-lead2");
+});
+
+test("a CoS that moved itself and whose turn end the plugin missed is stopped at the next start", async () => {
+  const s = await server();
+  s.handoff(s.cosFolder);
+  s.threads.get("T-cos")!.status = "active";
+  assert.ok((await s.call("orch_move_fresh", { who: "cos" }, "T-cos")).ok);
+  assert.deepEqual(s.engine.pendingMoveStops(), ["T-cos"]);
+  const start = async () => {
+    const stop = new AbortController();
+    const clock = s.services.get("clock")!.start(stop.signal);
+    await new Promise((r) => setTimeout(r, 300));
+    stop.abort();
+    await clock;
+  };
+  await start();
+  assert.deepEqual(touched(s.calls, "stop"), [], "still mid-turn: left to its turn end");
+  s.threads.get("T-cos")!.status = "idle";
+  await start();
+  assert.deepEqual(touched(s.calls, "stop"), ["T-cos"]);
+  assert.deepEqual(s.engine.pendingMoveStops(), []);
+});
+
+test("the Projects page's Retry posts the same move of the old thread, never a move of its successor", () => {
+  const src = readFileSync(new URL("../app/projects.tsx", import.meta.url), "utf8");
+  const retry = src.slice(src.indexOf("function UnfinishedMove("), src.indexOf("const layoutCss"));
+  assert.match(retry, /const body: z\.input<typeof moveFreshBody> = \{ threadId: move\.from \};/);
+  assert.match(retry, /write\(WRITES\.moveFresh, body/);
+  assert.match(src, /moves\?\.map\(\(m\) => <UnfinishedMove key=\{m\.from\} move=\{m\}/);
+  assert.match(readFileSync(new URL("../app.tsx", import.meta.url), "utf8"), /moves=\{board\.data\?\.moves\}/);
+});
+
+/** Lets every flush and send the handlers started run to the end. */
+const settle = () => new Promise((r) => setTimeout(r, 50));
+
+test("a flush that starts between the commit-time idle check and the takeover never sends to the old lead, and the successor gets the mail once", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  const cos = s.engine.agentByAddress("cos")!;
+  s.engine.send(cos, "lead:demo", "mail for whichever thread holds the lead", null);
+  s.engine.batch.sync();
+  s.db.prepare(`INSERT INTO inbox_wakes (recipient, token, state, due_at, through_seq) VALUES ('lead:demo', 'race', 'pending', 0, 1)`).run();
+  // A child's event lands in each gap the move awaits around reading the old thread: it flushes the inbox right then.
+  s.hooks.get = (id) => {
+    if (id !== "T-lead") return;
+    let hop: () => void = () => void s.handlers.get("thread.active")!({ thread: { id: "T-kid1" } });
+    for (let i = 0; i < 4; i++) {
+      const next = hop;
+      hop = () => queueMicrotask(next);
+    }
+    hop();
+  };
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  s.hooks.get = undefined;
+  s.db.prepare(`UPDATE inbox_wakes SET due_at = 0`).run();
+  s.threads.get("T-new1")!.status = "idle";
+  await s.handlers.get("thread.idle")!({ thread: { id: "T-new1", status: "idle" }, lastAssistantText: "" });
+  await settle();
+  const got = (id: string) => s.sends.filter((x) => x.threadId === id && x.text.includes("mail for whichever thread holds the lead")).length;
+  assert.equal(got("T-lead"), 0, "no digest to the retired thread");
+  assert.equal(got("T-new1"), 1, "one digest to the successor");
+});
+
+test("a child's notice bb holds for the lead during the move goes to the successor and never starts the old thread", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  const notice = (id: string, text: string) => ({ id, content: [{ type: "text", text, mentions: [] }], senderThreadId: null });
+  s.hooks.spawn = () => {
+    assert.equal(s.dispatches("T-lead"), "wait", "bb holds a turn for the lead while it moves");
+    assert.equal(s.dispatches("T-kid1"), "proceed", "and nobody else's");
+    s.queued.set("T-lead", [notice("q-fail", "[bb system] child-b failed")]);
+  };
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual(r.result.failed, []);
+  assert.equal(s.dispatches("T-lead"), "wait", "the retired lead never starts again");
+  assert.equal(s.dispatches("T-new1"), "proceed");
+  const to = (id: string) => s.sends.filter((x) => x.threadId === id).map((x) => x.text);
+  assert.ok(to("T-new1").includes("[bb system] child-b failed"), "the held notice reaches the successor");
+  assert.deepEqual(s.queued.get("T-lead"), [], "and is gone from the old thread");
+
+  s.failDelete.add("q-late");
+  s.queued.set("T-lead", [notice("q-late", "[bb system] child-a needs attention")]);
+  await s.handlers.get("message.queued")!({ entry: { id: "q-late", threadId: "T-lead" } });
+  await settle();
+  assert.deepEqual(s.engine.unfinishedMoves().map((m) => m.failed), [["message q-late held on T-lead: bb is busy"]], "a row bb wouldn't let go of is kept for the Retry");
+  s.failDelete.clear();
+  const again = await s.move("T-lead");
+  assert.ok(again.ok && again.result.failed.length === 0, JSON.stringify(again));
+  assert.equal(to("T-new1").filter((t) => t === "[bb system] child-a needs attention").length, 1, "a notice that came later is sent once, even though its first removal failed");
+  assert.deepEqual(s.queued.get("T-lead"), []);
+  assert.deepEqual(to("T-lead"), [], "nothing is ever sent to the old thread");
+});
+
+test("a failed successor metadata write after the takeover keeps the move for Retry, and the CoS's pending stop", async () => {
+  const s = await server();
+  s.handoff(s.cosFolder);
+  s.threads.get("T-cos")!.status = "active";
+  s.hooks.meta = (id) => {
+    if (id === "T-new1") throw new Error("metadata unavailable");
+  };
+  const first = await s.call("orch_move_fresh", { who: "cos" }, "T-cos");
+  assert.equal(s.engine.agentByAddress("cos")!.threadId, "T-new1");
+  assert.match(first.text, /Not finished: T-new1's role metadata: metadata unavailable/);
+  assert.deepEqual(s.engine.unfinishedMoves().map((m) => m.from), ["T-cos"]);
+  assert.deepEqual(s.engine.pendingMoveStops(), ["T-cos"]);
+  s.hooks.meta = undefined;
+  const again = await s.move("T-cos");
+  assert.ok(again.ok && again.result.failed.length === 0, JSON.stringify(again));
+  assert.equal(s.threads.get("T-new1")!.metadata.address, "cos");
+  assert.deepEqual(s.engine.unfinishedMoves(), []);
+});
+
+test("a child whose notify level wasn't restored gets it back on Retry, though it already reports to the successor", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  s.hooks.update = (u) => {
+    if (u.threadId === "T-kid2" && u.parentNotifications === "auto") throw new Error("restore failed");
+  };
+  const first = await s.move("T-lead");
+  assert.ok(first.ok);
+  assert.deepEqual(first.result.failed, ["T-kid2 not under the new thread: restore failed"]);
+  assert.equal(s.threads.get("T-kid2")!.parentThreadId, "T-new1");
+  assert.equal(s.threads.get("T-kid2")!.parentNotifications, "stuck");
+  s.hooks.update = undefined;
+  const again = await s.move("T-lead");
+  assert.ok(again.ok && again.result.failed.length === 0, JSON.stringify(again));
+  assert.equal(s.threads.get("T-kid2")!.parentNotifications, "auto", "the level from before the move");
+});
+
+test("an old thread bb wouldn't stop, or wouldn't hide, is kept for Retry, and Retry finishes it", async () => {
+  for (const [what, fail] of [
+    ["stopped", (s: Awaited<ReturnType<typeof server>>) => s.failStop.add("T-lead")],
+    ["hidden", (s: Awaited<ReturnType<typeof server>>) => s.failUpdate.add("T-lead")],
+  ] as const) {
+    const s = await server();
+    s.handoff(s.lead);
+    fail(s);
+    const first = await s.move("T-lead");
+    assert.ok(first.ok, what);
+    assert.deepEqual(first.result.failed, [`T-lead not ${what}`], what);
+    assert.deepEqual(s.engine.unfinishedMoves().map((m) => m.failed), [[`T-lead not ${what}`]], what);
+    assert.ok(s.engine.board().some((b) => b.title === "lead:demo: the move to a fresh thread didn't finish"), what);
+    assert.deepEqual(s.engine.pendingMoveStops(), what === "stopped" ? ["T-lead"] : [], `${what}: the stop is still owed only when it failed`);
+    s.failStop.clear();
+    s.failUpdate.clear();
+    const again = await s.move("T-lead");
+    assert.ok(again.ok && again.result.failed.length === 0, `${what}: ${JSON.stringify(again)}`);
+    assert.equal(again.result.stop, "stopped", what);
+    assert.equal(again.result.hidden, true, what);
+    assert.equal(s.threads.get("T-lead")!.visibility, "hidden", what);
+    assert.deepEqual(s.engine.unfinishedMoves(), [], what);
+    assert.deepEqual(s.engine.pendingMoveStops(), [], what);
+    assert.deepEqual(touched(s.calls, "archive"), [], what);
+  }
+});
+
+/** Unread mail for lead:demo with its wake due now. */
+function mailForLead(s: Awaited<ReturnType<typeof server>>, text: string) {
+  s.engine.send(s.engine.agentByAddress("cos")!, "lead:demo", text, null);
+  s.engine.batch.sync();
+  s.db.prepare(`INSERT INTO inbox_wakes (recipient, token, state, due_at, through_seq) VALUES ('lead:demo', ?, 'pending', 0, 1)`).run(text);
+}
+
+test("a digest already on its way to the old lead when the move begins lands before the takeover, never after it", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  mailForLead(s, "mail sent as the move begins");
+  let first = true;
+  s.hooks.get = (id) => {
+    if (id !== "T-lead" || !first) return;
+    first = false;
+    void s.handlers.get("thread.active")!({ thread: { id: "T-kid1" } });
+  };
+  const landed: boolean[] = [];
+  s.hooks.send = async ({ threadId }) => {
+    if (threadId !== "T-lead") return;
+    await new Promise((r) => setTimeout(r, 40));
+    landed.push(!!s.engine.agentByThread("T-lead"));
+  };
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual(landed, [true], "the move waited for that send: it reached T-lead while T-lead still held the role");
+});
+
+test("a move refused part-way lifts its fence: mail held during it reaches the unchanged lead", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  mailForLead(s, "mail held during a refused move");
+  const got = () => s.sends.filter((x) => x.threadId === "T-lead" && x.text.includes("mail held during a refused move")).length;
+  let during = -1;
+  s.hooks.spawn = async () => {
+    await s.handlers.get("thread.active")!({ thread: { id: "T-kid1" } });
+    await settle();
+    during = got();
+    s.threads.get("T-lead")!.status = "active";
+  };
+  const r = await s.move("T-lead");
+  assert.equal(during, 0, "a flush while the move runs holds the lead's wake");
+  assert.equal(r.ok, false);
+  assert.equal(s.engine.agentByAddress("lead:demo")!.threadId, "T-lead");
+  await settle();
+  assert.equal(got(), 1, "the flush after the refusal wakes the lead it held back");
+});
+
+test("on a bb without plugin hooks the plugin says so at start: a moved thread is then only stopped, never held", async () => {
+  const s = await server({ pluginHooks: false });
+  assert.ok(s.warns.some((w) => w.startsWith("move: no message.dispatch hook") && w.endsWith("this bb has no plugin hooks")), JSON.stringify(s.warns));
+  const hooked = await server();
+  assert.ok(!hooked.warns.some((w) => w.startsWith("move: no message.dispatch hook")));
+});
+
+const turnEnds = (s: Awaited<ReturnType<typeof server>>, child: string) =>
+  (s.db.prepare(`SELECT COUNT(*) AS n FROM items WHERE recipient = 'lead:demo' AND sender = 'orchestrator' AND body LIKE ?`).get(`${child}: finished a turn%`) as { n: number }).n;
+
+test("a child that finishes after the commit but before it is re-parented reaches the successor once: bb's notice, forwarded, and no orchestrator copy", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  let fired = false;
+  s.hooks.update = (u) => {
+    if (fired || u.threadId !== "T-kid1" || !("parentThreadId" in u)) return;
+    fired = true;
+    // child-b (notify auto, still under the old lead in bb) ends its turn now: bb queues its notice for the old lead
+    s.queued.set("T-lead", [{ id: "q-done", content: [{ type: "text", text: "[bb system] @thread:T-kid2 completed: ok", mentions: [] }], senderThreadId: null }]);
+    void s.handlers.get("message.queued")!({ entry: { id: "q-done", threadId: "T-lead" } });
+    void s.handlers.get("thread.idle")!({ thread: { id: "T-kid2", status: "idle", parentThreadId: "T-lead", parentNotifications: "auto" }, lastAssistantText: "ok" });
+  };
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  await settle();
+  assert.ok(fired);
+  assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text.includes("@thread:T-kid2 completed")).length, 1, "bb's notice, forwarded once");
+  assert.equal(turnEnds(s, "thread:demo:2"), 0, "the orchestrator adds no second copy of the same turn end");
+  assert.deepEqual(s.sends.filter((x) => x.threadId === "T-lead"), []);
+});
+
+test("a turn bb admitted but not yet started refuses the move at the commit: bb lists it as starting while the lead still reads idle", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  s.hooks.spawn = () => void s.running.add("T-lead");
+  const r = await s.move("T-lead");
+  assert.equal(r.ok, false);
+  assert.match(r.error!.message, /lead:demo went mid-turn \(starting\) during the move/);
+  assert.equal(s.engine.agentByAddress("lead:demo")!.threadId, "T-lead");
+  assert.deepEqual(touched(s.calls, "stop"), ["T-new1"], "only the unused successor is stopped");
+});
+
+test("a turn bb admits on the old lead after the commit's check is stopped as it starts, and what started it reaches the successor once", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  s.turnRequested("T-lead", "r-before", "a turn the lead ran before the move");
+  assert.ok((await s.move("T-lead")).ok);
+  const stops = () => touched(s.calls, "stop").filter((id) => id === "T-lead").length;
+  const before = stops();
+  s.turnRequested("T-lead", "r-wake", "[orchestrator] Inbox wake 3f9a1c. Actionable unread mail is waiting.", "orchestrator");
+  s.turnRequested("T-lead", "r-stray", "typed into the old lead as it moved");
+  await s.handlers.get("thread.active")!({ thread: { id: "T-lead", status: "active" } });
+  await settle();
+  assert.ok(stops() > before, "the stray turn is stopped as it starts");
+  const got = (text: string) => s.sends.filter((x) => x.threadId === "T-new1" && x.text === text).length;
+  assert.equal(got("typed into the old lead as it moved"), 1);
+  assert.equal(got("a turn the lead ran before the move"), 0, "a turn from before the commit is not the move's to forward");
+  assert.equal(got("[orchestrator] Inbox wake 3f9a1c. Actionable unread mail is waiting."), 0, "nor the plugin's own wake");
+  await s.handlers.get("message.dispatched")!({ entry: { id: "q-stray", threadId: "T-lead", content: [{ type: "text", text: "typed into the old lead as it moved", mentions: [] }], senderThreadId: null } });
+  await settle();
+  assert.equal(got("typed into the old lead as it moved"), 2, "bb's row for the same turn goes too: bb links neither to the other");
+  assert.deepEqual(s.engine.unfinishedMoves(), []);
+});
+
+test("a stray turn that fails to reach the successor is sent by Retry from the saved copy, once, after bb pruned its event", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  assert.ok((await s.move("T-lead")).ok);
+  const text = "[bb system] @thread:T-kid1 failed: crashed";
+  s.turnRequested("T-lead", "r-notice", text);
+  s.hooks.send = ({ threadId }) => {
+    if (threadId === "T-new1") throw new Error("bb is busy");
+  };
+  await s.handlers.get("message.dispatched")!({ entry: { id: "q-consumed", threadId: "T-lead", content: [{ type: "text", text, mentions: [] }], senderThreadId: null } });
+  await settle();
+  assert.deepEqual(s.engine.unfinishedMoves().map((m) => m.failed), [["message q-consumed that started T-lead: bb is busy", "the turn r-notice that started T-lead: bb is busy"]], "both routes failed: neither copy counts as delivered");
+  s.hooks.send = undefined;
+  s.events.delete("T-lead");
+  const again = await s.move("T-lead");
+  assert.ok(again.ok && again.result.failed.length === 0, JSON.stringify(again));
+  assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text === text).length, 2, "bb holds neither the row nor the event: the saved copy of each route is what reaches the successor");
+  await s.move("T-lead");
+  assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text === text).length, 2, "and only once each");
+});
+
+test("on a move with no cut (the CoS's own, or one committed before the cut existed) a dispatched stray notice still reaches the successor from bb's row", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  assert.ok((await s.move("T-lead")).ok);
+  s.db.prepare(`UPDATE role_moves SET cut_seq = NULL WHERE from_thread = 'T-lead'`).run();
+  const text = "[bb system] @thread:T-kid1 needs attention";
+  await s.handlers.get("message.dispatched")!({ entry: { id: "q-nocut", threadId: "T-lead", content: [{ type: "text", text, mentions: [] }], senderThreadId: null } });
+  await settle();
+  assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text === text).length, 1);
+});
+
+test("a turn whose forward failed is still sent by Retry after a later message with the same words from the same sender went through", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  assert.ok((await s.move("T-lead")).ok);
+  const text = "please look at the build";
+  s.event("T-lead", "client/turn/requested", { requestId: "r-direct", input: [{ type: "text", text, mentions: [{ start: 0, end: 6, resource: { kind: "thread", threadId: "T-kid1", label: "kid" } }] }], senderThreadId: "T-kid1" });
+  s.hooks.send = ({ threadId }) => {
+    if (threadId === "T-new1") throw new Error("bb is busy");
+  };
+  await s.handlers.get("thread.active")!({ thread: { id: "T-lead", status: "active" } });
+  await settle();
+  s.hooks.send = undefined;
+  await s.handlers.get("message.dispatched")!({ entry: { id: "q-later", threadId: "T-lead", content: [{ type: "text", text, mentions: [] }], senderThreadId: "T-kid1" } });
+  await settle();
+  const again = await s.move("T-lead");
+  assert.ok(again.ok && again.result.failed.length === 0, JSON.stringify(again));
+  assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text === text).length, 2, "two messages: neither stands in for the other");
+});
+
+test("every stray turn after the cut reaches the successor, past bb's first page of events", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  assert.ok((await s.move("T-lead")).ok);
+  for (let i = 0; i < 150; i++) s.turnRequested("T-lead", `r-${i}`, `stray ${i}`);
+  await s.handlers.get("thread.active")!({ thread: { id: "T-lead", status: "active" } });
+  await settle();
+  assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text.startsWith("stray ")).length, 150);
+});
+
+test("a forward into a successor that is itself moving reaches its own successor: only the plugin's inbox wakes are skipped", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  assert.ok((await s.move("T-lead")).ok);
+  s.turnRequested("T-lead", "r-forwarded", "a notice the first move forwarded", "orchestrator");
+  await s.handlers.get("thread.active")!({ thread: { id: "T-lead", status: "active" } });
+  await settle();
+  assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text === "a notice the first move forwarded").length, 1);
+});
+
+test("a stray scan ends though turns keep arriving on the old thread while it reads: those are the next sweep's", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  assert.ok((await s.move("T-lead")).ok);
+  s.turnRequested("T-lead", "r-first", "the stray that started it");
+  let late = 0;
+  s.hooks.eventsList = (q) => {
+    if (q.threadId === "T-lead" && q.order === "asc" && late < 300) s.turnRequested("T-lead", `r-late-${late}`, `late ${late++}`);
+  };
+  await s.handlers.get("thread.active")!({ thread: { id: "T-lead", status: "active" } });
+  await settle();
+  const got = (p: (t: string) => boolean) => s.sends.filter((x) => x.threadId === "T-new1" && p(x.text)).length;
+  assert.equal(got((t) => t === "the stray that started it"), 1);
+  assert.equal(got((t) => t.startsWith("late ")), 0);
+});
+
+test("a move whose pre-commit read of bb fails is refused, never committed unchecked", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  s.hooks.listRunning = () => {
+    throw new Error("bb is busy");
+  };
+  const r = await s.move("T-lead");
+  assert.equal(r.ok, false);
+  assert.match(r.error!.message, /bb is busy/);
+  assert.equal(s.engine.agentByAddress("lead:demo")!.threadId, "T-lead");
+  assert.deepEqual(touched(s.calls, "stop"), ["T-new1"]);
+});
+
+test("a turn bb admits on the old lead and cancels with the move's own stop, before it raises thread.active, still reaches the successor", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  s.hooks.stop = (id) => {
+    if (id === "T-lead") s.turnRequested("T-lead", "r-starting", "sent to the old lead as the cleanup stopped it");
+  };
+  const r = await s.move("T-lead");
+  assert.ok(r.ok && r.result.failed.length === 0, JSON.stringify(r));
+  assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text === "sent to the old lead as the cleanup stopped it").length, 1);
+});
+
+test("a stray turn that started while the plugin was down reaches the successor at the next start", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  assert.ok((await s.move("T-lead")).ok);
+  s.turnRequested("T-lead", "r-down", "typed into the old lead while the plugin reloaded");
+  const stop = new AbortController();
+  const clock = s.services.get("clock")!.start(stop.signal);
+  await new Promise((r) => setTimeout(r, 300));
+  stop.abort();
+  await clock;
+  assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text === "typed into the old lead while the plugin reloaded").length, 1);
+});
+
+async function restart(s: Awaited<ReturnType<typeof server>>) {
+  const stop = new AbortController();
+  const clock = s.services.get("clock")!.start(stop.signal);
+  await new Promise((r) => setTimeout(r, 300));
+  stop.abort();
+  await clock;
+}
+
+test("a stray turn from while the plugin was down that fails to reach the successor at the next start goes on Retry, once however often it starts, and Retry sends it", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  assert.ok((await s.move("T-lead")).ok);
+  const text = "typed into the old lead while the plugin reloaded";
+  s.turnRequested("T-lead", "r-down", text);
+  s.hooks.send = ({ threadId }) => {
+    if (threadId === "T-new1") throw new Error("bb is busy");
+  };
+  await restart(s);
+  await restart(s);
+  assert.deepEqual(s.engine.unfinishedMoves().map((m) => m.failures.map((f) => f.why)), [["the turn r-down that started T-lead: bb is busy"]]);
+  s.hooks.send = undefined;
+  const again = await s.move("T-lead");
+  assert.ok(again.ok && again.result.failed.length === 0, JSON.stringify(again));
+  assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text === text).length, 1);
+});
+
+test("at start, a saved message that fails to send goes on Retry even when bb can't list the old thread; that read alone only logs", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  assert.ok((await s.move("T-lead")).ok);
+  s.hooks.queuedList = (id) => {
+    if (id === "T-lead") throw new Error("thread not found");
+  };
+  await restart(s);
+  assert.deepEqual(s.engine.unfinishedMoves(), [], "a thread bb no longer lists does not reopen a finished move");
+  s.db.prepare(`INSERT INTO role_move_forwards (queued_id, from_thread, to_thread, at, payload, via) VALUES ('q-saved', 'T-lead', 'T-new1', 0, ?, 'held')`).run(JSON.stringify({ content: [{ type: "text", text: "a notice bb already consumed", mentions: [] }], senderThreadId: null }));
+  s.hooks.send = ({ threadId }) => {
+    if (threadId === "T-new1") throw new Error("bb is busy");
+  };
+  await restart(s);
+  assert.deepEqual(s.engine.unfinishedMoves().map((m) => m.failed), [["message q-saved held on T-lead: bb is busy"]]);
+});
+
+test("a notice that fails to forward while the move's cleanup runs keeps its Retry entry", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  s.hooks.stop = async (id) => {
+    if (id !== "T-lead") return;
+    s.failDelete.add("q-late");
+    s.queued.set("T-lead", [{ id: "q-late", content: [{ type: "text", text: "[bb system] late notice", mentions: [] }], senderThreadId: null }]);
+    await s.handlers.get("message.queued")!({ entry: { id: "q-late", threadId: "T-lead" } });
+    await settle();
+  };
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.deepEqual(s.engine.unfinishedMoves().map((m) => m.failed), [["message q-late held on T-lead: bb is busy"]]);
+  s.hooks.stop = undefined;
+  s.failDelete.clear();
+  const again = await s.move("T-lead");
+  assert.ok(again.ok && again.result.failed.length === 0, JSON.stringify(again));
+  assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text === "[bb system] late notice").length, 1);
+});

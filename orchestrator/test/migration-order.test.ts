@@ -57,3 +57,21 @@ test("a database that already has version 21 (the Pokémon columns) runs only 22
   migrate(db); // a second start is a no-op
   assert.deepEqual(versions(db), ALL);
 });
+
+test("a database the first fresh-move build left gets the move's child levels and forwarded rows, its move record kept", () => {
+  const n = MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE role_moves")) + 1;
+  const db = dbAt(n);
+  db.prepare(`INSERT INTO role_moves (from_thread, to_thread, address, at) VALUES ('T-old', 'T-new', 'lead:demo', 1)`).run();
+  migrate(db as never);
+  assert.ok(columns(db, "role_moves").includes("children"));
+  assert.ok(tables(db).includes("role_move_forwards"));
+  assert.deepEqual(db.prepare(`SELECT from_thread, to_thread, children FROM role_moves`).all().map((r) => ({ ...r })), [{ from_thread: "T-old", to_thread: "T-new", children: null }]);
+});
+
+test("rows 1.45.23 forwarded count as sent once the forwards keep their payload, so an upgrade replays none of them", () => {
+  const n = MIGRATIONS.findIndex((m) => m.includes("CREATE TABLE role_move_forwards")) + 1;
+  const db = dbAt(n);
+  db.prepare(`INSERT INTO role_move_forwards (queued_id, from_thread, to_thread, at) VALUES ('q-1', 'T-old', 'T-new', 5)`).run();
+  migrate(db as never);
+  assert.deepEqual(db.prepare(`SELECT queued_id, payload, sent_at FROM role_move_forwards`).all().map((r) => ({ ...r })), [{ queued_id: "q-1", payload: null, sent_at: 5 }]);
+});

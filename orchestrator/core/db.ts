@@ -529,6 +529,24 @@ export const MIGRATIONS: string[] = [
   `ALTER TABLE agents ADD COLUMN wake_recovery_pending INTEGER NOT NULL DEFAULT 0`,
   `ALTER TABLE agents ADD COLUMN active_at INTEGER;
    CREATE TABLE inbox_stuck_members (recipient TEXT PRIMARY KEY, since INTEGER NOT NULL, sequences TEXT NOT NULL)`,
+  `CREATE TABLE role_moves (
+     from_thread TEXT PRIMARY KEY,
+     to_thread TEXT,
+     address TEXT NOT NULL,
+     project TEXT,
+     at INTEGER NOT NULL,
+     prompt TEXT NOT NULL DEFAULT 'pending',
+     first_prompt TEXT,
+     stop_pending INTEGER NOT NULL DEFAULT 0,
+     failed TEXT
+   )`,
+  `ALTER TABLE role_moves ADD COLUMN children TEXT;
+   CREATE TABLE role_move_forwards (queued_id TEXT PRIMARY KEY, from_thread TEXT NOT NULL, to_thread TEXT NOT NULL, at INTEGER NOT NULL)`,
+  `ALTER TABLE role_move_forwards ADD COLUMN payload TEXT;
+   ALTER TABLE role_move_forwards ADD COLUMN sent_at INTEGER;
+   UPDATE role_move_forwards SET sent_at = at`,
+  `ALTER TABLE role_moves ADD COLUMN cut_seq INTEGER`,
+  `ALTER TABLE role_move_forwards ADD COLUMN via TEXT`,
 ];
 
 /** Per connection, outside any transaction: bb sets WAL, busy_timeout and auto_vacuum; these add to them. */

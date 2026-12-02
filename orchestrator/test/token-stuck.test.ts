@@ -172,6 +172,6 @@ test("nothing in the server sets auto any more: spawn, handoff and the startup r
   const spawn = src.slice(src.indexOf('name: "orch_spawn_thread"'), src.indexOf('name: "orch_resolve"'));
   assert.match(spawn, /parentNotifications: "stuck"/);
   assert.equal(src.match(/parentNotifications: "auto"/g), null);
-  assert.equal(src.match(/parentNotifications: "stuck"/g)?.length, 3, "spawn, handoff and the startup reconcile (notify-level.test.ts)");
+  assert.equal(src.match(/parentNotifications: "stuck"/g)?.length, 4, "spawn, handoff, the startup reconcile (notify-level.test.ts), and a moved auto child while it changes parent, which then gets its own level back");
   assert.match(src, /parent: async \(id, parentThreadId, notify\) => \{ await bb\.sdk\.threads\.update\(\{ threadId: id, parentThreadId, parentNotifications: notify \}\)/);
 });

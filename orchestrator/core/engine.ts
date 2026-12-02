@@ -120,6 +120,22 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = { escalateMs: 5 * 60_000, resendMs: 10 * 60_000, owner: "", pokemon: false, batchInbox: true, inboxDebounceMs: 2000, inboxGapMs: 120_000, personas: null };
 const packOf = (x: Settings["personas"]): PersonaPack | null => (x && !("error" in x) ? x : null);
 
+export type MovePrompt = "pending" | "sent" | "interrupted" | "resent";
+export type MoveFailure = { id: string; why: string };
+export type MoveForwardRow = { id: string; content: unknown[]; senderThreadId: string | null };
+/** How a forward found its message: a row bb held, a row bb dispatched to the old thread, or a turn bb started there. */
+export type MoveForwardVia = "held" | "dispatched" | "turn";
+export type RoleMove = { from: string; to: string | null; address: string; project: string | null; at: number; prompt: MovePrompt; firstPrompt: string | null; stopPending: boolean; failed: string[] | null; failures: MoveFailure[]; children: Record<string, string | null>; cutSeq: number | null };
+type RoleMoveRow = { from_thread: string; to_thread: string | null; address: string; project: string | null; at: number; prompt: MovePrompt; first_prompt: string | null; stop_pending: number; failed: string | null; children: string | null; cut_seq: number | null };
+// rows from before failures had ids hold plain strings
+const failuresOf = (raw: string | null): MoveFailure[] => (raw ? (JSON.parse(raw) as (string | MoveFailure)[]).map((f, i) => (typeof f === "string" ? { id: `f${i}`, why: f } : f)) : []);
+const toMove = (r: RoleMoveRow): RoleMove => {
+  const failures = failuresOf(r.failed);
+  return { from: r.from_thread, to: r.to_thread, address: r.address, project: r.project, at: r.at, prompt: r.prompt, firstPrompt: r.first_prompt, stopPending: r.stop_pending === 1, failed: failures.length ? [...new Set(failures.map((f) => f.why))] : null, failures, children: r.children ? (JSON.parse(r.children) as Record<string, string | null>) : {}, cutSeq: r.cut_seq };
+};
+/** What a committed move leaves in `failed` until its cleanup has run once. */
+export const MOVE_CLEANUP_PENDING = "the old thread's cleanup hasn't run yet";
+
 export type DeliverResult = { delivery: "sent" } | { delivery: "queued"; queuedMessageId: string } | { delivery: "held"; why: string };
 
 export interface Ports {
@@ -725,6 +741,8 @@ export class Engine {
   private packLines: Record<string, PackLine> | null = null;
   readonly batch: BatchInbox;
   private inflight = new Set<string>();
+  /** Threads a move is taking over: no flush delivers to them until it commits or gives up. */
+  private fenced = new Set<string>();
   /** The connection's write count at the last flush's change notice (changedSinceFlush); -1: none yet. */
   private flushWrites = -1;
   /** When bb first answered "no such thread" for an agent's thread, by thread id (threadNotFound). A reload starts over. */
@@ -962,7 +980,21 @@ export class Engine {
   personaAssignments(also: string | null = null): Map<string, string> {
     const pack = this.pack;
     if (!pack) return new Map();
-    const leads = (this.db.prepare(`SELECT project FROM agents WHERE role = 'lead' AND retired_at IS NULL AND status != 'archived' ORDER BY created_at, thread_id`).all() as { project: string }[])
+    const live = this.db.prepare(`SELECT thread_id, address, project, created_at FROM agents WHERE role = 'lead' AND retired_at IS NULL AND status != 'archived'`).all() as { thread_id: string; address: string; project: string; created_at: number }[];
+    // a lead moved to a fresh thread keeps its place: its predecessor retired the instant it started, not archived (a restart's was)
+    const before = this.db.prepare(`SELECT thread_id, created_at FROM agents WHERE address = ? AND retired_at = ? AND status <> 'archived' AND thread_id <> ?`);
+    const seat = (r: (typeof live)[number]): number => {
+      let at = r.created_at;
+      for (let id = r.thread_id, i = 0; i < 50; i++) {
+        const p = before.get(r.address, at, id) as { thread_id: string; created_at: number } | undefined;
+        if (!p) break;
+        ({ thread_id: id, created_at: at } = p);
+      }
+      return at;
+    };
+    const leads = live
+      .map((r) => ({ ...r, seat: seat(r) }))
+      .sort((a, b) => a.seat - b.seat || (a.thread_id < b.thread_id ? -1 : a.thread_id > b.thread_id ? 1 : 0))
       .filter((r) => r.project !== also)
       .map((r) => ({ project: r.project, type: this.projectType(r.project) }));
     if (also) leads.push({ project: also, type: this.typeFor(also, false) });
@@ -1097,10 +1129,7 @@ export class Engine {
       this.event({ kind: "spawn", project: proj, address, threadId, value: role, ref: parentThreadId, note: startedBy ? `started by ${startedBy}` : null });
       if (role === "lead") {
         this.ensureProject(proj!, null);
-        // the owner's direct messages the last lead never acked pass to this one, dead ones too (a new reader)
-        const passed = this.db.prepare(`SELECT id FROM items WHERE recipient = ? AND kind = 'owner.message' AND state IN ('queued','delivered','dead')`).all(address) as { id: string }[];
-        this.db.prepare(`UPDATE items SET state = 'pending', queued_message_id = NULL, delivered_at = NULL, attempts = 0, on_board = 0 WHERE recipient = ? AND kind = 'owner.message' AND state IN ('queued','delivered','dead')`).run(address);
-        for (const { id } of passed) this.batch.reroute(id, address); // batched: unread again for the new reader, even if the last lead read it in a digest
+        this.passOwnerMessages(address);
         if (this.project(proj!)?.archivedAt) {
           this.db.prepare(`UPDATE projects SET archived_at = NULL WHERE slug = ?`).run(proj);
           this.boardAdd("notice", startedBy ?? "person", proj, `${proj} brought back`, `${address} started.`, threadId);
@@ -1109,6 +1138,13 @@ export class Engine {
       this.ports.changed();
       return this.agentByThread(threadId)!;
     });
+  }
+
+  /** The owner's direct messages the last lead never acked pass to the next one, dead ones too (a new reader). */
+  private passOwnerMessages(address: string): void {
+    const passed = this.db.prepare(`SELECT id FROM items WHERE recipient = ? AND kind = 'owner.message' AND state IN ('queued','delivered','dead')`).all(address) as { id: string }[];
+    this.db.prepare(`UPDATE items SET state = 'pending', queued_message_id = NULL, delivered_at = NULL, attempts = 0, on_board = 0 WHERE recipient = ? AND kind = 'owner.message' AND state IN ('queued','delivered','dead')`).run(address);
+    for (const { id } of passed) this.batch.reroute(id, address); // batched: unread again for the new reader, even if the last lead read it in a digest
   }
 
   /** Validate before touching bb, and again when committing the adoption. */
@@ -1263,7 +1299,7 @@ export class Engine {
    * This covers every address with no live agent, delivered mail too, in both modes. Mail to a retired holder dies at
    * once. An address with no agent row at all may just not be registered yet (a new project's lead, the first CoS), so
    * its mail waits UNHELD_GRACE_MS for one, its wake with it, and is a dead letter only after that. (A thread that takes
-   * a new role drops its retired row: that address waits too.)
+   * a new role drops its retired row: that address waits too.) An ack receipt is only news, so it closes instead.
    * The owner's direct message to a lead is the exception: it is to the project's lead, whoever that is, so it waits
    * for the next one (register re-sends it). So is the engine's own "orchestrator" address: a dream card's answer goes
    * there and the card's ack closes it (orchestratorAck). Nothing reads that inbox, so its unread is dropped instead.
@@ -1277,7 +1313,16 @@ export class Engine {
            AND (EXISTS (SELECT 1 FROM agents r WHERE r.address = i.recipient) OR i.created_at <= ?)`,
       )
       .all(this.now() - UNHELD_GRACE_MS) as (ItemRow & { retired: number })[];
-    for (const r of rows) this.dead(toItem(r), `${r.recipient} has no live agent (${r.retired ? "its holder retired" : `no agent took that address within ${ago(UNHELD_GRACE_MS)}`})`);
+    for (const r of rows) {
+      if (r.kind === "notice" && r.needs_ack === 0 && r.send_key?.startsWith("acknote:")) {
+        tx(this.db, () => {
+          this.closeItems(`id = ?`, [r.id], null, `${r.recipient} has no live agent to read this ack receipt`);
+          this.batch.dropped(r.id);
+        });
+        continue;
+      }
+      this.dead(toItem(r), `${r.recipient} has no live agent (${r.retired ? "its holder retired" : `no agent took that address within ${ago(UNHELD_GRACE_MS)}`})`);
+    }
     this.batch.droppedFor("orchestrator"); // batched: no wake waits on it; flush clears the wake
   }
 
@@ -1348,12 +1393,14 @@ export class Engine {
   /**
    * Whether bb itself already tells the supervisor about this outcome: the supervisor is the thread's bb parent and
    * the thread's parentNotifications covers it ("auto": every outcome; "stuck": failures only). Then a notice from
-   * us would make the lead spend a second turn on the same news.
+   * us would make the lead spend a second turn on the same news. A parent a move retired counts: the plugin forwards
+   * bb's notice from it to the supervisor.
    */
   bbTellsSupervisor(a: Agent, bbParentId: string | null, mode: string | undefined, outcome: "turn" | "failure"): boolean {
     const sup = this.supervisorOf(a);
     const supAgent = sup ? this.agentByAddress(sup) : null;
-    if (!supAgent || !bbParentId || supAgent.threadId !== bbParentId) return false;
+    if (!supAgent || !bbParentId) return false;
+    if (supAgent.threadId !== bbParentId && (this.agentByThread(bbParentId) || this.successorOf(bbParentId)?.threadId !== supAgent.threadId)) return false;
     return mode === "auto" || (mode === "stuck" && outcome === "failure");
   }
 
@@ -1513,7 +1560,7 @@ export class Engine {
         retryMs: this.settings.resendMs,
         gapMs: this.settings.inboxGapMs ?? 0,
         agent: (address) => this.agentByAddress(address),
-        held: (a) => !!(a.project && this.project(a.project)?.heldAt),
+        held: (a) => this.fenced.has(a.threadId) || !!(a.project && this.project(a.project)?.heldAt),
         deliver: (a, text, token, bare) => this.ports.deliver(a.threadId, text, { id: `wake:${token}`, sender: "orchestrator", recipient: a.address, kind: "notice", body: bare } as Item),
         log: (text) => this.ports.log(text),
         dead: (recipient, token, note) => this.wakeDead(recipient, note, token),
@@ -1725,7 +1772,7 @@ export class Engine {
   private stuckNow(address: string, since: number, now: number, triage: boolean): boolean {
     const a = this.liveAt(address);
     if (!a || BUSY_STATUSES.has(a.status) || (a.project && this.project(a.project)?.heldAt)) return false;
-    if ((address === "cos" || !triage) && this.batch.wakeFailing(address, now)) return true;
+    if ((address === "cos" || !triage) && this.batch.wakeFailing(address, a.threadId, now)) return true;
     const hour = now - STUCK_MS;
     return since <= hour && (this.batch.lastRead(address) ?? 0) <= hour && this.statusSince(a) <= hour;
   }
@@ -5495,27 +5542,169 @@ export class Engine {
     return tx(this.db, () => {
       const old = this.agentByThread(oldThreadId);
       if (!old) throw new EngineError("not_found", `${oldThreadId} has no live role`);
-      if (this.agentByThread(newThreadId)) throw new EngineError("conflict", `${newThreadId} already has a role`);
-      // one instant for both: the predecessor's retired_at is the successor's created_at (predecessors() links them)
-      const at = this.now();
-      this.retire(oldThreadId, true, at);
-      this.batch.handoff(old.address);
-      this.db
-        .prepare(
-          `INSERT INTO agents (thread_id, address, role, project, parent_thread_id, status, created_at, mon, mon_stage, mon_stage_level, environment_id)
-           SELECT ?, ?, ?, ?, ?, 'unknown', ?, mon, mon_stage, mon_stage_level, ? FROM agents WHERE thread_id = ?`,
-        )
-        .run(newThreadId, old.address, old.role, old.project, old.parentThreadId, at, old.environmentId, oldThreadId);
+      const at = this.succeed(old, newThreadId);
       // the successor takes the old thread's spawn row (and so its plan slot); it never adds a second row on the plan
       const moved = this.db.prepare(`UPDATE spawns SET thread_id = ? WHERE thread_id = ?`).run(newThreadId, oldThreadId) as { changes: number | bigint };
       if (Number(moved.changes) === 0) this.db.prepare(`INSERT OR IGNORE INTO spawns (thread_id, plan_id, via, lead, created_at) VALUES (?, NULL, 'handoff', NULL, ?)`).run(newThreadId, this.now());
-      // the old thread's undelivered mail now goes to the successor (delivered-but-unacked items are re-sent once)
-      this.db.prepare(`UPDATE items SET state = 'pending', queued_message_id = NULL WHERE recipient = ? AND state IN ('queued','delivered') AND needs_ack = 1`).run(old.address);
       this.event({ at, kind: "handoff", project: old.project, address: old.address, threadId: newThreadId, ref: oldThreadId, value: providers.to, note: providers.from });
       this.boardAdd("notice", "orchestrator", old.project, `${old.address} handed over`, `${oldThreadId} → ${newThreadId}. ${note}`, newThreadId);
       return this.agentByThread(newThreadId)!;
     });
   }
+
+  /**
+   * The CoS or a lead moves to a fresh thread: the successor takes the address with all it holds (mail, wakes, cards,
+   * deliverables, review records, status, Pokémon), as takeOver gives a thread's, and the owner's open direct messages
+   * become unread for it. The lead's threads name the successor as their parent from now on.
+   */
+  /** `cutSeq`: the old thread's last bb event before the commit; a turn requested on it after that one is a stray. */
+  moveRole(oldThreadId: string, newThreadId: string, note: string, providers: { from: string | null; to: string | null } = { from: null, to: null }, cutSeq: number | null = null): Agent {
+    return tx(this.db, () => {
+      const old = this.agentByThread(oldThreadId);
+      if (!old) throw new EngineError("not_found", `${oldThreadId} has no live role`);
+      if (old.role !== "cos" && old.role !== "lead") throw new EngineError("forbidden", `only the CoS or a lead moves to a fresh thread, not ${old.address}`);
+      if (old.role === "lead") this.passOwnerMessages(old.address);
+      const at = this.succeed(old, newThreadId);
+      this.db
+        .prepare(
+          `INSERT INTO role_moves (from_thread, to_thread, address, project, at, prompt, failed, stop_pending, cut_seq) VALUES (?, ?, ?, ?, ?, 'sent', ?, 1, ?)
+           ON CONFLICT(from_thread) DO UPDATE SET to_thread = excluded.to_thread, failed = excluded.failed, stop_pending = 1, cut_seq = excluded.cut_seq`,
+        )
+        .run(oldThreadId, newThreadId, old.address, old.project, at, JSON.stringify([{ id: hex(6), why: MOVE_CLEANUP_PENDING }]), cutSeq);
+      this.db.prepare(`UPDATE agents SET parent_thread_id = ? WHERE parent_thread_id = ? AND retired_at IS NULL`).run(newThreadId, oldThreadId);
+      this.db.prepare(`UPDATE lead_status SET thread_id = ? WHERE thread_id = ?`).run(newThreadId, oldThreadId);
+      this.event({ at, kind: "handoff", project: old.project, address: old.address, threadId: newThreadId, ref: oldThreadId, value: providers.to, note: providers.from });
+      this.boardAdd("notice", "orchestrator", old.project, `${old.address} moved to a fresh thread`, `${oldThreadId} → ${newThreadId}. ${note}`, newThreadId);
+      return this.agentByThread(newThreadId)!;
+    });
+  }
+
+  /** When this thread took its role (its agent row's created_at), or null when it has none. */
+  roleSince(threadId: string): number | null {
+    return (this.db.prepare(`SELECT created_at FROM agents WHERE thread_id = ? ORDER BY created_at DESC LIMIT 1`).get(threadId) as { created_at: number } | undefined)?.created_at ?? null;
+  }
+
+  /** The live holder `oldThreadId`'s address went to by fresh moves (never an ordinary handoff), or null. */
+  successorOf(oldThreadId: string): Agent | null {
+    const seen = new Set<string>();
+    for (let m = this.moveOf(oldThreadId); m?.to && !seen.has(m.to); m = this.moveOf(m.to)) {
+      seen.add(m.to);
+      const next = this.agentByThread(m.to);
+      if (next) return next.address === m.address ? next : null;
+    }
+    return null;
+  }
+
+  moveOf(fromThreadId: string): RoleMove | null {
+    const r = this.db.prepare(`SELECT * FROM role_moves WHERE from_thread = ?`).get(fromThreadId) as RoleMoveRow | undefined;
+    return r ? toMove(r) : null;
+  }
+
+  moveBegin(fromThreadId: string, firstPrompt: string): RoleMove {
+    const old = this.agentByThread(fromThreadId);
+    if (!old) throw new EngineError("not_found", `${fromThreadId} has no live role`);
+    this.db
+      .prepare(`INSERT INTO role_moves (from_thread, address, project, at, first_prompt) VALUES (?, ?, ?, ?, ?) ON CONFLICT(from_thread) DO UPDATE SET first_prompt = excluded.first_prompt`)
+      .run(fromThreadId, old.address, old.project, this.now(), firstPrompt);
+    return this.moveOf(fromThreadId)!;
+  }
+
+  moveSpawned(fromThreadId: string, toThreadId: string, prompt: MovePrompt): void {
+    this.db.prepare(`UPDATE role_moves SET to_thread = ?, prompt = ? WHERE from_thread = ?`).run(toThreadId, prompt, fromThreadId);
+  }
+
+  /** Ends a cleanup pass: the failures it took at its start (`taken`) give way to the ones it hit; any recorded meanwhile stay. */
+  moveCleanup(fromThreadId: string, failed: string[], stopPending: boolean, taken: ReadonlySet<string>): void {
+    const kept = (this.moveOf(fromThreadId)?.failures ?? []).filter((f) => !taken.has(f.id));
+    const next = [...kept, ...failed.filter((why) => !kept.some((k) => k.why === why)).map((why) => ({ id: hex(6), why }))];
+    this.db.prepare(`UPDATE role_moves SET failed = ?, stop_pending = ? WHERE from_thread = ?`).run(next.length ? JSON.stringify(next) : null, stopPending ? 1 : 0, fromThreadId);
+  }
+
+  moveStopped(fromThreadId: string): void {
+    this.db.prepare(`UPDATE role_moves SET stop_pending = 0 WHERE from_thread = ? AND stop_pending = 1`).run(fromThreadId);
+  }
+
+  pendingMoveStops(): string[] {
+    return (this.db.prepare(`SELECT from_thread FROM role_moves WHERE stop_pending = 1 ORDER BY at`).all() as { from_thread: string }[]).map((r) => r.from_thread);
+  }
+
+  fence(threadId: string): void {
+    this.fenced.add(threadId);
+  }
+
+  unfence(threadId: string): void {
+    this.fenced.delete(threadId);
+  }
+
+  /** bb must not start a turn on this thread: a move is taking it over, or took it over and its address lives on elsewhere. */
+  moveHolds(threadId: string): boolean {
+    return this.fenced.has(threadId) || (!this.agentByThread(threadId) && !!this.successorOf(threadId));
+  }
+
+  /** Moves whose old thread is retired and whose address still has a live holder: bb rows left on those threads go to it. */
+  committedMoves(): { from: string; to: string }[] {
+    const rows = this.db.prepare(`SELECT from_thread FROM role_moves WHERE to_thread IS NOT NULL ORDER BY at`).all() as { from_thread: string }[];
+    return rows.flatMap(({ from_thread }) => {
+      const to = this.agentByThread(from_thread) ? null : this.successorOf(from_thread);
+      return to ? [{ from: from_thread, to: to.threadId }] : [];
+    });
+  }
+
+  /** A child's notify level from before the move first touched it, recorded once. */
+  moveChildSeen(fromThreadId: string, childId: string, level: string | null): void {
+    const kids = this.moveOf(fromThreadId)?.children;
+    if (!kids || childId in kids) return;
+    this.db.prepare(`UPDATE role_moves SET children = ? WHERE from_thread = ?`).run(JSON.stringify({ ...kids, [childId]: level }), fromThreadId);
+  }
+
+  moveForwarded(queuedId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM role_move_forwards WHERE queued_id = ? AND sent_at IS NOT NULL`).get(queuedId);
+  }
+
+  /** Kept before the send: bb may already have consumed the row, so this copy is what a Retry sends. */
+  moveForwardSave(queuedId: string, fromThreadId: string, toThreadId: string, row: MoveForwardRow, via: MoveForwardVia): void {
+    this.db
+      .prepare(`INSERT OR IGNORE INTO role_move_forwards (queued_id, from_thread, to_thread, at, payload, via) VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(queuedId, fromThreadId, toThreadId, this.now(), JSON.stringify({ content: row.content, senderThreadId: row.senderThreadId }), via);
+  }
+
+  moveForwardSent(queuedId: string): void {
+    this.db.prepare(`UPDATE role_move_forwards SET sent_at = ? WHERE queued_id = ? AND sent_at IS NULL`).run(this.now(), queuedId);
+  }
+
+  unsentForwards(fromThreadId: string): (MoveForwardRow & { via: MoveForwardVia })[] {
+    const rows = this.db.prepare(`SELECT queued_id, payload, via FROM role_move_forwards WHERE from_thread = ? AND sent_at IS NULL AND payload IS NOT NULL ORDER BY at`).all(fromThreadId) as { queued_id: string; payload: string; via: MoveForwardVia | null }[];
+    return rows.map((r) => ({ id: r.queued_id, via: r.via ?? "held", ...(JSON.parse(r.payload) as Omit<MoveForwardRow, "id">) }));
+  }
+
+  /** Adds to a move's unfinished list, so its Retry shows again. */
+  moveFailed(fromThreadId: string, why: string): void {
+    const failures = this.moveOf(fromThreadId)?.failures ?? [];
+    this.db.prepare(`UPDATE role_moves SET failed = ? WHERE from_thread = ?`).run(JSON.stringify([...failures, { id: hex(6), why }]), fromThreadId);
+  }
+
+  unfinishedMoves(): RoleMove[] {
+    return (this.db.prepare(`SELECT * FROM role_moves WHERE failed IS NOT NULL ORDER BY at`).all() as RoleMoveRow[]).map(toMove);
+  }
+
+  /** Retires `old` and registers `newThreadId` at its address in one instant; returns that instant. Run inside a tx. */
+  private succeed(old: Agent, newThreadId: string): number {
+    if (this.agentByThread(newThreadId)) throw new EngineError("conflict", `${newThreadId} already has a role`);
+    // one instant for both: the predecessor's retired_at is the successor's created_at (predecessors() links them)
+    const at = this.now();
+    this.retire(old.threadId, true, at);
+    this.batch.handoff(old.address);
+    this.db
+      .prepare(
+        `INSERT INTO agents (thread_id, address, role, project, parent_thread_id, status, created_at, mon, mon_stage, mon_stage_level, environment_id)
+         SELECT ?, ?, ?, ?, ?, 'unknown', ?, mon, mon_stage, mon_stage_level, ? FROM agents WHERE thread_id = ?`,
+      )
+      .run(newThreadId, old.address, old.role, old.project, old.parentThreadId, at, old.environmentId, old.threadId);
+    // the old thread's undelivered mail now goes to the successor (delivered-but-unacked items are re-sent once)
+    this.db.prepare(`UPDATE items SET state = 'pending', queued_message_id = NULL WHERE recipient = ? AND state IN ('queued','delivered') AND needs_ack = 1`).run(old.address);
+    return at;
+  }
+
 
 
   /**

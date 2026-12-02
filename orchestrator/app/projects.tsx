@@ -4,7 +4,7 @@ import { usePaneId } from "./key-state.ts";
 import { Fragment, useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import type { z } from "zod";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { PROJECTS_VIEWS, WRITES, type ProjectsViewPick, type Agents, type Board, type Deliverables, type NeedsYou, type Projects, type Scope, type archiveProjectBody, type directMessageBody, type holdBody, type priorityBody, type projectModeBody, type roleStartBody, type startLeadBody } from "../contract.ts";
+import { PROJECTS_VIEWS, WRITES, type ProjectsViewPick, type Agents, type Board, type Deliverables, type NeedsYou, type Projects, type Scope, type archiveProjectBody, type directMessageBody, type holdBody, type moveFreshBody, type priorityBody, type projectModeBody, type roleStartBody, type startLeadBody } from "../contract.ts";
 import { ASK_STATUS_TEXT, FILTERS, FILTER_WORD, attentionOrder, isQuiet, leadHead, matches, statusStale, waitLine, type Filter } from "./command-center.ts";
 import { ccCss } from "./cc-lines.tsx";
 import { INLINE_LINK, ProjectRefs, RefsContext, refCss, type SharedRefs } from "./ref-text.tsx";
@@ -13,6 +13,7 @@ import { useHeadFit } from "./head-fit.ts";
 import { useMinute } from "./status-bar.tsx";
 import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, Ellipsis, Pin, Search } from "lucide-react";
 import { ScrollRow } from "./scroll-row.tsx";
+import { Alert, AlertDescription } from "./ui/alert.tsx";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
@@ -27,6 +28,7 @@ import { gate, useGate, write } from "./store.ts";
 import { Btn, EmptyState, PageError, ReadState, cx, when } from "./ui.tsx";
 import { useIdentity } from "./identity.ts";
 import { buildLanes, type Lane } from "./lanes.ts";
+import { capped } from "../core/content-width.ts";
 import { ownerOnScreen } from "../core/owner.ts";
 import { PathwaysPart, ProjectDetail, ProjectSections } from "./project-detail.tsx";
 import { ScopeView, scopeDeliveredIn, scopeWaitingIn } from "./scope.tsx";
@@ -70,7 +72,7 @@ function askStatusFor(project: Project, now: number, refetchAll: () => void): ((
   };
 }
 
-function MoreMenu({ project, busy, refetchAll, narrow, onArchive, askStatus, askInMenu = false, onPin }: { project: Project; busy: boolean; refetchAll: () => void; narrow: boolean; onArchive: () => void; askStatus: (() => void) | null; askInMenu?: boolean; onPin?: () => void }) {
+function MoreMenu({ project, busy, refetchAll, narrow, onArchive, askStatus, askInMenu = false, onPin, onMove }: { project: Project; busy: boolean; refetchAll: () => void; narrow: boolean; onArchive: () => void; askStatus: (() => void) | null; askInMenu?: boolean; onPin?: () => void; onMove?: () => void }) {
   const held = project.heldAt !== null;
   const setPriority = (priority: Priority) => {
     if (priority === project.priority) return;
@@ -130,6 +132,11 @@ function MoreMenu({ project, busy, refetchAll, narrow, onArchive, askStatus, ask
             </DropdownMenuRadioGroup>
           </DropdownMenuSubContent>
         </DropdownMenuSub>
+        {project.lead && onMove ? (
+          <DropdownMenuItem disabled={busy} data-move-fresh={project.slug} onSelect={onMove}>
+            Move lead to a fresh thread…
+          </DropdownMenuItem>
+        ) : null}
         <DropdownMenuItem disabled={busy} data-hold={project.slug} onSelect={hold}>
           {held ? "Resume" : "Put on hold"}
         </DropdownMenuItem>
@@ -163,6 +170,34 @@ function ArchiveConfirm({ project, open, busy, refetchAll, onDone }: { project: 
           <AlertDialogCancel data-archive-cancel="">Cancel</AlertDialogCancel>
           <AlertDialogAction variant="destructive" data-archive-go={project.slug} disabled={busy} onClick={archive}>
             Archive project
+          </AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+/** The owner's "Move to a fresh thread" for the CoS or a lead, after a confirm that says what it does and needs. */
+function MoveConfirm({ address, threadId, open, busy, where, refetchAll, onDone }: { address: string; threadId: string; open: boolean; busy: boolean; where: string; refetchAll: () => void; onDone: () => void }) {
+  const move = () => {
+    onDone();
+    const body: z.input<typeof moveFreshBody> = { threadId };
+    void write(WRITES.moveFresh, body, { kind: "other", where, after: refetchAll });
+  };
+  return (
+    <AlertDialog open={open} onOpenChange={(o) => (o ? undefined : onDone())}>
+      <AlertDialogContent size="sm" aria-label={`Move ${address}`} data-move-confirm={address}>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Move {address} to a fresh thread?</AlertDialogTitle>
+          <AlertDialogDescription>
+            A new thread in the same folder takes over its mail, cards and threads, and reads its newest handoff file first. The old thread is stopped and hidden, never
+            archived. It needs a handoff-&lt;date&gt;.md written in the last 24 hours, and waits while the agent is mid-turn.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel data-move-cancel="">Cancel</AlertDialogCancel>
+          <AlertDialogAction data-move-go={address} disabled={busy} onClick={move}>
+            Move
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -241,48 +276,81 @@ const STANDING = [
   { role: "steward", label: "Steward" },
 ] as const;
 
-function StandingAgents({ agents, full, busy, refetchAll }: { agents: Board["agents"] | undefined; full: Agents | undefined; busy: boolean; refetchAll: () => void }) {
+function StandingAgents({ agents, moves, full, busy, refetchAll }: { agents: Board["agents"] | undefined; moves: Board["moves"]; full: Agents | undefined; busy: boolean; refetchAll: () => void }) {
   const { cosTitle } = useIdentity();
+  const [moving, setMoving] = useState(false);
+  const cos = agents?.find((x) => x.address === "cos" && x.status !== "archived");
   return (
-    <div data-standing="" className="bar standing">
-      <span>
-        <span data-standing-label="">Standing agents: </span>
-        {STANDING.map(({ role, label: fixed }, i) => {
-          const label = fixed ?? cosTitle;
-          const a = agents?.find((x) => x.address === role && x.status !== "archived");
-          const f = a ? full?.find((x) => x.threadId === a.threadId) : undefined;
-          const start = () => {
-            const body: z.input<typeof roleStartBody> = { role };
-            void write(WRITES.roleStart, body, { kind: "other", where: `role:${role}`, after: refetchAll });
-          };
-          return (
-            <span key={role} data-standing-role={role}>
-              {i ? " · " : ""}
-              <StandingFace face={a} address={role} label={label} level={f?.level ?? null} />{" "}
-              {a ? (
-                <>
-                  {f?.status ?? a.status}
-                  {f?.unread ? <i className="unread" title="something new since you last looked" /> : null}
-                </>
-              ) : agents ? (
-                <Button variant="link" size="xs" className="h-6 px-1 align-baseline text-xs text-foreground underline underline-offset-4" data-start-role={role} disabled={busy} onClick={start}>
-                  Start
-                </Button>
-              ) : (
-                "…"
-              )}
-            </span>
-          );
-        })}
-      </span>
-      {full ? (
-        <span className="right" data-agent-count={full.length}>
-          {full.length} live {full.length === 1 ? "agent" : "agents"}
+    <>
+      <div data-standing="" className="bar standing">
+        <span>
+          <span data-standing-label="">Standing agents: </span>
+          {STANDING.map(({ role, label: fixed }, i) => {
+            const label = fixed ?? cosTitle;
+            const a = agents?.find((x) => x.address === role && x.status !== "archived");
+            const f = a ? full?.find((x) => x.threadId === a.threadId) : undefined;
+            const start = () => {
+              const body: z.input<typeof roleStartBody> = { role };
+              void write(WRITES.roleStart, body, { kind: "other", where: `role:${role}`, after: refetchAll });
+            };
+            return (
+              <span key={role} data-standing-role={role}>
+                {i ? " · " : ""}
+                <StandingFace face={a} address={role} label={label} level={f?.level ?? null} />{" "}
+                {a ? (
+                  <>
+                    {f?.status ?? a.status}
+                    {f?.unread ? <i className="unread" title="something new since you last looked" /> : null}
+                    {role === "cos" ? (
+                      <Button variant="link" size="xs" className="h-6 px-1 align-baseline text-xs text-foreground underline underline-offset-4" data-move-role={role} disabled={busy} title={`Move the ${label} to a fresh thread`} onClick={() => setMoving(true)}>
+                        Move…
+                      </Button>
+                    ) : null}
+                  </>
+                ) : agents ? (
+                  <Button variant="link" size="xs" className="h-6 px-1 align-baseline text-xs text-foreground underline underline-offset-4" data-start-role={role} disabled={busy} onClick={start}>
+                    Start
+                  </Button>
+                ) : (
+                  "…"
+                )}
+              </span>
+            );
+          })}
         </span>
-      ) : null}
-      <PageError where="role:cos" />
-      <PageError where="role:steward" />
-    </div>
+        {full ? (
+          <span className="right" data-agent-count={full.length}>
+            {full.length} live {full.length === 1 ? "agent" : "agents"}
+          </span>
+        ) : null}
+        <PageError where="role:cos" />
+        <PageError where="role:steward" />
+        {cos ? <MoveConfirm address="cos" threadId={cos.threadId} open={moving} busy={busy} where="role:cos" refetchAll={refetchAll} onDone={() => setMoving(false)} /> : null}
+      </div>
+      {moves?.map((m) => <UnfinishedMove key={m.from} move={m} busy={busy} refetchAll={refetchAll} />)}
+    </>
+  );
+}
+
+/** A move whose cleanup failed: Retry runs the same move again, keyed to the old thread, never a move of the new one. */
+function UnfinishedMove({ move, busy, refetchAll }: { move: NonNullable<Board["moves"]>[number]; busy: boolean; refetchAll: () => void }) {
+  const where = `move:${move.from}`;
+  const retry = () => {
+    const body: z.input<typeof moveFreshBody> = { threadId: move.from };
+    void write(WRITES.moveFresh, body, { kind: "other", where, after: refetchAll });
+  };
+  return (
+    <Alert className="mb-4" data-move-unfinished={move.from}>
+      <AlertDescription>
+        <span>
+          Moving {move.address} to a fresh thread didn't finish: {move.failed.join("; ")}.{" "}
+          <Button variant="link" size="xs" className="h-6 px-1 align-baseline text-xs text-foreground underline underline-offset-4" data-move-retry={move.from} disabled={busy} onClick={retry}>
+            Retry
+          </Button>
+        </span>
+        <PageError where={where} />
+      </AlertDescription>
+    </Alert>
   );
 }
 
@@ -479,6 +547,7 @@ function DetailPanel({ project, lanes, busy, refetchAll, openCard, onOpen, onPic
   const { cosTitle, ownerName } = useIdentity();
   const [confirming, setConfirming] = useState(false);
   const [pinning, setPinning] = useState(false);
+  const [moving, setMoving] = useState(false);
   const head = leadHead(project);
   const askStatus = askStatusFor(project, now, refetchAll);
   const st = projectState(project, lanes);
@@ -492,7 +561,7 @@ function DetailPanel({ project, lanes, busy, refetchAll, openCard, onOpen, onPic
   };
   const held = project.heldAt !== null;
   const headFit = useHeadFit<HTMLDivElement>();
-  const more = <MoreMenu project={project} busy={busy} refetchAll={refetchAll} narrow={narrow} onArchive={() => setConfirming(true)} askStatus={askStatus} askInMenu onPin={() => setPinning(true)} />;
+  const more = <MoreMenu project={project} busy={busy} refetchAll={refetchAll} narrow={narrow} onArchive={() => setConfirming(true)} askStatus={askStatus} askInMenu onPin={() => setPinning(true)} onMove={() => setMoving(true)} />;
   return (
     <div className="detail" data-project={project.slug} data-detail-panel={project.slug} data-held={held ? "true" : "false"} style={accentVars(project.monType)}>
       <ProjectRefs.Provider value={{ project: project.slug, prs: project.prs ?? [] }}>
@@ -556,6 +625,7 @@ function DetailPanel({ project, lanes, busy, refetchAll, openCard, onOpen, onPic
           {held ? <div className="muted small">Mail to this lead is held until the project resumes.</div> : null}
           <PageError where={`lead:${project.slug}`} />
           <ArchiveConfirm project={project} open={confirming} busy={busy} refetchAll={refetchAll} onDone={() => setConfirming(false)} />
+          {project.lead ? <MoveConfirm address={project.lead.address} threadId={project.lead.threadId} open={moving} busy={busy} where={`lead:${project.slug}`} refetchAll={refetchAll} onDone={() => setMoving(false)} /> : null}
         </div>
         <div className="k-dcards" data-cards-scroll={project.slug}>
           <ProjectBook
@@ -588,6 +658,7 @@ export function ProjectsView({
   q,
   refetchAll,
   agents,
+  moves,
   lanesFrom,
   needs,
   openCard,
@@ -611,6 +682,7 @@ export function ProjectsView({
   q: Query;
   refetchAll: () => void;
   agents: Board["agents"] | undefined;
+  moves?: Board["moves"];
   lanesFrom: Agents | undefined;
   needs: NeedsYou | undefined;
   openCard: OpenCard;
@@ -905,7 +977,7 @@ export function ProjectsView({
   return (
     <RefsContext.Provider value={refs}>
     <div ref={root} data-projects-width={width} data-fits-pane={wide || undefined}>
-    <div className={cx("orch-cc tab pb-8", !wide && "narrow-book")} data-phone={phone || undefined} data-projects-tab="" data-layout={wide ? "list-detail" : "column"} data-page={page ? (scopeOpen ? "scope" : "project") : undefined} style={wide ? undefined : { maxWidth: 1000, marginInline: "auto" }}>
+    <div className={cx("orch-cc tab pb-8", !wide && "narrow-book")} data-phone={phone || undefined} data-projects-tab="" data-layout={wide ? "list-detail" : "column"} data-page={page ? (scopeOpen ? "scope" : "project") : undefined} style={wide ? undefined : { maxWidth: capped(1000), marginInline: "auto" }}>
       {styles}
       {page ? (
         <div className="flex min-w-0 flex-col gap-2" data-project-page={scopeOpen ?? linked?.slug ?? pickedPage?.slug}>
@@ -913,7 +985,7 @@ export function ProjectsView({
         </div>
       ) : (
         <>
-          {phone ? null : <StandingAgents agents={agents} full={lanesFrom} busy={busy} refetchAll={refetchAll} />}
+          {phone ? null : <StandingAgents agents={agents} moves={moves} full={lanesFrom} busy={busy} refetchAll={refetchAll} />}
           {top}
           {found.trim() ? <SearchHits q={found} hits={hits} tasks={taskHits} projects={live} now={now} onOpen={reach} /> : null}
           <ReadState q={q} what="the projects" />
@@ -927,7 +999,7 @@ export function ProjectsView({
           ) : (
             list
           )}
-          {phone ? <StandingAgents agents={agents} full={lanesFrom} busy={busy} refetchAll={refetchAll} /> : null}
+          {phone ? <StandingAgents agents={agents} moves={moves} full={lanesFrom} busy={busy} refetchAll={refetchAll} /> : null}
         </>
       )}
     </div>

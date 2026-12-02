@@ -311,6 +311,13 @@ export class BatchInbox {
     this.db.prepare(`DELETE FROM inbox_wakes WHERE recipient=?`).run(address);
   }
 
+  queuedOn(threadId: string): string[] {
+    return (this.db.prepare(`SELECT DISTINCT queued_id FROM inbox_wake_log WHERE thread_id=? AND delivery='queued' AND queued_id IS NOT NULL`).all(threadId) as { queued_id: string }[]).map((r) => r.queued_id);
+  }
+  unqueued(id: string): void {
+    this.db.prepare(`UPDATE inbox_wake_log SET delivery='cancelled' WHERE queued_id=? AND delivery='queued'`).run(id);
+  }
+
   wakes(): Wake[] {
     return this.db.prepare(`SELECT * FROM inbox_wakes ORDER BY due_at`).all() as Wake[];
   }
@@ -398,10 +405,10 @@ export class BatchInbox {
     return r.at;
   }
 
-  /** Whether the recipient's wake is dead, or was re-armed in the window and nothing has been read since. */
-  wakeFailing(address: string, now: number): boolean {
+  /** Whether the recipient's wake is dead, or was re-armed for this holder's thread in the window and nothing has been read since. */
+  wakeFailing(address: string, threadId: string, now: number): boolean {
     if (this.db.prepare(`SELECT 1 FROM inbox_wakes WHERE recipient=? AND state='dead'`).get(address)) return true;
-    const r = this.db.prepare(`SELECT MAX(at) AS at FROM inbox_wake_rearms WHERE recipient=? AND at>?`).get(address, now - REARM_WINDOW_MS) as { at: number | null };
+    const r = this.db.prepare(`SELECT MAX(at) AS at FROM inbox_wake_rearms WHERE recipient=? AND thread_id=? AND at>?`).get(address, threadId, now - REARM_WINDOW_MS) as { at: number | null };
     return r.at !== null && (this.lastRead(address) ?? 0) < r.at;
   }
 

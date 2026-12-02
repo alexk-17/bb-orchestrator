@@ -120,6 +120,7 @@ export const boardSchema = z.object({
   rules: z.array(z.object({ id: z.string(), text: z.string(), project: z.string().nullable(), kinds: z.array(z.string()), expiresAt: z.number().nullable(), source: z.string(), createdAt: z.number(), revokedAt: z.number().nullable() })),
   decisions: z.array(z.object({ id: z.string(), state: z.string(), title: z.string(), origin: z.string(), asker: z.string(), level: z.string(), answer: z.string().nullable(), ack: z.string().nullable(), updatedAt: z.string() })),
   directUnread: z.array(z.string()).optional(),
+  moves: z.array(z.object({ from: z.string(), to: z.string().nullable(), address: z.string(), failed: z.array(z.string()) })).optional(),
   watchers: watchersSchema.optional(),
 });
 export type Board = z.infer<typeof boardSchema>;
@@ -430,7 +431,7 @@ export const pathwaysViewSchema = pathwaysSchema.extend({ fetchedAt: z.number().
 export const projectOrderSchema = z.array(z.object({ slug: z.string(), monType: z.string().nullable() }));
 export type ProjectOrder = z.infer<typeof projectOrderSchema>;
 
-export const configSchema = z.object({ ownerName: z.string(), cosTitle: z.string(), linearWorkspace: z.string().optional(), linearTeams: z.array(z.string()).optional(), hiddenTabs: z.array(z.string()).optional(), pageBackground: z.string().optional(), shown: z.array(z.string()).optional() });
+export const configSchema = z.object({ ownerName: z.string(), cosTitle: z.string(), linearWorkspace: z.string().optional(), linearTeams: z.array(z.string()).optional(), hiddenTabs: z.array(z.string()).optional(), pageBackground: z.string().optional(), contentWidth: z.string().optional(), shown: z.array(z.string()).optional() });
 export type Config = z.infer<typeof configSchema>;
 
 export const feedMsgSchema = z.object({
@@ -653,6 +654,7 @@ export const interactionAnswerBody = z
 export const feedSeenBody = z.object({ upTo: z.number() }).strict();
 export const feedResendBody = z.object({ id: z.string().min(1).max(40) }).strict();
 export const roleStartBody = z.object({ role: z.enum(["cos", "steward"]) }).strict();
+export const moveFreshBody = z.object({ threadId: z.string().min(1).max(80) }).strict();
 export const approveBody = z.object({ id: z.string(), rev: z.number().int(), note: z.string().max(4000).nullable(), next: z.string().max(4000).nullable().optional() }).strict();
 export const requestChangesBody = z.object({ id: z.string(), rev: z.number().int(), text: z.string().min(1).max(4000) }).strict();
 export const projectModeBody = z.object({ slug: z.string().min(1).max(40), mode: z.enum(["scoping", "active"]) }).strict();
@@ -688,6 +690,7 @@ export const WRITES = {
   unpin: "/projects/unpin",
   startLead: "/projects/start-lead",
   roleStart: "/roles/start",
+  moveFresh: "/roles/move-fresh",
   cosMessage: "/cos/message",
   interactionAnswer: "/interactions/answer",
   approve: "/deliverables/approve",

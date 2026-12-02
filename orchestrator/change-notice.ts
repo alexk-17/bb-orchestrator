@@ -21,7 +21,7 @@ const ITEMS = ["items", "external_mail", "direct_images", "cursors"] as const;
 export const READS = {
   config: ["multiplayer_boards", "review_queue_state"],
   needsYou: ["agents", STATUS, "decisions", "prs", BB],
-  board: ["agents", STATUS, "board", "decisions", "events", "pr_readings", "prs", "projects", "rules", "waits", "xp", ...ITEMS],
+  board: ["agents", STATUS, "board", "decisions", "events", "pr_readings", "prs", "projects", "role_moves", "rules", "waits", "xp", ...ITEMS],
   projects: ["agents", STATUS, "board", "decisions", "deliverables", "events", "handed_off_prs", "lead_status", "projects", "prs", "scoping_tasks", "spawns", "waits", "xp", ...ITEMS],
   agents: ["agents", STATUS, "board", "projects", "prs", "scoping_tasks", "spawns", "xp", BB],
   scope: ["agents", STATUS, "board", "decisions", "deliverables", "projects", "prs", "scoping_tasks", "spawns", BB],

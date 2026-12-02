@@ -5,6 +5,7 @@ import type { z } from "zod";
 import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Check, ChevronRight, Hourglass, Minus, Plus, UserRound } from "lucide-react";
 import { WRITES, rpcContract, type Card, type Deliverables, type Projects, type Scope, type Pathways, type PathwaysErrorKind, type answerBody, type secretBody } from "../contract.ts";
+import { capped } from "../core/content-width.ts";
 import type { PathwaysAheadRow, PathwaysDecisionDraft } from "../core/pathways.ts";
 import { layout } from "./diagram-layout.ts";
 import { blockedFact } from "./pathways-facts.ts";
@@ -359,7 +360,7 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
   return (
     <div ref={setRoot} data-scope-tab="" data-scope-width={width} data-fits-pane={wide || fits || undefined} className={fits ? "flex min-h-0 flex-col" : undefined}>
       {styles}
-      <div className="orch-cc orch-scope" data-layout={wide ? "list-detail" : "column"} data-chat={side ? "side" : "below"} style={wide || entryOnly ? undefined : { maxWidth: 800, marginInline: "auto" }}>
+      <div className="orch-cc orch-scope" data-layout={wide ? "list-detail" : "column"} data-chat={side ? "side" : "below"} style={wide || entryOnly ? undefined : { maxWidth: capped(800), marginInline: "auto" }}>
         <div className="orch-scope__grid">
           {entryOnly ? null : listNav}
           <div className="orch-scope__entrybox">

@@ -104,7 +104,7 @@ test("a PR card on a phone is two lines: the title, then the facts on one line w
 test("Projects on a phone: the list comes first; the standing agents follow it, and search is one tap on an icon", () => {
   const p = src("app/projects.tsx");
   assert.match(p, /\{phone \? null : <StandingAgents/, "not above the list on a phone");
-  assert.match(p, /\{phone \? <StandingAgents agents=\{agents\} full=\{lanesFrom\} busy=\{busy\} refetchAll=\{refetchAll\} \/> : null\}/);
+  assert.match(p, /\{phone \? <StandingAgents agents=\{agents\} moves=\{moves\} full=\{lanesFrom\} busy=\{busy\} refetchAll=\{refetchAll\} \/> : null\}/);
   assert.match(p, /className="size-11 shrink-0" icon=\{<Search aria-hidden \/>\} aria-label="Search the projects"[^>]*onClick=\{\(\) => setSearching\(true\)\}/, "a 44 px icon");
   assert.match(p, /<SearchBox value=\{query\} onChange=\{setQuery\} autoFocus=\{searching\} \/>/, "the same search, focused (the lead's condition)");
   assert.match(src("app/search.tsx"), /autoFocus=\{autoFocus\}/);
