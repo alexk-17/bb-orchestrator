@@ -12,7 +12,8 @@ export type PathwaysSnapshotDeps = {
 
 export function createPathwaysSnapshots(deps: PathwaysSnapshotDeps) {
   const memory = new Map<string, PathwaysSnapshot>();
-  const inFlight = new Map<string, Promise<Pathways>>();
+  const inFlight = new Map<string, { promise: Promise<Pathways>; gen: number }>();
+  const generation = new Map<string, number>();
   const refreshErrors = new Map<string, string>();
   const failedAt = new Map<string, number>();
   const stale = new Set<string>();
@@ -38,10 +39,11 @@ export function createPathwaysSnapshots(deps: PathwaysSnapshotDeps) {
 
   const refresh = (slug: string, load: () => Promise<Pathways>, sourceKey: string): Promise<Pathways> => {
     const flightKey = `${slug}::${sourceKey}`;
+    const gen = generation.get(slug) ?? 0;
     const pending = inFlight.get(flightKey);
-    if (pending) return pending;
+    if (pending?.gen === gen) return pending.promise;
     const promise: Promise<Pathways> = load().then((value) => {
-      if (latestSource.get(slug) !== sourceKey) return value;
+      if (latestSource.get(slug) !== sourceKey || (generation.get(slug) ?? 0) !== gen) return value;
       if (value.error === null && value.map) {
         const snapshot: PathwaysSnapshot = sourceKey === "default" ? { value, fetchedAt: deps.now() } : { value, fetchedAt: deps.now(), sourceKey };
         memory.set(slug, snapshot);
@@ -55,9 +57,9 @@ export function createPathwaysSnapshots(deps: PathwaysSnapshotDeps) {
       stale.delete(slug);
       return value;
     }).finally(() => {
-      if (inFlight.get(flightKey) === promise) inFlight.delete(flightKey);
+      if (inFlight.get(flightKey)?.promise === promise) inFlight.delete(flightKey);
     });
-    inFlight.set(flightKey, promise);
+    inFlight.set(flightKey, { promise, gen });
     return promise;
   };
 
@@ -91,6 +93,7 @@ export function createPathwaysSnapshots(deps: PathwaysSnapshotDeps) {
     },
     markStale(slug: string): void {
       stale.add(slug);
+      generation.set(slug, (generation.get(slug) ?? 0) + 1);
     },
   };
 }

@@ -1,28 +1,11 @@
-// The Scope tab (1.11.0): the projects in scoping mode, where the owner works out a new project with its lead directly.
-// One project open at a time: the chat with its lead (the 1.10.0 chat log and composer, direct-line.tsx) beside the
-// cards its lead filed and the deliverables it handed over, answerable in place with Needs you's own card and the
-// Deliverables tab's own card. While the project scopes these never reach the CoS's triage, Needs you or Deliverables;
-// the owner's yes on the lead's "Scoping done?" card makes the project active, and it leaves this tab.
-// 1.12.0: an active project is listed too while it has open scoping tasks. The list is grouped project > task: "whole
-// project" for one scoping as a whole, "task: <name>" for each open task. Opening one shows the project's chat (the same
-// chat for each of its entries) beside that entry's own cards and deliverables.
-// 1.13.0: a list grouped by project on the left (each entry with its planner and its count), the entry on the right: its
-// header (who plans it and what happens next), its cards, then its chat (beside the cards when the pane is wide, so the
-// chat stays in view while the owner answers). Narrow, the list sits above the entry.
-// 1.16.0: each list entry is a Card (interactive; the open one, selected) with its count as a Badge (app/ui's since the
-// 2026-11-17 shadcn pass); the entry's header is one Card (what, who plans it, what happens next); the routing rule is the Scoping
-// chip's tooltip, not a paragraph. The cards column keeps Needs you's and Deliverables' own cards, on this tab's type
-// and spacing rules.
-// 2026-11-17: while nothing in the entry waits on the owner, one status card stands where the cards would (who is
-// scoping, what they are on now, what is done so far, what comes next), in a slim column beside the chat when the pane
-// is wide, so no column stands blank. With anything waiting the entry is as before.
-import { useEffect, useRef, useState } from "react";
+import { Fragment, useEffect, useRef, useState } from "react";
 import { select } from "d3-selection";
 import { zoom, zoomIdentity, type ZoomBehavior } from "d3-zoom";
 import type { z } from "zod";
 import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Check, ChevronRight, Hourglass, Minus, Plus, UserRound } from "lucide-react";
 import { WRITES, rpcContract, type Card, type Deliverables, type Projects, type Scope, type Pathways, type PathwaysErrorKind, type answerBody, type secretBody } from "../contract.ts";
+import type { PathwaysAheadRow, PathwaysDecisionDraft } from "../core/pathways.ts";
 import { layout } from "./diagram-layout.ts";
 import { blockedFact } from "./pathways-facts.ts";
 import { openInBb } from "./open-proof.ts";
@@ -40,8 +23,8 @@ import { Checkbox } from "./ui/checkbox.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog.tsx";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "./ui/empty.tsx";
-import { Input } from "./ui/input.tsx";
 import { Label } from "./ui/label.tsx";
+import { CompactBar, ReplyField } from "./reply-composer.tsx";
 import { Separator } from "./ui/separator.tsx";
 import { Skeleton } from "./ui/skeleton.tsx";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
@@ -90,11 +73,6 @@ const scopeCss = /* css */ `
 [data-orch] .orch-scope__body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
 [data-orch] .orch-scope__body[data-side="true"] { grid-template-columns: minmax(0, 1fr) minmax(360px, 1fr); }
 [data-orch] .orch-scope__body[data-side="true"] > [data-scope-chat] { position: sticky; top: 8px; }
-/* 2026-11-17, the owner: the list and the header stay put, only what is under the header scrolls (as on Projects). Wide,
-   the tab takes the pane's height (panes.tsx [data-fits-pane]): the list scrolls on its own when it is taller, the
-   entry's header card stays, and the body (its cards or status card, and the chat) is the one region that scrolls, from
-   the top again for each entry (keyed by it). The chat beside the cards stays in view in it (sticky). One column keeps
-   the one scroll of the pane */
 [data-orch] [data-fits-pane] > .orch-scope { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; padding-bottom: 0; }
 [data-orch] [data-fits-pane] .orch-scope__grid { flex: 1 1 0; min-height: 0; grid-template-rows: minmax(0, 1fr); align-items: stretch; }
 [data-orch] [data-fits-pane] .orch-scope__list { min-height: 0; overflow-y: auto; scrollbar-gutter: stable; padding-bottom: 32px; }
@@ -102,7 +80,6 @@ const scopeCss = /* css */ `
 /* the header keeps the body's scrollbar room (stable gutter), so its right edge lines up with the cards' */
 [data-orch] [data-fits-pane] .orch-scope__fixed { flex: none; overflow: hidden; scrollbar-gutter: stable; margin: -2px; padding: 2px; }
 [data-orch] [data-fits-pane] .orch-scope__body { flex: 1 1 0; min-height: 200px; overflow-y: auto; scrollbar-gutter: stable; padding-bottom: 32px; }
-/* nothing waits (2026-11-17): the status card in a column about the list's width, the chat in all the rest */
 [data-orch] .orch-scope__body[data-quiet="true"][data-side="true"] { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); }
 [data-orch] .orch-scope__col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 `;
@@ -113,16 +90,9 @@ const ordered = (cards: Card[]) => [...cards].sort((a, b) => Number(!!b.scopingD
 /** What the gone-notice calls an entry: its project's name and its title. */
 const entryWord = (e: ScopeEntry) => entryTitle(e).title;
 
-/**
- * Who plans an entry, in one format everywhere (2026-11-17, the owner's Scope ask): the planner's avatar (the lead's or
- * the scoping thread's Pokémon; its letter with Pokémon off) and a short name, then its state and the task's slug, muted.
- * 2026-11-18, the owner: a long thread name ran past the card's edge and under its count. The words are one line now that
- * ends in an ellipsis inside the card; the full line is the tooltip.
- */
 function PlannerLine({ e, mon, size = 20, slug = true, ...data }: { e: ScopeEntry; mon: (address: string) => Face | null; size?: 20 | 24; slug?: boolean; [d: `data-${string}`]: string | undefined }) {
   const p = plannerName(e);
   const face = mon(p.address);
-  // 2026-11-18: a lead with a persona is named by it ("Vesna"), as a person is
   const name = p.address.startsWith("lead:") && face?.persona ? face.persona.name : p.name;
   const s = slug ? entryTitle(e).slug : null;
   return (
@@ -150,11 +120,7 @@ export function scopeDeliveredIn(p: Scope["projects"][number], e: ScopeEntry, de
   return (deliverables ?? []).filter((d) => d.project === p.slug && inScope(d) && inScopeEntry(p, task, d.scopeTask)).length;
 }
 
-/**
- * `focus`: the entry (scopeKey) to open. `entryOnly` (2026-11-20, Scope folded into Projects): only that entry, as a page of
- * Projects; its list is the project rows' scoping children there (projects.tsx ScopeKids). `fits`: it sits beside that list, in a column of the pane's
- * height, so its header stays and its body scrolls (as on the wide Scope tab).
- */
+/** `entryOnly`: only the focused entry, as a page of Projects, whose project rows list the entries (projects.tsx ScopeKids). */
 export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents, focus = null, entryOnly = false, fits = false }: { q: Query; projects: Projects | undefined; deliverables: Deliverables | undefined; refetchAll: () => void; mons: ReadonlyMap<string, Face>; accents?: ReadonlyMap<string, string | null>; focus?: string | null; entryOnly?: boolean; fits?: boolean }) {
   useGate();
   const { ownerName, cosTitle } = useIdentity();
@@ -320,7 +286,7 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
             {entryTitle(entry).title}
           </span>
         </CardTitle>
-        {/* min-w-0: the header's grid column can't grow past the card for a long line (2026-11-18, the owner) */}
+        {/* min-w-0: the header's grid column can't grow past the card for a long line */}
         <CardDescription className="min-w-0">
           {/* the planner's avatar and name; the full line (and while nothing waits, the status card) say the rest */}
           <PlannerLine e={entry} mon={monOf} size={24} data-planner={planner.kind} data-scope-head-planner="" />
@@ -922,6 +888,20 @@ function PathwaysPrBadge({ ticket }: { ticket: PathwaysTicketView }) {
   return active.length ? <div>{active.map((entry) => <PathwaysPrItem key={entry.pr.url} ticket={ticket} entry={entry} />)}</div> : <span className="mt-1 block text-xs text-muted-foreground">No open linked PRs</span>;
 }
 
+const aheadKindLabel = { "owner-action": "Owner action", decision: "Decision", access: "Access" } as const;
+
+function aheadDetail(row: PathwaysAheadRow) {
+  return `${aheadKindLabel[row.kind]} · ${row.label} · unblocks ${row.unblocks.length}${row.neededBefore === null ? "" : ` · before step ${row.neededBefore}`}`;
+}
+
+function fileDecision(slug: string, draft: PathwaysDecisionDraft, after: () => void) {
+  return write(
+    WRITES.pathwaysDecision,
+    { slug, ticketId: draft.ticketId, question: draft.question, options: draft.options },
+    { kind: "other", where: draft.ticketId, after },
+  );
+}
+
 function PathwaysDecisionDraftView({
   ticket,
   slug,
@@ -960,11 +940,7 @@ function PathwaysDecisionDraftView({
     );
   if (!draft) return null;
   const submit = async () => {
-    const result = await write(
-      WRITES.pathwaysDecision,
-      { slug, ticketId: draft.ticketId, question: draft.question, options },
-      { kind: "other", where: ticket.identifier, after: onSubmitted },
-    );
+    const result = await fileDecision(slug, { ...draft, options }, onSubmitted);
     if (result?.ok && typeof result.result === "string")
       setSubmitted(result.result);
   };
@@ -1000,48 +976,57 @@ function PathwaysDecisionDraftView({
                   Option {index + 1}
                   {index === 0 ? " · recommended" : ""}
                 </Label>
-                <Input
-                  id={`${ticket.identifier}-option-${index}`}
-                  className="w-full"
-                  value={option.label}
-                  maxLength={80}
-                  onChange={(event) =>
-                    setOptions(
-                      options.map((item, at) =>
-                        at === index
-                          ? { ...item, label: event.target.value }
-                          : item,
-                      ),
+                <CompactBar
+                  field={
+                    <ReplyField
+                      id={`${ticket.identifier}-option-${index}`}
+                      value={option.label}
+                      maxLength={80}
+                      onChange={(event) =>
+                        setOptions(
+                          options.map((item, at) =>
+                            at === index
+                              ? { ...item, label: event.target.value.replace(/\s*\n\s*/g, " ") }
+                              : item,
+                          ),
+                        )
+                      }
+                    />
+                  }
+                  actions={
+                    options.length > 2 && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          setOptions(options.filter((_, at) => at !== index))
+                        }
+                      >
+                        Remove option
+                      </Button>
                     )
                   }
                 />
-                <Input
-                  aria-label={`Option ${index + 1} detail`}
-                  className="w-full"
-                  placeholder="Why this option"
-                  value={option.detail}
-                  maxLength={300}
-                  onChange={(event) =>
-                    setOptions(
-                      options.map((item, at) =>
-                        at === index
-                          ? { ...item, detail: event.target.value }
-                          : item,
-                      ),
-                    )
+                <CompactBar
+                  field={
+                    <ReplyField
+                      aria-label={`Option ${index + 1} detail`}
+                      placeholder="Why this option"
+                      value={option.detail}
+                      maxLength={300}
+                      onChange={(event) =>
+                        setOptions(
+                          options.map((item, at) =>
+                            at === index
+                              ? { ...item, detail: event.target.value }
+                              : item,
+                          ),
+                        )
+                      }
+                    />
                   }
+                  actions={null}
                 />
-                {options.length > 2 && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      setOptions(options.filter((_, at) => at !== index))
-                    }
-                  >
-                    Remove option
-                  </Button>
-                )}
               </div>
             ))}
           </div>
@@ -1075,7 +1060,6 @@ function PathwaysDecisionDraftView({
   );
 }
 
-/** A project's Pathways map (a section of its page since 2026-11-20). `narrow`: its container is narrow, so the graph draws compact. */
 export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boolean }) {
   const graphViewport = useRef<SVGSVGElement>(null);
   const graphContent = useRef<SVGGElement>(null);
@@ -1314,6 +1298,10 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
     ids
       .map((id) => tickets.get(id))
       .filter((ticket): ticket is NonNullable<typeof ticket> => !!ticket);
+  const aheadRows = (map?.ahead ?? []).flatMap((row) => {
+    const ticket = tickets.get(row.ticketId);
+    return ticket ? [{ row, ticket }] : [];
+  });
   const pathIds = new Set(map?.firstPath ?? []);
   const pathHead = tickets.get(map?.firstPath[0] ?? "");
   const needsYouNow = visible.find(
@@ -2096,7 +2084,21 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
                   </div>
                 </div>
               )}
-              {!!map.ownerActions.length && (
+              {!!aheadRows.length && (
+                <div className="rounded-lg p-3">
+                  <h5 className="m-0 text-sm font-semibold">
+                    Needs you · {aheadRows.length}
+                  </h5>
+                  <div className="mt-2 grid gap-1">
+                    {aheadRows.map(({ row, ticket }) => (
+                      <Fragment key={`${row.kind}:${row.ticketId}`}>
+                        {ticketRow(ticket, aheadDetail(row))}
+                      </Fragment>
+                    ))}
+                  </div>
+                </div>
+              )}
+              {!!map.ownerActions.length && !map.ahead && (
                 <div className="rounded-lg p-3">
                   <h5 className="m-0 text-sm font-semibold">
                     Needs you · {map.ownerActions.length}
@@ -2488,6 +2490,7 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
                       tickets={tickets}
                     />
                     <PathwaysDecisionDraftView
+                      key={selected.identifier}
                       ticket={selected}
                       slug={slug}
                       onSubmitted={() => {
@@ -2510,11 +2513,6 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
 const NOW_FROM: Record<NonNullable<ScopeStatus["now"]>["from"], string> = { report: "Last report", update: "Status update", step: "Current step" };
 const DONE_SHOWN = 3;
 
-/**
- * An entry's status while nothing waits on the owner (2026-11-17): who is scoping and whether they work (their avatar,
- * the Pokémon when that setting is on), what they are on now, the scoping deliverables already reviewed (each a link
- * to it on Deliverables; none: no row), and what comes next. shadcn's Card, Item rows and Badges.
- */
 function StatusCard({ entry, s, done, next, now, mon }: { entry: ScopeEntry; s: ScopeStatus; done: Deliverables; next: string; now: number; mon: (address: string) => Face | null }) {
   const address = s.who.address ?? `lead:${entry.slug}`;
   const idle = s.who.idleSince !== null ? age(s.who.idleSince, now) : null;
@@ -2526,7 +2524,6 @@ function StatusCard({ entry, s, done, next, now, mon }: { entry: ScopeEntry; s: 
         <AgentFace face={mon(address)} address={address} size={32} boost={false} />
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
           <CardTitle role="heading" aria-level={3} className="text-sm leading-5 [overflow-wrap:anywhere]">
-            {/* 2026-11-18: a lead with a persona is named by it ("Pilot Vesna") */}
             <span data-scope-who={s.who.kind}>{s.who.kind === "lead" && mon(address)?.persona ? personaName(mon(address)!.persona!) : s.who.name}</span>
           </CardTitle>
           <CardDescription className="text-xs [overflow-wrap:anywhere]">{s.who.address ?? `No lead is running for ${entry.slug}`}</CardDescription>
@@ -2558,7 +2555,7 @@ function StatusCard({ entry, s, done, next, now, mon }: { entry: ScopeEntry; s: 
               <ul className="m-0 flex list-none flex-col gap-1 p-0">
                 {done.slice(0, DONE_SHOWN).map((d) => (
                   <li key={d.id} className="flex min-w-0 items-center gap-2">
-                    {/* a long title ends in an ellipsis and the pill stays in the card (2026-11-18, the owner) */}
+                    {/* a long title ends in an ellipsis and the pill stays in the card */}
                     <OpenRef open={panel("deliverables", `[data-deliverable="${d.id}"], [data-tree-key="d:${d.id}"]`, d.id)} title={`Open "${d.title}" on Deliverables`} data="deliverable">
                       {d.title}
                     </OpenRef>
@@ -2579,7 +2576,6 @@ function StatusCard({ entry, s, done, next, now, mon }: { entry: ScopeEntry; s: 
   );
 }
 
-/** An entry's chat: the lead's, one chat (no switch since 2026-11-20); a scoping thread is a link, and the composer writes to the lead. */
 function ScopeChat({ project, entry, now, cos, refetchAll, onFocus, height }: { project: Project; entry: ScopeEntry; now: number; cos: string; refetchAll: () => void; onFocus: () => void; height?: string }) {
   const navigate = useBbNavigate();
   const planner = plannerOf(entry);

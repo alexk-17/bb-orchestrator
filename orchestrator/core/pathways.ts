@@ -41,11 +41,13 @@ export type PathwaysTicket = Pick<PathwaysIssue, "identifier" | "title" | "url" 
   pr: PathwaysPr | null;
   proof: PathwaysProof | null;
   waitLane: PathwaysWaitLane | null;
+  // Absent in a snapshot saved before tickets recorded options.
+  choices?: PathwaysChoice[];
   decisionDraft: PathwaysDecisionDraft | null;
   decision: PathwaysDecision;
   preflight: PathwaysPreflight;
 };
-export type PathwaysMap = { identifier: string; title: string; url: string; source?: "linear" | "orchestrator"; tickets: PathwaysTicket[]; external: PathwaysRelationIssue[]; edges: PathwaysEdge[]; fog: string[]; frontier: string[]; claimed: string[]; blocked: string[]; firstPath: string[]; ownerActions: PathwaysOwnerAction[]; cycles?: string[][] };
+export type PathwaysMap = { identifier: string; title: string; url: string; source?: "linear" | "orchestrator"; tickets: PathwaysTicket[]; external: PathwaysRelationIssue[]; edges: PathwaysEdge[]; fog: string[]; frontier: string[]; claimed: string[]; blocked: string[]; firstPath: string[]; ownerActions: PathwaysOwnerAction[]; cycles?: string[][]; ahead?: PathwaysAheadRow[] };
 
 export function summarizePathwaysRetro(map: PathwaysMap, decisions: { id: string; title: string; state: string }[], now: number) {
   const finished = map.tickets.filter((ticket) => ticket.state.type === "completed").map((ticket) => ({ label: ticket.identifier, url: ticket.url, prUrl: ticket.prs.find((entry) => entry.pr.state === "merged")?.pr.url ?? (ticket.pr?.state === "merged" ? ticket.pr.url : null) }));
@@ -88,6 +90,18 @@ const names = (issue: PathwaysIssue) => issue.labels.nodes.map((label) => label.
 
 export function selectPathwaysMap<T extends { identifier: string; labels: { nodes: { name: string }[] } }>(issues: T[], identifier?: string): T | undefined {
   return identifier ? issues.find((issue) => issue.identifier.toLowerCase() === identifier.toLowerCase()) : issues.find((issue) => issue.labels.nodes.some((label) => label.name.toLowerCase() === "wayfinder:map"));
+}
+
+export type PathwaysChoice = { label: string; detail: string };
+
+// Whatever doesn't fit a card's 2 to 4 options (label 80, detail 300) counts as not recorded, so the card never rewords the ticket.
+function recordedChoices(description: string | null): PathwaysChoice[] {
+  const section = description?.match(/^##\s+Options[ \t]*\n([\s\S]*?)(?=^##\s|(?![\s\S]))/im)?.[1] ?? "";
+  const choices = [...section.matchAll(/^[ \t]*[-*][ \t]+(.+)$/gm)].map(([, line]) => {
+    const [label, ...detail] = line!.split(" — ");
+    return { label: label!.trim(), detail: detail.join(" — ").trim() };
+  });
+  return choices.length >= 2 && choices.length <= 4 && choices.every((c) => c.label && c.label.length <= 80 && c.detail.length <= 300) ? choices : [];
 }
 
 function readiness(issue: PathwaysIssue, labels: string[]): PathwaysReadiness {
@@ -196,7 +210,7 @@ export function pathwaysMap(map: PathwaysIssue, children: PathwaysIssue[]): Path
     if (labels.some((label) => ["spike", "question", "open-question", "wayfinder:research"].includes(label))) unknown.push("Research question");
     if (blockers.some((id) => !ids.has(id))) unknown.push("External blocker");
     const displayState: PathwaysState = closed(issue.state.type) ? "done" : labels.includes("wayfinder:needs-you") ? "needs-you" : blockers.length ? "blocked" : issue.assignee ? "claimed" : unknown.length ? "unknown" : "ready";
-    return { identifier: issue.identifier, title: issue.title, url: issue.url, state: issue.state, priority: issue.priority, estimate: issue.estimate, type: labels.find((label) => /^wayfinder:(research|prototype|grilling|task)$/.test(label))?.slice(10) ?? "untyped", assignee: issue.assignee?.name ?? null, unknown, blockers, displayState, waitsOnYou: false, readiness: readiness(issue, labels), prLink: extractPrLinks(issue.description, issue.attachments?.nodes ?? []), prs: [], pr: null, proof: null, waitLane: null, decisionDraft: null, decision: { state: "missing", cardId: null, cardState: null, title: null, waiting: false, direct: [], transitive: [] }, preflight: { state: "not planned", environment: null, verifier: null, ownerAction: null, accessTicket: null, gaps: ["Verification plan not recorded"], source: issue.url } };
+    return { identifier: issue.identifier, title: issue.title, url: issue.url, state: issue.state, priority: issue.priority, estimate: issue.estimate, type: labels.find((label) => /^wayfinder:(research|prototype|grilling|task)$/.test(label))?.slice(10) ?? "untyped", assignee: issue.assignee?.name ?? null, unknown, blockers, displayState, waitsOnYou: false, readiness: readiness(issue, labels), prLink: extractPrLinks(issue.description, issue.attachments?.nodes ?? []), prs: [], pr: null, proof: null, waitLane: null, choices: recordedChoices(issue.description), decisionDraft: null, decision: { state: "missing", cardId: null, cardState: null, title: null, waiting: false, direct: [], transitive: [] }, preflight: { state: "not planned", environment: null, verifier: null, ownerAction: null, accessTicket: null, gaps: ["Verification plan not recorded"], source: issue.url } };
   });
   const { byId, outgoing, ownerActions, cycles } = pathwaysGraph(tickets, edges);
   const byPathOrder = (a: string[], b: string[]) => {
@@ -289,7 +303,7 @@ export function draftPathwaysDecision(ticket: PathwaysTicket): PathwaysDecisionD
   const affected = [...new Set([...ticket.decision.direct, ...ticket.decision.transitive])];
   const title = recorded ? recorded.length <= 60 ? recorded : `${recorded.slice(0, 59).replace(/\s+\S*$/, "").trimEnd()}…` : `Decision for ${ticket.identifier}?`;
   return { ticketId: ticket.identifier, ticketUrl: ticket.url, title, question, context: `Ticket: ${ticket.url}
-Affected tickets: ${affected.length ? affected.join(", ") : "none recorded"}`, options: [{ label: "Proceed with the proposed answer", detail: "" }, { label: "Gather more evidence first", detail: "" }], affected };
+Affected tickets: ${affected.length ? affected.join(", ") : "none recorded"}`, options: ticket.choices?.length ? ticket.choices.map((choice) => ({ ...choice })) : [{ label: "Proceed with the proposed answer", detail: "" }, { label: "Gather more evidence first", detail: "" }], affected };
 }
 
 export function pathwaysDecisionKey(ticketId: string, question: string): string {
@@ -301,4 +315,45 @@ export function submitPathwaysDecision(draft: PathwaysDecisionDraft, deps: { exi
   if (!draft.question.trim() || draft.options.length < 2 || draft.options.length > 4 || draft.options.some((option) => !option.label.trim())) throw new Error("A question and 2 to 4 named options are required");
   const key = pathwaysDecisionKey(draft.ticketId, draft.question);
   return deps.existing(key) ?? deps.create(key, draft);
+}
+
+export type PathwaysAheadRow = { kind: "owner-action" | "decision" | "access"; ticketId: string; label: string; unblocks: string[]; neededBefore: number | null };
+
+export function pathwaysAhead(map: PathwaysMap, depth = 3): PathwaysAheadRow[] {
+  const steps: string[] = [];
+  for (const id of map.firstPath) {
+    if (steps.length === depth || steps.includes(id)) break;
+    steps.push(id);
+  }
+  const graph = pathwaysGraph(map.tickets, map.edges);
+  const downstream = (id: string) => {
+    const found: string[] = [];
+    graph.visit(id, new Set([id]), (ticket) => { found.push(ticket.identifier); });
+    return found;
+  };
+  const position = new Map(steps.map((id, index) => [id, index + 1]));
+  const rows = new Map<string, PathwaysAheadRow>();
+  const add = (row: PathwaysAheadRow) => {
+    const key = `${row.kind}:${row.ticketId}`;
+    if (!rows.has(key)) rows.set(key, row);
+  };
+  for (const action of map.ownerActions) {
+    const before = action.affected.flatMap((id) => position.get(id) ?? []);
+    const neededBefore = before.length ? Math.min(...before) : position.get(action.identifier) ?? null;
+    add({ kind: "owner-action", ticketId: action.identifier, label: action.action, unblocks: action.affected, neededBefore });
+  }
+  for (const [index, id] of steps.entries()) {
+    const ticket = graph.byId.get(id);
+    if (!ticket) continue;
+    const neededBefore = index + 1;
+    if (map.source !== "orchestrator" && ticket.decision.state === "missing" && ticket.readiness.reasons.includes("Decision not recorded")) {
+      const draft = ticket.decisionDraft ?? draftPathwaysDecision(ticket);
+      add({ kind: "decision", ticketId: id, label: draft.title, unblocks: downstream(id), neededBefore });
+    }
+    if (ticket.preflight.state === "needs access") {
+      add({ kind: "access", ticketId: id, label: ticket.preflight.environment ? `Access to ${ticket.preflight.environment} not recorded` : "Access not recorded", unblocks: downstream(id), neededBefore });
+    }
+  }
+  const rankOf = (row: PathwaysAheadRow) => row.neededBefore ?? Number.MAX_SAFE_INTEGER;
+  return [...rows.values()].sort((a, b) => Number(a.neededBefore === null) - Number(b.neededBefore === null) || b.unblocks.length - a.unblocks.length || rankOf(a) - rankOf(b) || a.ticketId.localeCompare(b.ticketId));
 }

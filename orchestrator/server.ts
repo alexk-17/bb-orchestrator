@@ -7,7 +7,7 @@ import { cliRun, setupSidebar } from "./core/sidebar.ts";
 import { chmodSync, closeSync, cpSync, createReadStream, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
 import { Readable } from "node:stream";
 import { approveBody, type DeliverableFolders, type DeliverableRows, PROOF_ROUTE, type ProjectOrder, requestChangesBody, secretBody, type Pathways, type PathwaysErrorKind } from "./contract.ts";
-import { projectIssues, pathwaysMap, linkPathwaysDecisions, attachPathwaysPreflight, draftPathwaysDecision, summarizePathwaysRetro, pathwaysDecisionKey, submitPathwaysDecision, mapPathwaysLimited, selectPathwaysMap, type PathwaysIssue } from "./core/pathways.ts";
+import { projectIssues, pathwaysAhead, pathwaysMap, linkPathwaysDecisions, attachPathwaysPreflight, draftPathwaysDecision, summarizePathwaysRetro, pathwaysDecisionKey, submitPathwaysDecision, mapPathwaysLimited, selectPathwaysMap, type PathwaysCard, type PathwaysIssue } from "./core/pathways.ts";
 import { collectPathwaysProofRecords, reducePathwaysPr, reducePathwaysProof, reducePathwaysWaitLane } from "./core/pathways-pr.ts";
 import { createPathwaysSnapshots, type PathwaysSnapshot, type PathwaysView } from "./core/pathways-snapshot.ts";
 import { localPathwaysMap } from "./core/pathways-local.ts";
@@ -2110,6 +2110,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   const providerOf = new Map<string, string | null>();
+  const pathwaysCards = (slug: string): PathwaysCard[] => engine.projectDecisions(slug).map((decision) => ({ id: decision.id, state: decision.state, title: decision.request.title, context: decision.request.context, project: decision.project, prUrls: (decision.request.blocks ?? []).flatMap((block) => block.kind === "pr" ? [block.url] : []) }));
   const pathwaysSnapshotFile = (slug: string) => join(stateDir(), "pathways", `${slug}.json`);
   const pathwaysSnapshots = createPathwaysSnapshots({
     now: () => Date.now(),
@@ -2128,6 +2129,28 @@ export default async function plugin(bb: BbPluginApi) {
       renameSync(`${file}.tmp`, file);
     },
   });
+  const pathwaysSource = (slug: string): { error: string | null; linearProjectId?: string; linearMapIssue?: string; key: string } => {
+    const recordRel = `projects/${slug}/${projectRecord()}`;
+    let linearProjectId: string | undefined;
+    let linearMapIssue: string | undefined;
+    const recordPath = join(projectsDir(), slug, projectRecord());
+    if (existsSync(recordPath)) {
+      try {
+        const parsed = JSON.parse(readFileSync(recordPath, "utf8")) as unknown;
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return { error: `Invalid JSON in ${recordRel}: expected a JSON object. Fix the file, then click Refresh.`, key: "invalid" };
+        }
+        const record = parsed as { linearProjectId?: unknown; linearMapIssue?: unknown };
+        linearProjectId = typeof record.linearProjectId === "string" ? record.linearProjectId.trim() : undefined;
+        linearMapIssue = typeof record.linearMapIssue === "string" ? record.linearMapIssue.trim() : undefined;
+      } catch (err) {
+        const detail = err instanceof Error ? err.message : String(err);
+        return { error: `Invalid JSON in ${recordRel}: ${detail}. Fix the JSON syntax, then click Refresh.`, key: "invalid" };
+      }
+    }
+    const key = cfg.linearApiKey?.trim() && linearProjectId ? `linear:${linearProjectId}:${linearMapIssue ?? ""}` : `local:${linearProjectId ? "unkeyed" : "direct"}`;
+    return { error: null, linearProjectId, linearMapIssue, key };
+  };
   let feedPrompts: FeedPrompt[] = [];
   type ThreadRead = ThreadInfo & { environment?: { branchName?: string | null } | null };
   const threadRead = (threadId: string) =>
@@ -2309,23 +2332,9 @@ export default async function plugin(bb: BbPluginApi) {
         list.map((decision) => ({ id: decision.id, title: decision.ask?.title ?? decision.request.title, state: decision.state }));
       if (!engine.project(slug)) return failure("Pathways project not found.", "project-missing");
       const apiKey = cfg.linearApiKey?.trim();
-      let linearProjectId: string | undefined;
-      let linearMapIssue: string | undefined;
-      const recordPath = join(projectsDir(), slug, projectRecord());
-      if (existsSync(recordPath)) {
-        try {
-          const parsed = JSON.parse(readFileSync(recordPath, "utf8")) as unknown;
-          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            return failure(`Invalid JSON in ${recordRel}: expected a JSON object. Fix the file, then click Refresh.`, "invalid-record");
-          }
-          const record = parsed as { linearProjectId?: unknown; linearMapIssue?: unknown };
-          linearProjectId = typeof record.linearProjectId === "string" ? record.linearProjectId.trim() : undefined;
-          linearMapIssue = typeof record.linearMapIssue === "string" ? record.linearMapIssue.trim() : undefined;
-        } catch (err) {
-          const detail = err instanceof Error ? err.message : String(err);
-          return failure(`Invalid JSON in ${recordRel}: ${detail}. Fix the JSON syntax, then click Refresh.`, "invalid-record");
-        }
-      }
+      const source = pathwaysSource(slug);
+      if (source.error) return failure(source.error, "invalid-record");
+      const { linearProjectId, linearMapIssue } = source;
       if (!apiKey || !linearProjectId) {
         const readLocal = async (): Promise<Pathways> => {
           const now = Date.now();
@@ -2375,8 +2384,7 @@ export default async function plugin(bb: BbPluginApi) {
           const notice = linearProjectId && !apiKey ? "Linear project is linked (linearProjectId is set), but linearApiKey is unset in Orchestrator plugin settings. Showing the local map until you set linearApiKey and refresh." : null;
           return { error: null, notice, map, retro };
         };
-        const localKey = `local:${linearProjectId ? "unkeyed" : "direct"}`;
-        return pathwaysSnapshots.view(slug, refresh ?? false, readLocal, localKey);
+        return pathwaysSnapshots.view(slug, refresh ?? false, readLocal, source.key);
       }
       class LinearRequestError extends Error {
         readonly status: number | null;
@@ -2415,7 +2423,7 @@ export default async function plugin(bb: BbPluginApi) {
         if (issues.some((issue) => !issue)) return failure("Pathways Linear issue details were missing. Try Refresh.");
         const map = pathwaysMap(issues[0]!, issues.slice(1) as PathwaysIssue[]);
         const decisions = engine.projectDecisions(slug);
-        linkPathwaysDecisions(map, issues.slice(1) as PathwaysIssue[], decisions.map((decision) => ({ id: decision.id, state: decision.state, title: decision.request.title, context: decision.request.context, project: decision.project, prUrls: (decision.request.blocks ?? []).flatMap((block) => block.kind === "pr" ? [block.url] : []) })));
+        linkPathwaysDecisions(map, issues.slice(1) as PathwaysIssue[], pathwaysCards(slug));
         for (const ticket of map.tickets) if (ticket.readiness.state === "needs decision" || ticket.displayState === "blocked") ticket.decisionDraft = draftPathwaysDecision(ticket);
         const deliverables = engine.deliverables().filter((deliverable) => deliverable.project === slug);
         const waits = engine.openWaits();
@@ -2436,6 +2444,7 @@ export default async function plugin(bb: BbPluginApi) {
           ticket.waitLane = primary?.waitLane ?? null;
         }
         attachPathwaysPreflight(map, issues.slice(1) as PathwaysIssue[]);
+        map.ahead = pathwaysAhead(map);
         const retroLibrary = join(projectsDir(), slug, "library");
         let retroDoc: string | null = null;
         if (existsSync(retroLibrary)) retroDoc = readdirSync(retroLibrary).filter((name) => /retro/i.test(name) && /\.md$/i.test(name)).sort()[0] ?? null;
@@ -2464,8 +2473,7 @@ export default async function plugin(bb: BbPluginApi) {
         }
         return failure("Linear request failed (network error). Check your connection and click Refresh.", "network");
       } };
-      const linearKey = `linear:${linearProjectId}:${linearMapIssue ?? ""}`;
-      return pathwaysSnapshots.view(slug, refresh ?? false, read, linearKey);
+      return pathwaysSnapshots.view(slug, refresh ?? false, read, source.key);
     },
     feed({ cursor, filter }) {
       return engine.feed({ cursor, filter }, feedPrompts);
@@ -2589,7 +2597,10 @@ export default async function plugin(bb: BbPluginApi) {
     const prior = engine.decisionByRequestKey(lead.address, pathwaysDecisionKey(b.ticketId, b.question));
     if (prior) return prior.id;
     const project = engine.project(b.slug);
-    const snapshotMap = pathwaysSnapshots.peek(b.slug)?.value.map;
+    const snapshot = pathwaysSnapshots.peek(b.slug);
+    const source = pathwaysSource(b.slug);
+    if (snapshot && (source.error || (snapshot.sourceKey ?? "default") !== source.key)) throw new EngineError("conflict", "The project's Linear link changed; refresh Pathways");
+    const snapshotMap = snapshot?.value.map;
     if (snapshotMap?.source === "orchestrator") throw new EngineError("bad_state", "Decision drafts are only supported for Linear maps");
     const ticket = snapshotMap?.tickets.find((item) => item.identifier === b.ticketId);
     if (!project || !ticket) throw new EngineError("not_found", "Project or ticket not found; refresh Pathways");
@@ -2597,6 +2608,13 @@ export default async function plugin(bb: BbPluginApi) {
     const draft = draftPathwaysDecision(ticket);
     if (b.question !== draft.question) throw new EngineError("conflict", "Ticket question changed; refresh Pathways");
     draft.options = b.options;
+    const live = structuredClone(snapshotMap!);
+    // The snapshot keeps no descriptions, so a card the description named at load is carried by its id.
+    const named = ticket.decision.cardId ? [{ identifier: ticket.identifier, description: `Decision card: ${ticket.decision.cardId}` } as PathwaysIssue] : [];
+    linkPathwaysDecisions(live, named, pathwaysCards(b.slug));
+    const now = live.tickets.find((item) => item.identifier === b.ticketId)!.decision;
+    if (now.state === "ambiguous") throw new EngineError("conflict", `${b.ticketId} is already linked to more than one decision card; refresh Pathways`);
+    if (now.waiting) throw new EngineError("conflict", `${b.ticketId} already has a decision card waiting (${now.cardId}); refresh Pathways`);
     const id = submitPathwaysDecision(draft, { existing: (key) => engine.decisionByRequestKey(lead.address, key)?.id ?? null, create: (key, value) => engine.ask(lead, { title: value.title, question: value.question, context: value.context, options: value.options, key }).id });
     pathwaysSnapshots.markStale(b.slug);
     return id;

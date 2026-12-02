@@ -1,12 +1,3 @@
-// A project's own page (2026-11-16: "almost like a gantt chart, also like agent flow and dependency diagram"), opened
-// from its row on the Projects tab. Three sections on one scroll, pictures first and few words:
-// - Timeline: one bar per lead and thread address, coloured by state, with PR, handoff and resolve marks and the owner's
-//   cards as a band from asked to answered;
-// - Flow: the lead, the threads it started, each one's providers in order (handoffs) and its PRs;
-// - Dependencies: what waits on what, blockers first.
-// The history comes from the events log (core/history.ts); the lanes (live state, model, branch, context) from the
-// Projects tab's own reads. 2026-11-17 (the shadcn pass): the Range is a ToggleGroup, the chips Badges in the
-// palette's tones; the diagrams keep their own geometry.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { rpcContract, type ProjectHistory, type Projects } from "../contract.ts";
@@ -202,7 +193,7 @@ function Mark({ m, x, cy }: { m: Row["marks"][number]; x: number; cy: number }) 
     ) : m.kind === "handoff" ? (
       <path d={`M ${x} ${cy - 7} L ${x} ${cy + 7} M ${x - 3} ${cy - 4} L ${x} ${cy - 7} L ${x + 3} ${cy - 4}`} strokeWidth={2} fill="none" style={stroke(HANDOFF)} />
     ) : m.kind === "mode" ? (
-      // scoping started or ended (1.11.0): a ring, filled once the project is active
+      // scoping started or ended: a ring, filled once the project is active
       <circle cx={x} cy={cy} r={4} strokeWidth={1.75} style={{ ...stroke(HANDOFF), ...(m.label.startsWith("scoping done") ? fill(HANDOFF) : { fill: "Canvas" }) }} />
     ) : (
       <path d={`M ${x - 4} ${cy} L ${x - 1} ${cy + 3} L ${x + 4} ${cy - 3}`} strokeWidth={2} fill="none" style={stroke(RESOLVED)} />
@@ -352,7 +343,7 @@ function Flow({ h, lanes }: { h: Hist; lanes: Map<string, Lane> }) {
           <FlowNode r={lead} lane={lanes.get(lead.address)} depth={0} />
         </ul>
       ) : null}
-      {/* the threads sit indented under their lead, with no rail: no vertical bars on Projects (2026-11-16, the owner) */}
+      {/* no rail: no vertical bars on Projects */}
       <ul className="m-0 list-none p-0" style={{ marginLeft: 24 }}>
         {[...live, ...shownDone].map((r) => (
           <FlowNode key={r.address} r={r} lane={lanes.get(r.address)} depth={1} />
@@ -489,7 +480,6 @@ function withPrompts(deps: Dep[], lanes: Lane[]): Dep[] {
   return extra.length ? [...extra, ...deps] : deps;
 }
 
-/** One part of the project's page, on the same scroll (no view switch since 2026-11-20). */
 function DetailSection({ name, title, count, children }: { name: string; title: string; count?: number; children: ReactNode }) {
   return (
     <section data-detail-view={name} aria-label={title} className="flex min-w-0 flex-col gap-2">
@@ -504,7 +494,7 @@ function DetailSection({ name, title, count, children }: { name: string; title: 
 
 // ---------------------------------------------------------------- the page
 
-/** Pathways, a section of the project's page (2026-11-20): closed until opened, since it reads Linear; a Pathways link opens it. */
+/** Closed until opened: opening it reads Linear. */
 export function PathwaysPart({ slug, narrow, open: first = false }: { slug: string; narrow?: boolean; open?: boolean }) {
   const [open, setOpen] = useState(first);
   const box = useRef<HTMLElement>(null);
@@ -522,7 +512,7 @@ export function PathwaysPart({ slug, narrow, open: first = false }: { slug: stri
             </Button>
           </CollapsibleTrigger>
         </h3>
-        <CollapsibleContent>{open ? <PathwaysSection slug={slug} narrow={narrow} /> : null}</CollapsibleContent>
+        <CollapsibleContent>{open ? <PathwaysSection key={slug} slug={slug} narrow={narrow} /> : null}</CollapsibleContent>
       </section>
     </Collapsible>
   );
@@ -568,12 +558,11 @@ export function ProjectDetail({ project, lanes, onBack, openCard, ownerName, pat
   const now = useMinute();
   const { cosTitle } = useIdentity();
   const lead = project.lead;
-  // the page lays out its own scroll (panes.tsx [data-fits-pane]): its name row and Back stay put above the one region
-  // that scrolls, so a long lane list never takes them off screen (2026-11-24, the owner: the lanes couldn't be reached)
+  // the name row and Back stay put above the one region that scrolls (panes.tsx [data-fits-pane])
   usePaneFits(true);
   return (
     <div data-project-detail={project.slug} data-fits-pane="" data-accent={project.monType ?? undefined} className="flex min-w-0 flex-col gap-3" style={accentVars(project.monType)}>
-      {/* 2026-11-17: no accent bar under the head (the kept rule); the project's colour stays on its name */}
+      {/* no accent bar under the head; the project's colour stays on its name */}
       <div className="flex min-w-0 flex-none flex-wrap items-center gap-2" data-detail-name-row="">
         <Btn tone="ghost" data-detail-back="" onClick={onBack} aria-label="Back to Projects">
           ← Projects

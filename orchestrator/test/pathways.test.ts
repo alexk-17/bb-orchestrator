@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { Engine } from "../core/engine.ts";
-import { attachPathwaysPreflight, fogBullets, linkPathwaysDecisions, mapPathwaysLimited, pathwaysMap, projectIssues, selectPathwaysMap, summarizePathwaysRetro, type PathwaysIssue } from "../core/pathways.ts";
+import { attachPathwaysPreflight, draftPathwaysDecision, fogBullets, linkPathwaysDecisions, mapPathwaysLimited, pathwaysAhead, pathwaysDecisionKey, pathwaysMap, projectIssues, selectPathwaysMap, submitPathwaysDecision, summarizePathwaysRetro, type PathwaysIssue } from "../core/pathways.ts";
 import { createPathwaysSnapshots, type PathwaysSnapshot } from "../core/pathways-snapshot.ts";
 import { pathwaysViewSchema, type Pathways } from "../contract.ts";
 import plugin from "../server.ts";
@@ -195,6 +195,13 @@ test("Pathways detail reads cap concurrency and preserve order; the last map is 
     assert.equal(local.map.ownerActions[0]?.identifier, cardTicket.identifier);
     assert.equal(local.map.ownerActions[0]?.next, "STEP-3");
     assert.equal(local.map.ownerActions[0]?.neededBefore, 1);
+    const { ahead, ...legacyMap } = local.map;
+    assert.equal(ahead?.[0]?.kind, "owner-action");
+    assert.equal(ahead?.[0]?.ticketId, cardTicket.identifier);
+    assert.deepEqual(ahead?.[0]?.unblocks, ["STEP-3", "STEP-4", "STEP-5"]);
+    assert.equal(ahead?.[0]?.neededBefore, 1);
+    assert.ok(ahead?.every((row) => row.kind !== "decision" && !("draft" in row)));
+    assert.equal(pathwaysViewSchema.parse({ ...local, map: legacyMap }).map?.ahead, undefined);
     assert.deepEqual(local.map.fog, ["Waiting on staging key"]);
     assert.ok(local.map.tickets.every((t) => t.decisionDraft === null));
     assert.ok(local.retro);
@@ -354,14 +361,80 @@ test("frontier readiness keeps research and missing proof plans distinct", () =>
 
 test("owner actions name explicit work and reach two dependent steps", () => {
   const map = issue("MAP-1", { parent: null });
-  const result = pathwaysMap(map, [
+  const children = [
     issue("Y-1", { title: "Sign in to staging", labels: { nodes: [{ name: "wayfinder:needs-you" }, { name: "wayfinder:task" }] }, relations: { nodes: [{ type: "blocks", relatedIssue: { identifier: "Y-2", state: { type: "started" } } }] } }),
     issue("Y-2", { inverseRelations: { nodes: [blockedBy("Y-1")] }, relations: { nodes: [{ type: "blocks", relatedIssue: { identifier: "Y-3", state: { type: "started" } } }] } }),
-    issue("Y-3", { inverseRelations: { nodes: [blockedBy("Y-2")] } }),
+    issue("Y-3", { description: "## Acceptance criteria\nDecided.\n## Verification\nEnvironment: Dev AWS\nVerifier: dashboard UI\nOwner action: the owner signs in", inverseRelations: { nodes: [blockedBy("Y-2")] } }),
     issue("Y-4", { title: "Bring the answer", labels: { nodes: [{ name: "wayfinder:needs-you" }] } }),
-  ]);
+    issue("P-1", { title: "Approve the pilot", labels: { nodes: [{ name: "wayfinder:needs-you" }, { name: "wayfinder:task" }] }, relations: { nodes: [{ type: "blocks", relatedIssue: { identifier: "Y-3", state: { type: "started" } } }] } }),
+    issue("P-2", { title: "Approve the budget", labels: { nodes: [{ name: "wayfinder:needs-you" }, { name: "wayfinder:task" }] }, relations: { nodes: [{ type: "blocks", relatedIssue: { identifier: "Y-3", state: { type: "started" } } }] } }),
+  ];
+  const result = pathwaysMap(map, children);
+  attachPathwaysPreflight(result, children);
   assert.deepEqual(result.ownerActions.find((action) => action.identifier === "Y-1"), { identifier: "Y-1", url: "https://linear.app/test/issue/Y-1", action: "Sign in to staging", kind: "sign-in", affected: ["Y-2", "Y-3"], next: "Y-2", neededBefore: 2, onlyOpenBlocker: true });
   assert.equal(result.ownerActions.find((action) => action.identifier === "Y-4")?.kind, "other");
+  const ahead = pathwaysAhead(result);
+  assert.deepEqual(ahead.map((row) => [row.kind, row.ticketId, row.unblocks.length, row.neededBefore]), [
+    ["owner-action", "Y-1", 2, 2],
+    ["owner-action", "P-1", 1, 3],
+    ["owner-action", "P-2", 1, 3],
+    ["access", "Y-3", 0, 3],
+    ["owner-action", "Y-4", 0, null],
+  ]);
+  assert.deepEqual(pathwaysAhead(result, 2).map((row) => [row.kind, row.ticketId, row.neededBefore]), [
+    ["owner-action", "Y-1", 2],
+    ["owner-action", "P-1", null],
+    ["owner-action", "P-2", null],
+    ["owner-action", "Y-4", null],
+  ]);
+  assert.deepEqual(pathwaysAhead({ ...result, firstPath: ["Y-1", "Y-2", "Y-1"] }).map((row) => [row.ticketId, row.neededBefore]), [["Y-1", 2], ["P-1", null], ["P-2", null], ["Y-4", null]]);
+  assert.deepEqual(pathwaysAhead({ ...result, firstPath: [] }).map((row) => [row.ticketId, row.neededBefore]), [["Y-1", null], ["P-1", null], ["P-2", null], ["Y-4", null]]);
+  assert.equal(pathwaysAhead({ ...result, ownerActions: [...result.ownerActions, ...result.ownerActions] }).length, ahead.length);
+});
+
+test("a task missing an estimate is no decision row, a research ticket is one asked or not, and no row carries a draft to file in bulk", () => {
+  const blocks = (to: string) => ({ nodes: [{ type: "blocks", relatedIssue: { identifier: to, state: { type: "started" } } }] });
+  const children = [
+    issue("E-1", { estimate: null, relations: blocks("E-2") }),
+    issue("E-2", { labels: { nodes: [{ name: "wayfinder:research" }] }, description: "## Question\nWhich vendor supplies status?\n## Options\n- Statuspage\n- Instatus", inverseRelations: { nodes: [blockedBy("E-1")] }, relations: blocks("E-3") }),
+    issue("E-3", { labels: { nodes: [{ name: "wayfinder:research" }] }, description: "## Notes\nNothing asked yet.", inverseRelations: { nodes: [blockedBy("E-2")] } }),
+  ];
+  const map = pathwaysMap(issue("MAP-1", { parent: null }), children);
+  assert.deepEqual(map.firstPath, ["E-1", "E-2", "E-3"]);
+  assert.equal(map.tickets.find((t) => t.identifier === "E-1")?.readiness.state, "needs decision", "an estimate-only gap reads as needs decision");
+  const rows = pathwaysAhead(map).filter((row) => row.kind === "decision");
+  assert.deepEqual(rows.map((row) => row.ticketId), ["E-2", "E-3"]);
+  assert.ok(rows.every((row) => !("draft" in row)));
+});
+
+test("the decision editor opens with the 2 to 4 options the ticket records, and placeholders when none fit a card", () => {
+  const research = { nodes: [{ name: "wayfinder:research" }] };
+  const children = [
+    issue("V-1", { labels: research, description: "## Question\nWhich vendor supplies status?\n## Options\n- Statuspage — hosted, paid\n* Instatus\n## Acceptance criteria\nDecided." }),
+    issue("V-2", { labels: research, description: "## Question\nWhich region goes first?" }),
+    issue("V-3", { labels: research, description: `## Question\nWhich plan?\n## Options\n${["A", "B", "C", "D", "E"].map((o) => `- ${o}`).join("\n")}` }),
+    issue("V-4", { labels: research, description: `## Question\nWhich?\n## Options\n- ${"x".repeat(81)}\n- y` }),
+  ];
+  const map = pathwaysMap(issue("MAP-1", { parent: null }), children);
+  const options = (id: string) => draftPathwaysDecision(map.tickets.find((t) => t.identifier === id)!).options;
+  assert.deepEqual(options("V-1"), [{ label: "Statuspage", detail: "hosted, paid" }, { label: "Instatus", detail: "" }]);
+  const placeholders = [{ label: "Proceed with the proposed answer", detail: "" }, { label: "Gather more evidence first", detail: "" }];
+  for (const id of ["V-2", "V-3", "V-4"]) assert.deepEqual(options(id), placeholders, `${id}: a question alone, 5 options or a label the card can't hold is left for the lead to word`);
+});
+
+test("what the next steps need ranks above a bigger owner action off them", () => {
+  const owner = { labels: { nodes: [{ name: "wayfinder:needs-you" }, { name: "wayfinder:task" }] } };
+  const path = ["Q-1", "Q-2", "Q-3", "Q-4"];
+  const fan = ["F-1", "F-2", "F-3", "F-4", "F-5", "F-6"];
+  const children = [
+    issue("O-1", { ...owner, title: "Sign in to staging", relations: { nodes: [{ type: "blocks", relatedIssue: { identifier: "Q-1", state: { type: "started" } } }] } }),
+    ...path.map((id, i) => issue(id, { inverseRelations: { nodes: [blockedBy(i ? path[i - 1]! : "O-1")] }, relations: { nodes: path[i + 1] ? [{ type: "blocks", relatedIssue: { identifier: path[i + 1]!, state: { type: "started" } } }] : [] } })),
+    issue("O-2", { ...owner, title: "Approve the side budget", relations: { nodes: fan.map((id) => ({ type: "blocks", relatedIssue: { identifier: id, state: { type: "started" } } })) } }),
+    ...fan.map((id) => issue(id, { inverseRelations: { nodes: [blockedBy("O-2")] } })),
+  ];
+  const result = pathwaysMap(issue("MAP-1", { parent: null }), children);
+  const rows = pathwaysAhead(result).filter((row) => row.kind === "owner-action").map((row) => [row.ticketId, row.unblocks.length, row.neededBefore]);
+  assert.deepEqual(rows, [["O-1", 4, 2], ["O-2", 6, null]]);
 });
 
 test("ticket PR linkage comes only from explicit attachment or description URLs", () => {
@@ -500,9 +573,9 @@ test("an explicit linked PR block links the same card in decision preview and ti
 });
 
 test("decision preview is read-only and submit is idempotent for the ticket question", async () => {
-  const { draftPathwaysDecision, submitPathwaysDecision } = await import("../core/pathways.ts");
-  const child = issue("T-1", { labels: { nodes: [{ name: "wayfinder:research" }] }, description: "## Question\nWhich source?" });
-  const map = pathwaysMap(issue("MAP-1", { parent: null }), [child]);
+  const child = issue("T-1", { labels: { nodes: [{ name: "wayfinder:research" }] }, description: "## Question\nWhich source?\n## Options\n- One\n- Two" });
+  const second = issue("T-2", { labels: { nodes: [{ name: "wayfinder:research" }] }, description: "## Question\nWhich cost?\n## Options\n- One\n- Two", inverseRelations: { nodes: [blockedBy("T-1")] } });
+  const map = pathwaysMap(issue("MAP-1", { parent: null }), [child, second]);
   const ticket = map.tickets[0]!;
   let created = 0;
   const draft = draftPathwaysDecision(ticket);
@@ -537,4 +610,34 @@ test("linked decision replaces the missing-decision reason", () => {
     linkPathwaysDecisions(map, [child], [{ id: "d-dead", state, title: "Choose", context: child.url, project: "seed" }]);
     assert(!map.tickets[0]?.readiness.reasons.some((reason) => reason.startsWith("Decision answered")));
   }
+});
+
+test("a refresh after a decision write reads after it: an earlier read neither stands in for it nor lands over it", async () => {
+  const mapTitled = (title: string) => ({ error: null, map: { identifier: "MAP-1", title, url: "", tickets: [], external: [], edges: [], fog: [], frontier: [], claimed: [], blocked: [], firstPath: [], ownerActions: [] }, retro: null }) as unknown as Pathways;
+  const snapshots = createPathwaysSnapshots({ now: () => 1_000, maxAgeMs: 60_000, read: () => null, write: () => {} });
+  const key = "linear:p1:MAP-1";
+  await snapshots.view("s", true, async () => mapTitled("before"), key);
+  const loads: { title: string; release: () => void }[] = [];
+  const held = (title: string) => () => new Promise<Pathways>((resolve) => loads.push({ title, release: () => resolve(mapTitled(title)) }));
+
+  const early = snapshots.view("s", true, held("read before the write"), key);
+  snapshots.markStale("s");
+  const after = snapshots.view("s", true, held("read after the write"), key);
+  assert.deepEqual(loads.map((l) => l.title), ["read before the write", "read after the write"], "the post-write refresh joined a read that started before the write");
+
+  loads[1]!.release();
+  assert.equal((await after).map?.title, "read after the write");
+  loads[0]!.release();
+  await early;
+  assert.equal(snapshots.peek("s")?.value.map?.title, "read after the write", "a read from before the write landed over the newer map");
+
+  snapshots.markStale("s");
+  const late = snapshots.view("s", true, held("second early read"), key);
+  snapshots.markStale("s");
+  loads[2]!.release();
+  await late;
+  const polled = await snapshots.view("s", false, held("refresh the poll starts"), key);
+  assert.equal(polled.refreshing, true, "a read from before the last write cleared the stale mark, so the poll served it as fresh");
+  assert.equal(loads.at(-1)?.title, "refresh the poll starts");
+  loads.at(-1)!.release();
 });
