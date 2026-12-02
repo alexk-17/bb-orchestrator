@@ -67,7 +67,14 @@ const blockerIn = z.preprocess((v) => {
 }, z.union([z.string().max(4000), blockerObject]));
 const stepIn = z.union([z.string(), z.object({ id: z.string().max(80).nullish(), title: z.string().nullish(), state: z.string().nullish(), blocker: blockerIn.nullish() })]);
 const waitIn = z.union([z.string(), z.object({ kind: z.string().nullish(), ref: z.string().nullish(), label: z.string().nullish(), who: z.string().nullish() })]);
+export const ownerRequestFields = {
+  key: z.string().trim().min(1).max(160),
+  title: z.string().trim().min(1).max(300),
+  url: z.httpUrl().max(2048).optional(),
+};
 export const statusParams = z.object({
+  owner_actions: z.preprocess(fromJson, z.array(z.object(ownerRequestFields)).max(50)).optional()
+    .describe("File each independent external action the owner must perform on Needs You. Supply a stable key, actionable title and optional source URL. Retrying is safe. Omitting an item leaves it open."),
   goal: z.string().max(4000).nullish().describe(`The project's goal in one line, at most ${STATUS_CAPS.goal} characters`),
   steps: z
     .preprocess(fromJson, z.array(stepIn).max(50))

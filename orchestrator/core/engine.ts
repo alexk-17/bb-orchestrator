@@ -3,6 +3,7 @@
 // Every write is a transaction on the store; delivery to a bb thread is a separate step (`flush`) that the server
 // runs through bb's SDK. An item is written before it is sent, so a crash between the two re-sends it, marked
 // "(again)" — never loses it. Nothing here calls a model: escalation, resends and dead letters are the `tick`.
+import { agentOwnerAction } from "./owner-actions.ts";
 import { cosLine, feedPage, feedThread, leftOutCount, ownerMailPrint, type CosLineEntry, type FeedFilter, type FeedMsg, type FeedPage, type FeedPrompt, type FeedSource, type FeedThread } from "./feed.ts";
 import { BUSY_STATUSES } from "./attach-state.ts";
 import { BatchInbox, DROPPED, REARM_CAP, REARM_COOLDOWN_MS, REARM_WINDOW_MS, type MailPolicy } from "./batch-inbox.ts";
@@ -1544,7 +1545,7 @@ export class Engine {
   private renderCos(it: Item, again: boolean): string {
     const o = this.owner;
     const re = this.reLine(it.about);
-    return `${it.body}\n\n[orchestrator] ${o.Name}'s message ${it.id}${re ? `, re ${re}` : ""}${it.ref ? `, a follow-up of ${it.ref}` : ""}${again ? " (again)" : ""}. Answer it with orch_reply_owner(ref=${it.id}, text): your reply shows under it in ${o.name}'s feed. It approves nothing.`;
+    return `${it.body}\n\n[orchestrator] ${o.Name}'s message ${it.id}${re ? `, re ${re}` : ""}${it.ref ? `, a follow-up of ${it.ref}` : ""}${again ? " (again)" : ""}. Answer it with orch_reply_owner(ref=${it.id}, text): your reply shows under it in ${o.name}'s feed. If a lead must answer, send the lead orch_send with ref=${it.id} first. Post progress here, then the outcome with final=true. It approves nothing.`;
   }
 
   /** The last flush stopped at its pass limit with a deadline crossed in its last pass: flush again at once. */
@@ -2014,6 +2015,7 @@ export class Engine {
       this.db
         .prepare(`UPDATE items SET recipient = ?, body = ?, state = 'pending', attempts = 0, queued_message_id = NULL, delivered_at = NULL, on_board = 0, note = ? WHERE id = ?`)
         .run(to, `(re-routed by the CoS from ${it.recipient}${why}) ${it.body}`, `re-routed from ${it.recipient} by ${by.address}`, itemId);
+      this.db.prepare("UPDATE cos_followups SET lead=?, remind_at=? WHERE message=?").run(to, this.now() + WAIT_NUDGE_MS, itemId);
       this.batch.reroute(itemId, to);
       this.ports.changed();
       return this.item(itemId)!;
@@ -2110,7 +2112,17 @@ export class Engine {
       const retry = key ? this.db.prepare(`SELECT 1 FROM items WHERE sender = ? AND send_key = ?`).get(from.address, key) : null;
       const it = this.put({ recipient: to, sender: from.address, kind: "message", ref, body, key, needsAck: true });
       if (!retry && this.settings.batchInbox) this.batch.policy(it.id, policy);
-      if (!retry) this.replyCloses(from, to, ref, it); // a keyed retry is the old reply, not a new answer
+      if (!retry && from.role === "cos" && to.startsWith("lead:") && ref && this.item(ref)?.kind === "owner.cos") {
+        this.db.prepare("INSERT INTO cos_followups (message, owner_ref, lead, remind_at) VALUES (?,?,?,?)").run(it.id, ref, to, this.now() + WAIT_NUDGE_MS);
+        if (this.settings.batchInbox) this.batch.policy(it.id, { ...policy, severity: "ACTION", needsReply: true });
+        const instructions = `The CoS owes the owner an update. Return your result with orch_send(to="cos", ref="${it.id}"), orch_report(ref="${it.id}"), or an acknowledgment with the result in its note.`;
+        this.db.prepare("UPDATE items SET body=? WHERE id=?").run(`${body}\n\n${instructions}`, it.id);
+      }
+      if (!retry) {
+        const replied = this.replyCloses(from, to, ref, it);
+        const replyTo = ref ?? replied?.id;
+        if (to === "cos" && replyTo) this.receiveFollowup(from, replyTo, body, it);
+      }
 
       const d = ref?.startsWith("d-") ? this.decision(ref) : null;
       if (d && this.relaySettles(d, from.address, to)) this.settleByRelay(d, it, this.now());
@@ -2119,7 +2131,7 @@ export class Engine {
         this.put({ recipient: c, sender: from.address, kind: "copy", ref: it.id, body: `(copy of ${it.id} to ${to}) ${body}`, key: key ? `copy:${c}:${key}` : `copy:${c}:${it.id}`, needsAck: false });
       }
       this.ports.changed();
-      return it;
+      return this.item(it.id)!;
     });
   }
 
@@ -2228,15 +2240,26 @@ export class Engine {
     return this.item(it.id);
   }
 
-  /**
-   * An ack's note goes back to the agent that sent the item, as an info item. A note item itself never sends one back,
-   * so two agents can't bounce notes.
-   */
+  /** A linked result is actionable for the CoS until it has sent the owner an outcome. */
+  private receiveFollowup(by: Agent, ref: string, result: string, mail?: Item): boolean {
+    const row = this.db.prepare("SELECT owner_ref, result FROM cos_followups WHERE message=? AND lead=?").get(ref, by.address) as { owner_ref: string; result: string | null } | undefined;
+    if (!row) return false;
+    if (row.result === result) return true;
+    this.db.prepare("UPDATE cos_followups SET result=?, remind_at=? WHERE message=?").run(result, this.now() + WAIT_NUDGE_MS, ref);
+    const instruction = `Follow up with the owner on ${row.owner_ref}. Send the outcome with orch_reply_owner(ref="${row.owner_ref}", text=..., final=true). If more work remains, send a progress update instead.`;
+    const notice = mail ?? this.put({ recipient: "cos", sender: by.address, kind: "notice", ref, body: `${result}\n\n${instruction}`, needsAck: false });
+    if (mail) this.db.prepare("UPDATE items SET body=? WHERE id=?").run(`${mail.body}\n\n${instruction}`, mail.id);
+    if (this.settings.batchInbox) this.batch.policy(notice.id, { severity: "ACTION", needsReply: true });
+    return true;
+  }
+
+  /** Ordinary receipts are informational; a linked lead result also wakes the CoS. */
   private ackNote(by: Agent, it: Item, outcome: Closed, note: string | null): void {
     if (it.kind === "owner.message") return this.directNote(by, it, outcome, note);
     const words = note?.trim();
     if (!words || it.sendKey?.startsWith("acknote:")) return;
     if (it.sender === by.address || !this.agentByAddress(it.sender)) return; // "person", "orchestrator", a retired sender
+    if (it.sender === "cos" && this.receiveFollowup(by, it.id, `${outcome}: ${words}`)) return;
     const about = it.body.replace(/\s+/g, " ").slice(0, 80);
     this.put({
       recipient: it.sender,
@@ -2410,8 +2433,8 @@ export class Engine {
     return id;
   }
 
-  /** orch_reply_owner: the CoS's reply, recorded under the message's post, never delivered; it closes the message. */
-  replyOwner(by: Agent, ref: string, text: string): Item {
+  /** Progress and final replies share the original post. A delegated request stays open through progress updates. */
+  replyOwner(by: Agent, ref: string, text: string, final = false, stopWaiting?: string): Item {
     if (by.role !== "cos") throw new EngineError("forbidden", "only the CoS replies to the owner's messages");
     const words = text.trim();
     if (!words) throw new EngineError("invalid", "empty reply");
@@ -2424,7 +2447,15 @@ export class Engine {
       this.db
         .prepare(`INSERT INTO items (id, recipient, sender, kind, ref, body, needs_ack, state, attempts, created_at, closed_at, outcome, about) VALUES (?, 'person', ?, 'cos.reply', ?, ?, 0, 'closed', 0, ?, ?, 'done', ?)`)
         .run(id, by.address, ref, words, t, t, it.about);
-      this.closeItems(`id = ?`, [ref], "replied", `replied in ${id}`);
+      if (final) {
+        const pending = this.db.prepare("SELECT lead FROM cos_followups WHERE owner_ref=? AND result IS NULL LIMIT 1").get(ref) as { lead: string } | undefined;
+        if (pending && !stopWaiting?.trim()) throw new EngineError("bad_state", `Still waiting on ${pending.lead}. Post progress, or give stop_waiting with the reason the outstanding result is no longer needed.`);
+        if (pending) this.db.prepare("UPDATE items SET body=? WHERE id=?").run(`${words}\n\nFollow-up ended: ${stopWaiting!.trim()}`, id);
+        this.db.prepare("DELETE FROM cos_followups WHERE owner_ref=?").run(ref);
+      }
+      if (!this.db.prepare("SELECT 1 FROM cos_followups WHERE owner_ref=?").get(ref)) {
+        this.closeItems(`id = ?`, [ref], "replied", `replied in ${id}`);
+      }
       this.batch.readOne(ref);
     });
     this.ports.changed();
@@ -2461,7 +2492,11 @@ export class Engine {
   private feedSource(prompts: FeedPrompt[] = []): FeedSource {
     // a page asks once per post whether its line is live: many posts share a line, so each address is looked up once
     const live = new Map<string, boolean>();
+    const followups = new Map<string, string>();
+    const rows = this.db.prepare(`SELECT owner_ref, GROUP_CONCAT(DISTINCT CASE WHEN result IS NULL THEN lead END) AS waiting FROM cos_followups GROUP BY owner_ref`).all() as { owner_ref: string; waiting: string | null }[];
+    for (const row of rows) followups.set(row.owner_ref, row.waiting ? `Waiting on ${row.waiting.split(",").join(", ")}` : "CoS preparing your update");
     return {
+      followups,
       db: this.db,
       now: this.now(),
       seen: this.feedSeen(),
@@ -2999,6 +3034,7 @@ export class Engine {
     if (a.role !== "lead" || !a.project) throw new EngineError("forbidden", "only a lead publishes its project's status");
     const project = a.project;
     return tx(this.db, () => {
+      for (const action of p.owner_actions ?? []) agentOwnerAction(this.db, a, { op: "request", ...action });
       const prev = this.leadStatus(project);
       const legacySince = prev && !prev.waits ? this.legacyWaitSince(project, prev) : null;
       const r = normalizeStatus(p, prev, { now: this.now(), by: a.address, ownerName: this.settings.owner ?? "", legacySince });
@@ -4555,6 +4591,14 @@ export class Engine {
   report(by: Agent, title: string, body: string, pr: string | null, ref: string | null = null): string {
     return tx(this.db, () => {
       this.boardAdd(pr ? "pr" : "report", by.address, by.project, oneLine(title, 120, "title"), body, pr);
+      if (by.role === "lead" && ref && this.receiveFollowup(by, ref, `${title}\n${body}${pr ? `\n${pr}` : ""}`)) {
+        this.closeItems("id = ?", [ref], "replied", title);
+        return "On the board and sent to the CoS for the owner update.";
+      }
+      if (by.role === "lead" && !ref) {
+        const pending = this.db.prepare("SELECT message FROM cos_followups WHERE lead=? AND result IS NULL ORDER BY remind_at LIMIT 5").all(by.address) as { message: string }[];
+        if (pending.length) return `On the board. The CoS is waiting on ${pending.map((row) => row.message).join(", ")}. If this report answers a request, send its outcome to the CoS with orch_send and that message id as ref.`;
+      }
       if (by.role !== "thread") return "On the board.";
       // a reported PR belongs to the thread's task even if bb never reads it: unread, it keeps the task off Shipped
       if (pr) linkPr(this.db, pr, addressTask(this.db, by.address), "report", by.address, this.now());
@@ -6522,6 +6566,13 @@ export class Engine {
     this.dlqWake();
     // 6. answers bound to a PR that still isn't there remind their owner, once a day
     this.nudgeWaits();
+    const dueFollowups = this.db.prepare("SELECT message, owner_ref, lead, result FROM cos_followups WHERE remind_at <= ?").all(t) as { message: string; owner_ref: string; lead: string; result: string | null }[];
+    for (const f of dueFollowups) tx(this.db, () => {
+      this.db.prepare("UPDATE cos_followups SET remind_at=? WHERE message=?").run(t + WAIT_NUDGE_MS, f.message);
+      const status = f.result === null ? `Still waiting on ${f.lead} for message ${f.message}. Check with the lead.` : `${f.lead} responded: ${f.result}`;
+      const reminder = this.put({ recipient: "cos", sender: "orchestrator", kind: "notice", ref: f.owner_ref, body: `${status} The owner is waiting for your update on ${f.owner_ref}. Use orch_reply_owner with final=true for the outcome.`, needsAck: false });
+      if (this.settings.batchInbox) this.batch.policy(reminder.id, { severity: "ACTION" });
+    });
     // 7. the CoS hears which threads sit idle with nothing to wait on, and which leads never spoke, once a day
     this.staleWake();
     // 8. a lead whose status a live fact contradicts is asked once per status to republish it (read once a minute:

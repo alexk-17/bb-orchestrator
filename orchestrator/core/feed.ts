@@ -85,6 +85,7 @@ export interface FeedSource {
   scopeCards: Decision[];
   live: (address: string) => boolean;
   heldProjects: ReadonlySet<string>;
+  followups: ReadonlyMap<string, string>;
   prompts: FeedPrompt[];
   /** A message's state turns at this time by the clock alone, with no write to tell the page. */
   turnsAt?: (at: number) => void;
@@ -139,7 +140,9 @@ function stateOf(row: ItemRow, src: FeedSource, answered: boolean): { state: str
     return src.now >= at;
   };
   if (r.kind === "owner.cos") {
-    if (answered) return { state: "answered", tone: "ok", resend: false };
+    const waiting = src.followups.get(r.id);
+    if (waiting) return { state: waiting, tone: null, resend: false };
+    if (answered || (r.state === "closed" && r.outcome === "replied")) return { state: "answered", tone: "ok", resend: false };
     if (r.state === "dead") return { state: "no reply yet", tone: "warn", resend: true };
     if (r.state === "pending") return { state: "sent", tone: null, resend: false };
     if (r.state === "queued") return { state: "queued", tone: null, resend: false };

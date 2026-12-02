@@ -20,7 +20,7 @@ const ITEMS = ["items", "external_mail", "direct_images", "cursors"] as const;
 // null: the read also reads the disk, which no write names, so every notice refetches it.
 export const READS = {
   config: ["multiplayer_boards", "review_queue_state"],
-  needsYou: ["agents", STATUS, "decisions", "prs", BB],
+  needsYou: ["owner_actions", "agents", STATUS, "decisions", "prs", BB],
   board: ["agents", STATUS, "board", "decisions", "events", "pr_readings", "prs", "projects", "role_moves", "rules", "waits", "xp", ...ITEMS],
   projects: ["agents", STATUS, "board", "decisions", "deliverables", "events", "handed_off_prs", "lead_status", "projects", "prs", "scoping_tasks", "spawns", "waits", "xp", ...ITEMS],
   agents: ["agents", STATUS, "board", "projects", "prs", "scoping_tasks", "spawns", "xp", BB],
@@ -35,8 +35,8 @@ export const READS = {
   projectBook: null,
   projectHistory: ["agents", STATUS, "decisions", "events", "projects", "prs", "waits", ...ITEMS],
   feedLeftOut: ["board", "items"],
-  feed: ["agents", LIVE, "board", "decisions", "deliverables", "events", "lead_status", OWNER_MAIL, "projects", "scoping_tasks", "direct_images", "cursors", BB],
-  feedThread: ["agents", LIVE, "decisions", "deliverables", OWNER_MAIL, "projects", "scoping_tasks", "direct_images", "cursors"],
+  feed: ["cos_followups", "agents", LIVE, "board", "decisions", "deliverables", "events", "lead_status", OWNER_MAIL, "projects", "scoping_tasks", "direct_images", "cursors", BB],
+  feedThread: ["cos_followups", "agents", LIVE, "decisions", "deliverables", OWNER_MAIL, "projects", "scoping_tasks", "direct_images", "cursors"],
   workBoard: ["agents", STATUS, "decisions", "deliverables", "events", "lead_status", "pr_readings", "prs", "projects", "spawns", "tasks", "task_pr_owners", "task_prs"],
   boardSince: ["agents", "cursors", "decisions", "deliverables", "events", "lead_status", "pr_readings", "projects", "prs", "spawns", "task_moves", "task_pr_owners", "task_prs", "tasks"],
   viewPrefs: ["projects"],

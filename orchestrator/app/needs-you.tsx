@@ -455,6 +455,32 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
     );
   }
 
+  const actions = view.actions ?? [];
+  const openActions = actions.filter((action) => action.state !== "done");
+  const completedActions = actions.filter((action) => action.state === "done");
+  const actionRow = (a: (typeof actions)[number]) => {
+    const update = (state: "done" | "accepted") => {
+      if (!arming.check(a.id, a.rev)) return;
+      void write(WRITES.ownerAction, { id: a.id, rev: a.rev, state }, { kind: "other", where: a.id, after: refetchAll });
+    };
+    const done = a.state === "done";
+    const status = { requested: "Requested", accepted: "On my list", agent: "Agent working", done: "Completed" }[a.state];
+    return (
+      <li key={a.id} data-card={a.id} data-rev={a.rev} className="flex items-start gap-3 border-b py-2">
+        <input type="checkbox" checked={done} disabled={!!gate.lock} className="mt-1"
+          aria-label={`${done ? "Reopen" : "Complete"}: ${a.title}`} onChange={() => update(done ? "accepted" : "done")} />
+        <div className="min-w-0 flex-1">
+          {done ? <del>{a.title}</del> : <span>{a.title}</span>}
+          <div className="text-xs text-muted-foreground">{[a.project, status, a.actor].filter(Boolean).join(" · ")}
+            {a.url && <> · <a href={a.url} target="_blank" rel="noreferrer" className="underline">Source</a></>}
+          </div>
+          {a.note && <div className="text-sm">{a.note}</div>}
+          {gate.error?.where === a.id && <div role="alert">{gate.error.message}</div>}
+        </div>
+        {a.state === "requested" && <Btn disabled={!!gate.lock} onClick={() => update("accepted")}>I’ll do it</Btn>}
+      </li>
+    );
+  };
   const n = view.badge;
   const questions = view.interactions.filter((i) => i.questions.length > 0);
   const prompts = view.interactions.filter((i) => i.questions.length === 0);
@@ -482,9 +508,19 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
           {questions.map((i) => (
             <QuestionCard key={i.id} ix={i} isArmed={arming.isArmed(ixKey(i), 0)} mon={mons.get(i.address) ?? null} onSend={(a) => answerQuestion(i, a)} onOpen={() => navigate.toThread(i.threadId)} />
           ))}
-          {view.cards.length + questions.length === 0 && n > 0 ? <p className="m-0 text-sm text-muted-foreground">No cards to answer: the threads below wait on you.</p> : null}
+          {view.cards.length + questions.length === 0 && prompts.length > 0 ? <p className="m-0 text-sm text-muted-foreground">No cards to answer: the threads below wait on you.</p> : null}
         </div>
       </section>
+
+      {actions.length > 0 && (
+        <Section title="My actions">
+          {openActions.length > 0 && <ul className="m-0 list-none p-0">{openActions.map(actionRow)}</ul>}
+          {completedActions.length > 0 && <details open>
+            <summary>Completed ({completedActions.length})</summary>
+            <ul className="m-0 list-none p-0">{completedActions.map(actionRow)}</ul>
+          </details>}
+        </Section>
+      )}
 
       {prompts.length > 0 ? (
         <Section title="Waiting on an agent" count={prompts.length}>
