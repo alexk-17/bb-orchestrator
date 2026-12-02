@@ -953,3 +953,70 @@ test("after a restart the first scan withdraws, with the scan's own rules, every
   s.restart().tick();
   assert.equal(e.decision(live)!.rev, revs, "a second start changes nothing");
 });
+
+test("a Retry that restarts some inboxes keeps the same card open for a stopped CoS until it is started", async () => {
+  const s = setup();
+  const t = s.e.register("T-w1", "thread", "demo", s.lead.threadId);
+  s.e.setStatus(t.threadId, "idle");
+  s.e.send(s.lead, t.address, "please review", null);
+  s.e.send(s.lead, "cos", "need a hand", null);
+  await s.run(4);
+  s.e.setStatus(s.cos.threadId, "stopped");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  const card = s.stuckCards()[0]!;
+  s.e.personAnswer(card.id, s.e.decision(card.id)!.rev, "1", null, "desktop");
+  s.tick();
+  assert.equal(s.wake(t.address)?.state, "pending", "the worker's wake was restarted");
+  assert.deepEqual(s.stuckCards().map((c) => c.id), [card.id], "the stopped CoS still needs the owner");
+  s.e.batch.ack(t, s.e.batch.read(t).cursor!);
+  s.tick();
+  assert.deepEqual(s.stuckCards().map((c) => c.id), [card.id]);
+  const items = s.e.decision(card.id)!.request.blocks!.flatMap((b) => (b.kind === "list" ? b.items : []));
+  assert.deepEqual(items.map((i) => i.label), ["cos"]);
+  assert.match(items[0]!.meta!, /needs a Start/);
+  assert.equal(s.allStuckCards(), 1);
+  assert.equal(s.pushed.length, 0);
+});
+
+for (const how of ["setting", "restart"] as const) test(`turning batching off (${how}) and on mid-episode withdraws the card and closes the notice, and files one notice`, () => {
+  const s = setup();
+  const t = s.e.register("T-w1", "thread", "demo", "T-lead");
+  s.e.setStatus(t.threadId, "idle");
+  s.e.send(s.lead, t.address, "please review", null);
+  s.e.send(s.lead, "cos", "need a hand", null);
+  s.clock.t += STUCK_MS;
+  s.tick();
+  const card = s.stuckCards()[0]!;
+  const notice = s.openNotices()[0]!;
+  if (how === "setting") s.e.settings = { ...s.e.settings, batchInbox: false };
+  else s.restart({ batchInbox: false });
+  assert.equal(s.e.decision(card.id)!.state, "withdrawn");
+  assert.equal(s.item(notice.id)!.state, "closed");
+  s.e.settings = { ...s.e.settings, batchInbox: true };
+  s.tick();
+  const digest = s.e.batch.read(s.cos).text;
+  assert.equal(digest.match(/no wake got read/g)?.length, 1, "one notice in the digest");
+  assert.doesNotMatch(digest, new RegExp(notice.id));
+  assert.equal(s.stuckCards().length, 1);
+});
+
+test("a notice the CoS closed unread with an outcome never makes the CoS look stuck once its list empties", () => {
+  const s = setup();
+  const t = s.e.register("T-w1", "thread", "demo", "T-lead");
+  s.e.setStatus(t.threadId, "idle");
+  s.e.send(s.lead, t.address, "please review", null);
+  s.e.setStatus(s.cos.threadId, "active");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  const notice = s.openNotices()[0]!;
+  s.e.ack(s.cos, notice.id, "done", null);
+  assert.equal(s.item(notice.id)!.state, "closed");
+  s.e.batch.ack(t, s.e.batch.read(t).cursor!);
+  s.tick();
+  s.e.setStatus(s.cos.threadId, "idle");
+  s.clock.t += STUCK_MS;
+  s.tick();
+  assert.equal(s.e.batch.read(s.cos).count, 0, "nothing left unread for the CoS");
+  assert.equal(s.stuckCards().length, 0, "no owner card for a CoS with nothing to read");
+});

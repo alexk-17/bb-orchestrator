@@ -50,13 +50,16 @@ join or leave. The owner gets one Needs-you card per episode, only while the CoS
 own inbox is stuck or there is no CoS. Stopped inboxes show "needs a Start". The
 card leaves Needs you while nothing on it is stuck and comes back, the same card,
 when something is. After an answer it comes back only for mail it never listed. A
-Retry that restarts nothing keeps it open at a new revision.
+Retry keeps it open at a new revision while it restarts nothing or a listed inbox
+still needs a Start.
 
 With `batchInbox=false` the per-item retry/reply-ack descriptions
 below apply. Before changing modes, reconcile queued wakes/messages: changing settings
 cannot recall a queued or in-flight dispatch. Batch unread/cursors remain stored;
-read and acknowledge them before opting into legacy mode. See
-`docs/batched-inbox.md` for crash and migration semantics.
+read and acknowledge them before opting into legacy mode. Turning batching off, live
+or at start, closes and drops the open CoS stuck-inbox notice and withdraws the
+owner's stuck-inbox card. See `docs/batched-inbox.md` for crash and migration
+semantics.
 
 ## Addresses
 

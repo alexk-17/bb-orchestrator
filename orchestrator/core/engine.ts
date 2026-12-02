@@ -749,7 +749,7 @@ export class Engine {
     if (!this.packBroken) this.settleLogged();
     this.settleRelayedCards();
     if (this.settings.batchInbox) this.closeLegacyStuckNotices();
-    else this.endStuckEpisode();
+    else this.stopStuckAlarm();
     // the project page's history: once, from what the older tables say. It must never stop the plugin from starting.
     try {
       if (backfillEvents(this.db, this.now())) this.ports.log("events: backfilled the project history log");
@@ -912,7 +912,7 @@ export class Engine {
     const wasPeople = this.leadsArePeople;
     const leavingBatch = this._settings.batchInbox && !next.batchInbox;
     this._settings = next;
-    if (leavingBatch) this.endStuckEpisode();
+    if (leavingBatch) this.stopStuckAlarm();
     if (this.packBroken || ((next.personas ?? null) === before && (wasPeople || !this.leadsArePeople))) return;
     const lines = this.pack?.lines ?? null;
     this.usePackLines({ ...(this.packLines ?? {}), ...(lines ?? {}) });
@@ -1689,6 +1689,22 @@ export class Engine {
     });
   }
 
+  private stopStuckAlarm(): void {
+    tx(this.db, () => {
+      const notice = this.db.prepare(`SELECT id, state FROM items WHERE sender = 'orchestrator' AND send_key = ?`).get(`${STUCK_KEY}${this.cursor(STUCK_NOTICE) ?? 0}`) as { id: string; state: string } | undefined;
+      if (notice) {
+        this.batch.dropped(notice.id);
+        if (notice.state !== "closed") this.closeItems(`id = ?`, [notice.id], null, "batch delivery is off");
+      }
+      const card = this.decision(this.stuckCardId(this.cursor(STUCK_EPISODE) ?? 0) ?? "");
+      if (card && ["open", "asked", "answered"].includes(card.state)) {
+        this.closeItems(`recipient = 'orchestrator' AND ref = ?`, [card.id], "done", "batch delivery is off");
+        this.mootOne(card, "batch delivery is off", "orchestrator");
+      }
+      this.endStuckEpisode();
+    });
+  }
+
   private endStuckEpisode(): void {
     tx(this.db, () => {
       this.db.exec(`DELETE FROM inbox_stuck_members`);
@@ -1723,9 +1739,11 @@ export class Engine {
     const start = this.cursor(STUCK_NOTICE) ?? 0;
     const current = start ? (this.db.prepare(`SELECT * FROM items WHERE sender = 'orchestrator' AND send_key = ?`).get(`${STUCK_KEY}${start}`) as ItemRow | undefined) : undefined;
     if (!listed.length) {
-      if (current) this.setCursor(STUCK_EMPTIED, 1);
-      if (current && current.state !== "closed") {
+      if (current) {
+        this.setCursor(STUCK_EMPTIED, 1);
         this.batch.dropped(current.id);
+      }
+      if (current && current.state !== "closed") {
         this.closeItems(`id = ?`, [current.id], null, triage ? "every listed inbox reads its mail again" : "no CoS to act on it: the owner has these inboxes");
       }
       return;
@@ -1772,14 +1790,16 @@ export class Engine {
     let card = current;
     const results = new Map<string, string>();
     let reopen = false;
+    let restarted = false;
     if (card?.state === "answered") {
       const retry = card.answer?.option === "1";
       if (retry) for (const address of listed) results.set(address, this.retryStuckInbox(address));
       const note = [...results].map(([address, result]) => `${address} ${result}`).join("; ");
+      restarted = [...results.values()].includes("retried");
       if (retry && !listed.length) {
         this.closeItems(`recipient = 'orchestrator' AND ref = ?`, [card.id], "done", "nothing listed is stuck now");
         this.mootOne(card, "nothing listed is stuck now", "orchestrator");
-      } else if (results.size && ![...results.values()].includes("retried")) {
+      } else if (results.size && (!restarted || listed.some((address) => this.liveAt(address)?.status === "stopped"))) {
         this.closeItems(`recipient = 'orchestrator' AND ref = ?`, [card.id], "done", note);
         card.answer = null;
         card.relay = null;
@@ -1825,7 +1845,7 @@ export class Engine {
       card.relay = null;
       this.putAsk(card, "orchestrator", r.title, r.question, r.context, r.options, false);
     }
-    this.save(card, "revise", "orchestrator", open ? "the stuck inboxes changed" : reopen ? "the retry restarted nothing" : "stuck again", null);
+    this.save(card, "revise", "orchestrator", open ? "the stuck inboxes changed" : reopen ? (restarted ? "a stopped inbox still needs a Start" : "the retry restarted nothing") : "stuck again", null);
   }
 
   private retryStuckInbox(address: string): string {

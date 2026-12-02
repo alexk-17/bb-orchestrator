@@ -28,6 +28,8 @@ type RawInteraction = { id: string; createdAt?: number; kind?: string; status?: 
 import { type Deliverable, oneLine, PROJECT_MODES, PROOF_KINDS, type ProjectMode } from "./core/model.ts";
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { organize } from "./core/settings-sections.ts";
+import { anyWindowLimit, sessionEnv, sessionRole, type SessionRole } from "./core/session-limits.ts";
 import {
   type Agents,
   answerBody,
@@ -81,6 +83,7 @@ import { deliverableIndex, deliverableRows, deliverableWhole } from "./core/deli
 import { type DeliverResult, Engine, OUTPUT_KINDS, parseSince, type PrResult, type Settings, WAIT_WHEN } from "./core/engine.ts";
 import { ROLE_TOOLS_KEY, roleToolsChanges } from "./core/role-tools.ts";
 import { PINS_MAX } from "./core/pins.ts";
+import { pageBackground } from "./core/page-background.ts";
 import { DAY_MS, prune, pruneSummary } from "./core/retention.ts";
 import { GONE_CHECK_MS, lookThreads } from "./core/gone.ts";
 import { autoUnderLead, type BbNotify } from "./core/notify-level.ts";
@@ -155,7 +158,7 @@ function fail(text: string) {
 }
 
 export default async function plugin(bb: BbPluginApi) {
-  const settings = bb.settings.define({
+  const settings = bb.settings.define(organize({
     ownerName: { type: "string", label: "Your name, as agents and screens say it (empty: agents say \"the owner\", screens say \"you\")", default: "" },
     cosTitle: { type: "string", label: "The CoS's name on its thread and in the app", default: "Chief of Staff" },
     stateDir: { type: "string", label: "State folder: decisions/<id>.json, the CoS and Steward folders, dream jobs (empty: state/ in the plugin's data folder)", default: "" },
@@ -183,6 +186,7 @@ export default async function plugin(bb: BbPluginApi) {
     linearWorkspace: { type: "string", label: "Linear workspace (the slug in linear.app/<slug>): Linear ids in the Projects tab link to their issues. Empty: they stay plain text", default: "" },
     linearTeams: { type: "string", label: "Linear team keys that link, comma-separated (empty: every key). Ids of other teams, and look-alikes such as model names, stay plain text", default: "" },
     hiddenTabs: { type: "string", label: "Pages to hide, comma-separated (ids or labels, e.g. gameboy, rules, activity). Empty: show every page. Scope still shows while something waits in it or you're on it. Multiplayer and CodeRabbit hide their section in Reviews. needs-you and deliverables do nothing: Home's Needs you and Delivered filters never hide", default: "" },
+    pageBackground: { type: "string", label: "Page background", description: "What fills the Orchestrator page behind its cards. Empty (the default): see-through, so bb's Ambient background shows behind it. theme: bb's own background colour. Anything else: one CSS colour, such as #1f2937, slategray, oklch(0.95 0.02 250) or a color-mix() of colours. Anything that is not one colour is ignored, and so are inherit, initial, unset, revert and var(), env() or attr().", default: "" },
     showGameBoy: { type: "boolean", label: "Tools: Game Boy", default: false },
     showCloud: { type: "boolean", label: "Tools: Cloud", default: false },
     pokemon: { type: "boolean", label: "Pokémon", description: "Give each agent a Pokémon that evolves as it levels: sprites in the app and the sidebar, its name in its brief, evolutions on the board. Each project gets a Pokémon type: its lead and threads share it, and its colour is the project's accent. Sprites load from PokeAPI's public sprite repo at runtime. Pokémon is a trademark of Nintendo, Creatures and GAME FREAK; this plugin is not affiliated with them.", default: false },
@@ -225,7 +229,11 @@ export default async function plugin(bb: BbPluginApi) {
     aiPlayerSessionCalls: { type: "number", label: "Game Boy AI player: calls per session (one toggle-on)", default: 100 },
     aiPlayerDayCalls: { type: "number", label: "Game Boy AI player: calls per day (UTC)", default: 500 },
     linearApiKey: { type: "string", secret: true, label: "Pathways: Linear personal API key" },
-  });
+    cosContextWindow: { type: "number", label: "CoS: context window limit (tokens; 0 = Claude Code's own)", description: "The context window the CoS's Claude Code session plans around: it compacts before this many tokens (less a 20 000-token buffer) are in use. 0 leaves Claude Code's own window. At least 50 000 when set. Applies to Claude Code sessions only, and is read when a session starts.", default: 0 },
+    stewardContextWindow: { type: "number", label: "Steward: context window limit (tokens; 0 = Claude Code's own)", description: "As for the CoS, for the Steward's session.", default: 0 },
+    leadContextWindow: { type: "number", label: "Leads: context window limit (tokens; 0 = Claude Code's own)", description: "As for the CoS, for every project lead's session.", default: 0 },
+    threadContextWindow: { type: "number", label: "Threads: context window limit (tokens; 0 = Claude Code's own)", description: "As for the CoS, for every thread a lead starts: its limit is the one that applies when the thread's session starts, so a change reaches threads started after it.", default: 0 },
+  }));
   const retired = bb.settings.define({
     cosClearTokens: { type: "number", label: "Retired: replaced by cosCompactTokens, never carried over (unset at load; leave unset)" },
   });
@@ -408,6 +416,21 @@ export default async function plugin(bb: BbPluginApi) {
     reloadMemory();
     if (notifyFlip) void notifyOnly();
   });
+
+  // Session management: the context window limit of each role's Claude Code session, by the thread's role.
+  const roleOfThread = async (threadId: string): Promise<SessionRole | null> => {
+    const known = sessionRole(engine.agentByThread(threadId)?.role);
+    if (known) return known;
+    // A thread bb is only now starting is not registered yet; the role it was spawned with is in its plugin metadata.
+    try {
+      const meta = await bb.sdk.threads.experimental_listPluginMetadata({ threadIds: [threadId] });
+      return sessionRole((meta.threads.find((m) => m.threadId === threadId)?.metadata as { role?: unknown } | undefined)?.role);
+    } catch (e) {
+      bb.log.warn(`session limits: couldn't read the role of ${threadId}: ${errText(e)}`);
+      return null;
+    }
+  };
+  bb.providers.experimental_contributeEnv?.("claude-code", async ({ threadId }) => (threadId && anyWindowLimit(cfg) ? sessionEnv(await roleOfThread(threadId), cfg) : []));
 
   // Read outside configure, which must stay synchronous and fast.
   let memory: MemoryLocal | null = null;
@@ -2127,6 +2150,7 @@ export default async function plugin(bb: BbPluginApi) {
         linearWorkspace: cfg.linearWorkspace.trim(),
         linearTeams: cfg.linearTeams.split(",").map((t) => t.trim()).filter(Boolean),
         hiddenTabs: cfg.hiddenTabs.split(",").map((t) => t.trim().toLowerCase()).filter(Boolean),
+        pageBackground: pageBackground(cfg.pageBackground),
         shown: shownUntilUsed({ boards: multiplayer.store.boards().length, queueSetUp: queueSetUp(reviewQueue.store.get(), cfg.reviewQueueDryRun !== false), gameboy: cfg.showGameBoy === true, cloud: cfg.showCloud === true }),
       };
     },
