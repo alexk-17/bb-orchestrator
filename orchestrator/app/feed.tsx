@@ -23,6 +23,7 @@ import { StartHere } from "./start-here.tsx";
 import { ImagePopout } from "./image-popout.tsx";
 import { openInBb } from "./open-proof.ts";
 import { useFreshRead } from "./fresh-read.ts";
+import { capped } from "../core/content-width.ts";
 
 export type FeedFilter = "all" | "needs" | "delivered" | "alerts";
 const FILTERS: { id: FeedFilter; label: string }[] = [
@@ -350,7 +351,7 @@ export function FeedView({ q, filter, item, onItem, body, onItemOpen, width, age
       <div className="flex min-h-0 flex-1">
         {/* never sideways: wide content scrolls in its own box (diagrams, code); the page itself only up and down */}
         <div ref={scroller} className={cx("min-h-0 overflow-x-hidden overflow-y-auto", !phone && pane ? "w-[456px] shrink-0 border-r" : "min-w-0 flex-1")} data-feed-scroll="">
-          <div className={!phone && !pane && !body ? "max-w-3xl" : undefined}>{body ? <div className="px-4 pt-4" data-home-body={filter}>{body}</div> : list}</div>
+          <div style={!phone && !pane && !body ? { maxWidth: capped(768) } : undefined}>{body ? <div className="px-4 pt-4" data-home-body={filter}>{body}</div> : list}</div>
         </div>
         {!phone && pane ? (
           <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" data-feed-pane="">

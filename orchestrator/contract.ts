@@ -430,7 +430,7 @@ export const pathwaysViewSchema = pathwaysSchema.extend({ fetchedAt: z.number().
 export const projectOrderSchema = z.array(z.object({ slug: z.string(), monType: z.string().nullable() }));
 export type ProjectOrder = z.infer<typeof projectOrderSchema>;
 
-export const configSchema = z.object({ ownerName: z.string(), cosTitle: z.string(), linearWorkspace: z.string().optional(), linearTeams: z.array(z.string()).optional(), hiddenTabs: z.array(z.string()).optional(), pageBackground: z.string().optional(), shown: z.array(z.string()).optional() });
+export const configSchema = z.object({ ownerName: z.string(), cosTitle: z.string(), linearWorkspace: z.string().optional(), linearTeams: z.array(z.string()).optional(), hiddenTabs: z.array(z.string()).optional(), pageBackground: z.string().optional(), contentWidth: z.string().optional(), shown: z.array(z.string()).optional() });
 export type Config = z.infer<typeof configSchema>;
 
 export const feedMsgSchema = z.object({

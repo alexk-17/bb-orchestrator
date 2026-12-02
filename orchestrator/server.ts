@@ -84,6 +84,7 @@ import { type DeliverResult, Engine, OUTPUT_KINDS, parseSince, type PrResult, ty
 import { ROLE_TOOLS_KEY, roleToolsChanges } from "./core/role-tools.ts";
 import { PINS_MAX } from "./core/pins.ts";
 import { pageBackground } from "./core/page-background.ts";
+import { contentWidth } from "./core/content-width.ts";
 import { DAY_MS, prune, pruneSummary } from "./core/retention.ts";
 import { GONE_CHECK_MS, lookThreads } from "./core/gone.ts";
 import { autoUnderLead, type BbNotify } from "./core/notify-level.ts";
@@ -187,6 +188,7 @@ export default async function plugin(bb: BbPluginApi) {
     linearTeams: { type: "string", label: "Linear team keys that link, comma-separated (empty: every key). Ids of other teams, and look-alikes such as model names, stay plain text", default: "" },
     hiddenTabs: { type: "string", label: "Pages to hide, comma-separated (ids or labels, e.g. gameboy, rules, activity). Empty: show every page. Scope still shows while something waits in it or you're on it. Multiplayer and CodeRabbit hide their section in Reviews. needs-you and deliverables do nothing: Home's Needs you and Delivered filters never hide", default: "" },
     pageBackground: { type: "string", label: "Page background", description: "What fills the Orchestrator page behind its cards. Empty (the default): see-through, so bb's Ambient background shows behind it. theme: bb's own background colour. Anything else: one CSS colour, such as #1f2937, slategray, oklch(0.95 0.02 250) or a color-mix() of colours. Anything that is not one colour is ignored, and so are inherit, initial, unset, revert and var(), env() or attr().", default: "" },
+    contentWidth: { type: "string", label: "Content width", description: "How wide the page's centred columns may grow (Projects, Scope and Deliverables in a narrow pane, and the chat column). Empty (the default): each keeps its own cap (Projects 1000 px, Scope 800 px, Deliverables 768 px, chat 760 px). full (or 100%): the whole pane. A percentage from 10% to 100%, such as 80%: that share of the pane. A width in px from 320 to 10000, such as 1400 or 1400px: at most that wide. Anything else is ignored.", default: "" },
     showGameBoy: { type: "boolean", label: "Tools: Game Boy", default: false },
     showCloud: { type: "boolean", label: "Tools: Cloud", default: false },
     pokemon: { type: "boolean", label: "Pokémon", description: "Give each agent a Pokémon that evolves as it levels: sprites in the app and the sidebar, its name in its brief, evolutions on the board. Each project gets a Pokémon type: its lead and threads share it, and its colour is the project's accent. Sprites load from PokeAPI's public sprite repo at runtime. Pokémon is a trademark of Nintendo, Creatures and GAME FREAK; this plugin is not affiliated with them.", default: false },
@@ -2174,6 +2176,7 @@ export default async function plugin(bb: BbPluginApi) {
         linearTeams: cfg.linearTeams.split(",").map((t) => t.trim()).filter(Boolean),
         hiddenTabs: cfg.hiddenTabs.split(",").map((t) => t.trim().toLowerCase()).filter(Boolean),
         pageBackground: pageBackground(cfg.pageBackground),
+        contentWidth: contentWidth(cfg.contentWidth),
         shown: shownUntilUsed({ boards: multiplayer.store.boards().length, queueSetUp: queueSetUp(reviewQueue.store.get(), cfg.reviewQueueDryRun !== false), gameboy: cfg.showGameBoy === true, cloud: cfg.showCloud === true }),
       };
     },

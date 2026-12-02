@@ -49,6 +49,8 @@ export const ccCss = /* css */ `
 [data-orch] .orch-cc .who { color: var(--orch-muted); margin-left: 8px; }
 [data-orch] .orch-cc .title { font-size: 16px; line-height: 24px; }
 [data-orch] .orch-cc .title .tx { max-width: none; flex: 1 1 auto; }
+/* under the contentWidth setting a project's lines run as wide as the column, not 576 px */
+[data-orch][data-content-width] .orch-cc .ln .tx { max-width: none; }
 [data-orch] .orch-cc .name { font-weight: 600; }
 [data-orch] .orch-cc .name:hover { text-decoration: underline; text-underline-offset: 4px; }
 [data-orch] .orch-cc .now { margin-left: 8px; }

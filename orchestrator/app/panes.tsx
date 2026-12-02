@@ -1,6 +1,7 @@
 // The Orchestrator page's content: a split tree of panes (split panes, 2026-11-20); the Sidebar acts on the focused pane.
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, Columns2, GripVertical, Rows2, X } from "lucide-react";
+import { capped } from "../core/content-width.ts";
 import { gripsAt, minSize, panes, type Edge, type Layout, type Node, type Pane } from "./layout.ts";
 import { dragFrom } from "./drag.ts";
 import { Card } from "./ui/card.tsx";
@@ -355,7 +356,9 @@ function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onS
   }, [hold, pane.id]);
   const view = pane.route.view;
   const fills = fill(view);
-  const column = wide?.(view) ? "w-full" : "mx-auto w-full max-w-3xl";
+  // the reading column: 768 px (Tailwind max-w-3xl) unless the contentWidth setting sets one width for every column
+  const column = wide?.(view) ? "w-full" : "mx-auto w-full";
+  const columnStyle = wide?.(view) ? undefined : { maxWidth: capped(768) };
   const take = () => {
     if (!focused) onFocus(pane.id);
   };
@@ -452,7 +455,7 @@ function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onS
               <div className="flex min-h-0 flex-1 flex-col pt-2">{body}</div>
             ) : (
               <div className="orch-pane__scroll min-h-0 flex-1 overflow-y-auto" data-fits={fits || undefined}>
-                <div className={cx(column, "pb-8", many ? "px-3 pt-3" : "px-4 pt-4")}>{body}</div>
+                <div className={cx(column, "pb-8", many ? "px-3 pt-3" : "px-4 pt-4")} style={columnStyle}>{body}</div>
               </div>
             )}
           </PaneFits.Provider>
@@ -479,7 +482,9 @@ export const paneCss = /* css */ `
 [data-orch] .orch-pane__scroll[data-fits] > div { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; padding-bottom: 0; }
 [data-orch] [data-fits-pane] { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; }
 /* 2026-11-17: in a plugin pane bb-app 0.49.0's ThreadChat caps only the transcript at its 760px column, not the composer (bb's own thread page caps both), so the composer's wrapper (bb's [data-scroll-footer] and [data-app-composer] hooks) gets the same cap; a no-op once bb centres it itself */
-[data-orch] [data-pane-view="chat"] [data-scroll-footer] :has(> [data-app-composer]) { max-width: 760px; margin-inline: auto; }
+[data-orch] [data-pane-view="chat"] [data-scroll-footer] :has(> [data-app-composer]) { max-width: var(--orch-content-max, 760px); margin-inline: auto; }
+/* the contentWidth setting also widens bb's own transcript column (ThreadChat's full variant caps it with Tailwind's max-w-[760px]); a no-op if bb renames that class */
+[data-orch][data-content-width] [data-pane-view="chat"] .max-w-\\[760px\\] { max-width: var(--orch-content-max); }
 /* the view picker fades in over 120 ms, begun one frame in so its first drawn frame already shows it; nothing moves */
 @keyframes orch-picker-in { from { opacity: 0; } }
 [data-orch] :is([data-view-picker], [data-picker-drag-line]) { animation: orch-picker-in 120ms ease-out -17ms backwards; }

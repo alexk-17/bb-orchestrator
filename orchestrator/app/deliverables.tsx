@@ -5,6 +5,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown, experimental_useRpcQuery, useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 import { X } from "lucide-react";
+import { capped } from "../core/content-width.ts";
 import { manualSectionOrder, sidebarOrder } from "../core/project-order.ts";
 import { z } from "zod";
 import { PROOF_ROUTE, WRITE_BASE, WRITES, rpcContract, type DeliverableRows, type Deliverables, type Outputs, type ProjectOrder, type approveBody, type requestChangesBody } from "../contract.ts";
@@ -777,7 +778,7 @@ export function DeliverablesView({ q, refetchAll, files = false }: { q: Query; r
   if (!wide)
     return (
       <div ref={setRoot} data-deliverables-width={width}>
-        <div className="flex flex-col gap-4 pb-8" data-layout="column" style={{ maxWidth: 768, marginInline: "auto" }}>
+        <div className="flex flex-col gap-4 pb-8" data-layout="column" style={{ maxWidth: capped(768), marginInline: "auto" }}>
           <ReadState q={q} what="the deliverables" />
           {off ? null : review.length === 0 ? empty : review.map((r) => <DeliverableCard key={r.d.id} d={r.d} refetchAll={refetchAll} outputs={r.outputs} outputsAfter={refetchOutputs} closed />)}
           <h2 className="m-0 text-base leading-6 font-semibold">{heading}</h2>

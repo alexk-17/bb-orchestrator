@@ -13,6 +13,7 @@ import { QUEUE_CHANNEL } from "./review-queue/contract.ts";
 import { pageContract } from "./cloud/contract.ts";
 import { cloudEmptyState } from "./cloud/core/setup.ts";
 import { pageBackgroundStyle } from "./core/page-background.ts";
+import { contentWidthStyle } from "./core/content-width.ts";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ExperimentalBadge, PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { definePluginApp, experimental_useRpcQuery, useBbNavigate, useRealtime } from "@get-bb/plugin-sdk/app";
@@ -804,7 +805,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     <IdentityContext.Provider value={config.data ?? DEFAULT_IDENTITY}>
     <TooltipProvider>
     <DeliverableIndexProvider>
-    <div ref={root} data-orch="" data-view={focusedView} data-phone={phone || undefined} onPointerDownCapture={pointerPressed} onClickCapture={(e) => (besideNext.current = !compact && (e.metaKey || e.ctrlKey) ? Date.now() : 0)} className="flex h-full min-h-0 flex-1 flex-col" style={pageBackgroundStyle(config.data?.pageBackground, cssSupports)}>
+    <div ref={root} data-orch="" data-view={focusedView} data-phone={phone || undefined} onPointerDownCapture={pointerPressed} onClickCapture={(e) => (besideNext.current = !compact && (e.metaKey || e.ctrlKey) ? Date.now() : 0)} className="flex h-full min-h-0 flex-1 flex-col" data-content-width={config.data?.contentWidth || undefined} style={{ ...pageBackgroundStyle(config.data?.pageBackground, cssSupports), ...contentWidthStyle(config.data?.contentWidth) }}>
       <Look />
       <style href={styleHref("orch-panes", paneCss)} precedence="default">
         {paneCss}

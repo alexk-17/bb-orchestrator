@@ -13,8 +13,8 @@ const src = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), "ut
 const composerRules = (s: string) => s.split("\n").filter((l) => /\[data-(scroll-footer|app-composer)\][^{]*\{/.test(l) && !/^\s*(\/\/|\/\*|\*)/.test(l));
 /** Only the Chat pane's composer: another tab's chat (the lead's, Scope and Projects) has a composer of the plugin's own */
 const SCOPED = /^\[data-orch\] \[data-pane-view="chat"\] \[data-scroll-footer\] /;
-/** bb's own measure, centred, and nothing else: no width or offset that would fight bb if it centres the composer itself */
-const DECLS = /\{ max-width: 760px; margin-inline: auto; \}$/;
+/** bb's own measure (or the contentWidth setting's), centred, and nothing else: no width or offset that would fight bb if it centres the composer itself */
+const DECLS = /\{ max-width: var\(--orch-content-max, 760px\); margin-inline: auto; \}$/;
 
 test("bb's composer on the Chat tab is capped at the transcript's 760px column and centred", () => {
   const rules = composerRules(src("app/panes.tsx"));

@@ -27,6 +27,7 @@ import { gate, useGate, write } from "./store.ts";
 import { Btn, EmptyState, PageError, ReadState, cx, when } from "./ui.tsx";
 import { useIdentity } from "./identity.ts";
 import { buildLanes, type Lane } from "./lanes.ts";
+import { capped } from "../core/content-width.ts";
 import { ownerOnScreen } from "../core/owner.ts";
 import { PathwaysPart, ProjectDetail, ProjectSections } from "./project-detail.tsx";
 import { ScopeView, scopeDeliveredIn, scopeWaitingIn } from "./scope.tsx";
@@ -905,7 +906,7 @@ export function ProjectsView({
   return (
     <RefsContext.Provider value={refs}>
     <div ref={root} data-projects-width={width} data-fits-pane={wide || undefined}>
-    <div className={cx("orch-cc tab pb-8", !wide && "narrow-book")} data-phone={phone || undefined} data-projects-tab="" data-layout={wide ? "list-detail" : "column"} data-page={page ? (scopeOpen ? "scope" : "project") : undefined} style={wide ? undefined : { maxWidth: 1000, marginInline: "auto" }}>
+    <div className={cx("orch-cc tab pb-8", !wide && "narrow-book")} data-phone={phone || undefined} data-projects-tab="" data-layout={wide ? "list-detail" : "column"} data-page={page ? (scopeOpen ? "scope" : "project") : undefined} style={wide ? undefined : { maxWidth: capped(1000), marginInline: "auto" }}>
       {styles}
       {page ? (
         <div className="flex min-w-0 flex-col gap-2" data-project-page={scopeOpen ?? linked?.slug ?? pickedPage?.slug}>
