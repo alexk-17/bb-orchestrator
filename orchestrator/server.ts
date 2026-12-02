@@ -56,6 +56,7 @@ import {
   type Preset,
   resendBody,
   returnBody,
+  ownerActionBody,
   rpcContract,
   ruleAddBody,
   ruleRevokeBody,
@@ -134,11 +135,13 @@ import { baseBranchOf, EXEMPT_NOTE, remoteBase, remoteBranchFor, worktreeVerdict
 import { DEFAULT_CONFIG_PATH as DEFAULT_CLOUD_CONFIG } from "./cloud/core/config.ts";
 import { type ChildLevel, type NotifySaved, SAVED_KEY as NOTIFY_SAVED, serialReconcile } from "./core/notify-only.ts";
 
+import { agentOwnerAction, changeOwnerAction, ownerActionParams, ownerActions } from "./core/owner-actions.ts";
+
 const TOOLS_BY_ROLE: Record<Role, string[]> = {
-  thread: ["orch_ask", "orch_ack", "orch_send", "orch_inbox", "orch_report", "orch_output"],
-  lead: ["orch_ask", "orch_forward", "orch_answer", "orch_ack", "orch_send", "orch_inbox", "orch_report", "orch_stop_thread", "orch_spawn_thread", "orch_resolve", "orch_handoff", "orch_output", "orch_deliver", "orch_deliver_withdraw", "orch_status", "orch_scope_task", "orch_review_record"],
-  cos: ["orch_triage", "orch_propose_rule", "orch_ack", "orch_send", "orch_inbox", "orch_needs_you", "orch_moot", "orch_board_tidy", "orch_deliverables", "orch_dead_letters", "orch_start_lead", "orch_move_fresh", "orch_new_project", "orch_project_mode", "orch_watch", "orch_reply_owner", "orch_archive_project", "orch_restore_project"],
-  steward: ["orch_ask", "orch_ack", "orch_send", "orch_inbox", "orch_host", "orch_cleanup", "orch_needs_you", "orch_deliverables"],
+  thread: ["orch_owner_action", "orch_ask", "orch_ack", "orch_send", "orch_inbox", "orch_report", "orch_output"],
+  lead: ["orch_owner_action", "orch_ask", "orch_forward", "orch_answer", "orch_ack", "orch_send", "orch_inbox", "orch_report", "orch_stop_thread", "orch_spawn_thread", "orch_resolve", "orch_handoff", "orch_output", "orch_deliver", "orch_deliver_withdraw", "orch_status", "orch_scope_task", "orch_review_record"],
+  cos: ["orch_owner_action", "orch_triage", "orch_propose_rule", "orch_ack", "orch_send", "orch_inbox", "orch_needs_you", "orch_moot", "orch_board_tidy", "orch_deliverables", "orch_dead_letters", "orch_start_lead", "orch_move_fresh", "orch_new_project", "orch_project_mode", "orch_watch", "orch_reply_owner", "orch_archive_project", "orch_restore_project"],
+  steward: ["orch_owner_action", "orch_ask", "orch_ack", "orch_send", "orch_inbox", "orch_host", "orch_cleanup", "orch_needs_you", "orch_deliverables"],
 };
 
 const roleBrief = (o: OwnerWords): Record<Role, string> => ({
@@ -826,12 +829,12 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.registerTool({
     name: "orch_reply_owner",
-    description: `CoS only: answer ${O.name}'s message to you (an owner.cos item, i-…). Your reply shows under it in ${O.name}'s feed, nested under the post it was about, and the message counts as answered. It reaches no thread; it approves nothing.`,
+    description: `CoS only: answer ${O.name}'s message to you (an owner.cos item, i-…). Your reply shows under it in ${O.name}'s feed, nested under the post it was about, and a delegated request stays open until you send final=true with its outcome. It reaches no thread; it approves nothing.`,
     presentation: { label: { pending: `Replying to ${O.name}`, completed: `Replied to ${O.name}` } },
-    parameters: z.object({ ref: z.string().describe(`The id of ${O.name}'s message, i-…`), text: z.string().min(1).max(4000).describe("Your answer, in plain words") }),
+    parameters: z.object({ ref: z.string().describe(`The id of ${O.name}'s message, i-…`), stop_waiting: z.string().trim().min(1).max(300).optional().describe("Reason to end a final follow-up before an outstanding lead answers; shown to the owner"), final: z.boolean().optional().describe("Close the delegated follow-up once you can give the owner its outcome"), text: z.string().min(1).max(4000).describe("Your answer, in plain words") }),
     execute: (p, { threadId }) =>
       run(threadId, (a) => {
-        const r = engine.replyOwner(a, p.ref, p.text);
+        const r = engine.replyOwner(a, p.ref, p.text, p.final, p.stop_waiting);
         return `Replied to ${p.ref} (${r.id}): it shows under it in ${O.name}'s feed.`;
       }),
   });
@@ -892,7 +895,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.registerTool({
     name: "orch_send",
-    description: "Message another agent by address (cos, steward, lead:<project>, thread:<project>:<n>). A thread may message only its lead; lead-to-lead is copied to the CoS. `key` makes a retry safe; `ref` names the decision a relay is about, or the message (i-…) you are answering: that closes it as replied, so a reply needs no separate ack. With batchInbox on: a reply never acknowledges unread mail (use the digest cursor), and severity INFO is quiet unless needs_reply or due_at (epoch milliseconds).",
+    description: "When delegating an owner request, the CoS must set ref to the owner.cos message id so the lead result comes back to the owner. Leads answering the CoS must reference its delegation message id. Message another agent by address (cos, steward, lead:<project>, thread:<project>:<n>). A thread may message only its lead; lead-to-lead is copied to the CoS. `key` makes a retry safe; `ref` names the decision a relay is about, or the message (i-…) you are answering: that closes it as replied, so a reply needs no separate ack. With batchInbox on: a reply never acknowledges unread mail (use the digest cursor), and severity INFO is quiet unless needs_reply or due_at (epoch milliseconds).",
     presentation: { label: { pending: "Sending a message", completed: "Sent a message" } },
     parameters: z.object({ to: z.string(), text: z.string().min(1).max(4000), key: z.string().max(80).optional(), ref: z.string().optional(), severity: z.enum(["INFO", "ACTION"]).optional(), needs_reply: z.boolean().optional(), due_at: z.number().int().nonnegative().optional() }),
     execute: (p, { threadId }) => run(threadId, (a) => `Queued ${engine.send(a, p.to, p.text, p.key ?? null, p.ref ?? null, { severity: p.severity, needsReply: p.needs_reply, dueAt: p.due_at }).id} to ${p.to}.`),
@@ -922,7 +925,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.registerTool({
     name: "orch_report",
-    description: "Report finished work (optionally a PR URL). Goes to the board and your lead, never to the CoS. `ref`: your lead's message (i-…) this report answers; it closes as replied. With batchInbox on, the digest still needs its cursor ack.",
+    description: "Report finished work (optionally a PR URL). A lead reporting on a delegated owner request must set ref to the CoS delegation message id; this wakes the CoS to update the owner. Goes to the board and your lead, never to the CoS. `ref`: your lead's message (i-…) this report answers; it closes as replied. With batchInbox on, the digest still needs its cursor ack.",
     presentation: { label: { pending: "Reporting", completed: "Reported" } },
     parameters: z.object({ title: z.string().min(1).max(120), body: z.string().max(8000), pr: z.string().url().optional(), ref: z.string().max(80).optional() }),
     execute: (p, { threadId }) => run(threadId, (a) => engine.report(a, p.title, p.body, p.pr ?? null, p.ref ?? null)),
@@ -1520,6 +1523,17 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.agents.registerTool({
+    name: "orch_owner_action",
+    description: "Track each independent piece of owner work on Needs You. Request it as soon as discovered, including a source URL when available. Reuse its key on retry. List before updating. Accept records an explicit owner commitment. Take over only with existing authority, and say why. If the owner already accepted, coordinate the handoff before starting to avoid doing it twice. Return a blocked action with the specific next step. Complete only with verified evidence or explicit confirmation. Completing one item leaves its siblings open.",
+    parameters: ownerActionParams,
+    execute: (p, { threadId }) => run(threadId, (a) => {
+      const result = agentOwnerAction(db, a, p);
+      if (p.op !== "list") changed(["owner_actions"]);
+      return JSON.stringify(result);
+    }),
+  });
+
+  bb.agents.registerTool({
     name: "orch_status",
     description:
       `Lead only: publish where your project is, drawn as the step bar on its page and a line on Projects. Call it when you start, at each step change and whenever what you wait on changes; after 2 h without one it shows as stale. ` +
@@ -1537,7 +1551,8 @@ export default async function plugin(bb: BbPluginApi) {
         const ids = s.steps.length ? ` Task ids: ${s.steps.map((x) => `${x.id} ${JSON.stringify(x.title)}`).join("; ")}. Send each step back with its id (steps[].id), also when you reword it.` : "";
         const ob = engine.ownerBlockerCards(a).map((d) => `${d.id} for ${d.orchestrator.owner_blocker!.task} (${d.state === "withdrawn" ? "moot" : d.state})`);
         const owner = ob.length ? ` Owner blocker cards: ${ob.join("; ")}; each closes when you clear its blocker. One no longer asked files no new card while its blocker stands: clear it first to ask again.` : "";
-        return `Published: ${statusLine(s, ownerWords(cfg.ownerName).name) || s.goal}.${ids}${owner}${note}`;
+        const reminder = s.update?.needs && !p.owner_actions?.length ? " If this needs an external action from the owner, record it in owner_actions or orch_owner_action so it appears on Needs You." : "";
+        return `Published: ${statusLine(s, ownerWords(cfg.ownerName).name) || s.goal}.${ids}${owner}${note}${reminder}`;
       }),
   });
 
@@ -1681,7 +1696,7 @@ export default async function plugin(bb: BbPluginApi) {
     return {
       tools: [...TOOLS_BY_ROLE[role], ...mem.tools],
       skills: mem.tools.length ? ["orchestrator", "memory"] : ["orchestrator"],
-      instructions: mem.instructions ? `${roleBrief(ownerWords(cfg.ownerName))[role]}\n\n${mem.instructions}` : roleBrief(ownerWords(cfg.ownerName))[role],
+      instructions: [roleBrief(ownerWords(cfg.ownerName))[role], "Record each external action the owner must take with orch_owner_action immediately, even when mentioned in a card, chat or status. Record explicit commitments and verified outcomes on the same item. Checklist updates grant no approval.", mem.instructions].filter(Boolean).join("\n\n"),
     };
   });
 
@@ -2245,13 +2260,15 @@ export default async function plugin(bb: BbPluginApi) {
       feedPrompts = interactions.filter((i) => !i.address.startsWith("thread:")).map((i) => ({ id: i.id, threadId: i.threadId, address: i.address, title: i.title, since: i.since }));
       // A prompt answered in bb itself reaches the page as a status flip, which refetches this read but not the feed.
       if (feedPrompts.map((p) => p.id).join() !== was) changed([BB]);
+      const actions = ownerActions(db);
       return {
+        actions,
         cards: v.cards.map((d) => card(d, v.held)),
         deferred: v.deferred.map((d) => card(d)),
         triaging: v.triaging.map((d) => ({ id: d.id, title: d.request.title, origin: d.orchestrator.origin, project: d.project, dueAt: d.orchestrator.triage.due_at })),
         interactions,
         presets: presets(zone, Date.now()),
-        badge: v.cards.length + interactions.length,
+        badge: v.cards.length + interactions.length + actions.filter((a) => a.state === "requested" || a.state === "accepted").length,
       };
     },
     board() {
@@ -2667,6 +2684,11 @@ export default async function plugin(bb: BbPluginApi) {
     const p = presets(b.zone, Date.now()).find((x) => x.id === b.preset);
     if (!p) throw new EngineError("invalid", `preset ${b.preset} isn't offered now`);
     return engine.personDefer(b.id, b.rev, b.preset, p.until ? Date.parse(p.until) : null, b.via).rev;
+  });
+  write(WRITES.ownerAction, ownerActionBody, (b) => {
+    const action = changeOwnerAction(db, b.id, b.rev, b.state, "owner", "");
+    changed(["owner_actions"]);
+    return action.rev;
   });
   write(WRITES.return, returnBody, (b) => engine.personReturn(b.id, b.rev).rev);
   write(WRITES.ruleAdd, ruleAddBody, (b) =>

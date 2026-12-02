@@ -547,6 +547,17 @@ export const MIGRATIONS: string[] = [
    UPDATE role_move_forwards SET sent_at = at`,
   `ALTER TABLE role_moves ADD COLUMN cut_seq INTEGER`,
   `ALTER TABLE role_move_forwards ADD COLUMN via TEXT`,
+  `CREATE TABLE owner_actions (
+    id TEXT PRIMARY KEY, project TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
+    url TEXT, state TEXT NOT NULL DEFAULT 'requested', actor TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+    rev INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL, UNIQUE(project,key)
+  )`,
+  `CREATE TABLE cos_followups (
+    message TEXT PRIMARY KEY, owner_ref TEXT NOT NULL, lead TEXT NOT NULL,
+    result TEXT, remind_at INTEGER NOT NULL
+  );
+  CREATE INDEX cos_followups_owner ON cos_followups(owner_ref);
+  CREATE INDEX cos_followups_due ON cos_followups(remind_at)`,
 ];
 
 /** Per connection, outside any transaction: bb sets WAL, busy_timeout and auto_vacuum; these add to them. */

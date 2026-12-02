@@ -424,3 +424,71 @@ test("You and the CoS: the owner's messages and the CoS's replies in order, with
   assert.equal(line.entries[0]!.msg!.state, "answered");
   assert.ok(d);
 });
+
+for (const batch of [false, true]) {
+  for (const channel of ["message", "ack", "report"] as const) {
+    test(`delegated owner request gets its result via ${channel} (batch=${batch})`, async () => {
+      const s = setup(batch);
+      const request = s.e.ownerCosMessage("Which illustration did the demo team choose?");
+      const ask = s.e.send(s.cos, s.lead.address, "Confirm the illustration", "demo-art", request.id);
+      const state = () => s.e.feedThread(request.about!, null).messages.find((m) => m.id === request.id)?.state;
+      s.e.replyOwner(s.cos, request.id, "I asked the project lead.");
+      assert.equal(state(), "Waiting on lead:kite");
+      if (batch) s.e.batch.readOne(ask.id);
+      if (channel === "message") s.e.send(s.lead, "cos", "The team chose the lighthouse.", "result", ask.id, { severity: "INFO" });
+      if (channel === "ack") s.e.ack(s.lead, ask.id, "done", "The team chose the lighthouse.");
+      if (channel === "report") s.e.report(s.lead, "Illustration confirmed", "The team chose the lighthouse.", null, ask.id);
+      assert.equal(state(), "CoS preparing your update");
+      const notice = s.e.items(100).find((it) => it.recipient === "cos" && it.ref === ask.id && it.body.includes("final=true"));
+      assert.ok(notice);
+      assert.ok(notice.body.includes(request.id));
+      assert.ok(notice.body.includes("lighthouse"));
+      await s.step();
+      if (batch) {
+        assert.ok(s.sent.some((d) => d.threadId === s.cos.threadId), "CoS wakes without a second owner message");
+        assert.match(JSON.stringify(s.e.batch.read(s.cos)), /lighthouse/);
+      } else assert.ok(s.sent.some((d) => d.item.id === notice.id));
+      s.e.replyOwner(s.cos, request.id, "I have the lead’s response.");
+      assert.equal(state(), "CoS preparing your update");
+      s.e.replyOwner(s.cos, request.id, "The team chose the lighthouse.", true);
+      assert.equal(state(), "answered");
+      assert.ok(s.e.feedThread(request.about!, null).messages.some((m) => m.who === "cos" && m.text === "The team chose the lighthouse."));
+    });
+  }
+}
+
+test("an overdue delegation reminds the CoS once a day and stops after the owner gets a final answer", () => {
+  const s = setup();
+  const request = s.e.ownerCosMessage("Check the demo date");
+  s.e.send(s.cos, s.lead.address, "What date is available?", null, request.id);
+  const reminders = () => s.e.items(500).filter((it) => it.ref === request.id && it.body.includes("Check with the lead"));
+  s.advance(24 * 60 * M);
+  s.e.tick();
+  s.e.tick();
+  assert.equal(reminders().length, 1);
+  assert.equal(reminders()[0]?.recipient, "cos");
+  assert.throws(() => s.e.replyOwner(s.cos, request.id, "Wrapping up.", true), /Still waiting/);
+  s.e.replyOwner(s.cos, request.id, "The date is still undecided.", true, "The project was put on hold.");
+  s.advance(24 * 60 * M);
+  s.e.tick();
+  assert.equal(reminders().length, 1);
+});
+
+test("parallel delegations stay attached to their owner request across keyed retries", () => {
+  const s = setup(true);
+  const owner = s.e.ownerCosMessage("Collect both demo dates.");
+  const ask = (to: string) => s.e.send(s.cos, to, "Confirm the date.", to, owner.id);
+  const first = ask(s.lead.address);
+  const second = ask(s.other.address);
+  const unrelated = s.e.report(s.lead, "Unrelated update", "Demo artwork published.", null);
+  assert.ok(unrelated.includes(first.id));
+  assert.ok(!unrelated.includes(second.id));
+  assert.equal(ask(s.lead.address).id, first.id);
+  s.e.ack(s.lead, first.id, "done", "Monday");
+  assert.equal(s.e.feedThread(owner.about!, null).messages[0]?.state, "Waiting on lead:otter");
+  assert.throws(() => s.e.replyOwner(s.cos, owner.id, "Monday.", true), /waiting on lead:otter/i);
+  s.e.report(s.other, "Date", "Thursday", null, second.id);
+  s.e.replyOwner(s.cos, owner.id, "Monday and Thursday.", true);
+  assert.equal(ask(s.lead.address).id, first.id);
+  assert.equal(s.e.feedThread(owner.about!, null).messages[0]?.state, "answered");
+});

@@ -1,0 +1,31 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { DatabaseSync } from "node:sqlite";
+import { migrate, type Db } from "../core/db.ts";
+import { agentOwnerAction, changeOwnerAction, ownerActions } from "../core/owner-actions.ts";
+import type { Agent } from "../core/model.ts";
+
+test("owner commitments survive agent takeover, return, completion, and request retries", () => {
+  const db = new DatabaseSync(":memory:") as unknown as Db;
+  migrate(db);
+  const lead = { role: "lead", project: "demo", address: "lead:demo" } as Agent;
+  const request = { op: "request", key: "demo-preview-access", title: "Grant access to the demo preview" } as const;
+  agentOwnerAction(db, lead, request);
+  assert.throws(() => agentOwnerAction(db, lead, { ...request, title: "Pick a demo date" }), /key already identifies/);
+  const [row] = ownerActions(db);
+  const id = row!.id;
+  changeOwnerAction(db, id, 0, "accepted", "owner", "");
+  agentOwnerAction(db, lead, { op: "take_over", id, rev: 1, note: "Preview settings available" });
+  assert.equal(ownerActions(db)[0]?.state, "agent");
+  assert.throws(() => changeOwnerAction(db, id, 1, "done", "owner", ""), /changed/);
+  agentOwnerAction(db, lead, { op: "return", id, rev: 2, note: "Need workspace administrator approval" });
+  assert.throws(() => agentOwnerAction(db, lead, { op: "complete", id, rev: 3 }), /note/);
+  assert.throws(() => agentOwnerAction(db, { ...lead, project: "other" }, { op: "complete", id, rev: 3, note: "Checked" }), /not found/i);
+  agentOwnerAction(db, lead, { op: "complete", id, rev: 3, note: "Confirmed the preview opens" });
+  agentOwnerAction(db, lead, request);
+  const history = ownerActions(db);
+  assert.equal(history.length, 1);
+  assert.equal(history[0]?.state, "done");
+  assert.equal(history[0]?.note, "Confirmed the preview opens");
+  assert.equal(changeOwnerAction(db, id, 4, "accepted", "owner", "").state, "accepted");
+});

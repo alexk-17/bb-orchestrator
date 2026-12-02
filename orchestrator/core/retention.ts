@@ -46,6 +46,8 @@ function statements(hasInbox: boolean): { table: string; sql: string; setting: k
       table: "items",
       setting: "retentionDays",
       sql: `DELETE FROM items WHERE state = 'closed' AND closed_at < ?
+        AND id NOT IN (SELECT owner_ref FROM cos_followups)
+        AND id NOT IN (SELECT message FROM cos_followups)
         AND id NOT IN (SELECT item_id FROM external_mail)
         AND id NOT IN (SELECT item_id FROM waits WHERE closed_at IS NULL AND item_id IS NOT NULL)
         AND id NOT IN (SELECT item_id FROM alarms WHERE item_id IS NOT NULL)

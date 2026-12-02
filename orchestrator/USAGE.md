@@ -35,7 +35,9 @@ pick from (Esc cancels it); the view button at the left of a pane's header chang
 
 - **Home** is where the page opens: one stream of what your agents ask, deliver and report.
   - **All**: everything. Answer a card or approve a deliverable right in it, or open a post to see its conversation.
-  - **Needs you**: the open cards, then what waits on an agent, what the CoS is triaging, and what you deferred.
+  - **Needs you** shows open cards and your **My actions** checklist. Choose **I’ll do it** to accept an action. Check it off when finished. Completed items stay visible with their titles crossed out, and unchecking one reopens it. If an agent takes over, the row shows who is working on it and why. The agent can return it to you with the next step or complete it with evidence.
+  - When the Chief of Staff asks a lead about your Orchestrator message, follow the original post for updates. It shows which lead is answering, then **CoS preparing your update** until the CoS posts the outcome. The CoS gets a daily reminder while the follow-up is open.
+  - Needs you also shows what waits on an agent, what the CoS is triaging, and what you deferred.
   - **Delivered**: what waits for your review, then the past ones and their files, with a project filter and search.
   - **Alerts**: what the Steward and the hosts report.
 - **Chat**: the CoS's own chat.

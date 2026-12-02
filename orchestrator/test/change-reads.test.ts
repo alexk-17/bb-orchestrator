@@ -869,3 +869,28 @@ test("clock repair invalidates a receipt even when the cutoff stays the same", a
   assert.equal((await h.post(WRITES.whatsLeftShown, { shown: snapshot.shown })).result, false);
   assert.deepEqual(kept.get("viewPrefs").looks["kite-app"], repaired);
 });
+
+test("My actions stays on Needs You through owner acceptance, agent takeover and crossed-off history", async () => {
+  const h = await host({});
+  try {
+    const read = async () => await h.read("needsYou", { zone: "UTC" }) as import("../contract.ts").NeedsYou;
+    const initial = (await read()).badge;
+    const thread = h.seeded.leads[0]!.threadId;
+    const create = await h.tool("orch_owner_action", { op: "request", key: "demo-sample", title: "Upload the sample file" }, thread);
+    assert.ok(create.ok, create.text);
+    const requested = await read();
+    assert.equal(requested.badge, initial + 1);
+    const row = requested.actions![0]!;
+    await h.post(WRITES.ownerAction, { id: row.id, rev: row.rev, state: "accepted" });
+    assert.equal((await read()).actions![0]!.state, "accepted");
+    assert.ok((await h.tool("orch_owner_action", { op: "take_over", id: row.id, rev: 1, note: "Access granted" }, thread)).ok);
+    assert.equal((await read()).badge, initial);
+    assert.ok((await h.tool("orch_owner_action", { op: "complete", id: row.id, rev: 2, note: "Sample file verified" }, thread)).ok);
+    const done = await read();
+    assert.equal(done.badge, initial);
+    assert.equal(done.actions![0]!.state, "done");
+    assert.equal(done.actions![0]!.note, "Sample file verified");
+  } finally {
+    h.stop.abort();
+  }
+});

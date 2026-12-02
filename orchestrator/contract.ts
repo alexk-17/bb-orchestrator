@@ -63,7 +63,15 @@ export const interactionSchema = z.object({
   questions: z.array(questionSchema),
 });
 
+const ownerActionSchema = z.object({
+  id: z.string(), project: z.string(), key: z.string(), title: z.string(), url: z.httpUrl().nullable(),
+  state: z.enum(["requested", "accepted", "agent", "done"]), actor: z.string(), note: z.string(), rev: z.number(), updated: z.number(),
+});
+export type OwnerAction = z.infer<typeof ownerActionSchema>;
+export const ownerActionBody = z.object({ id: z.string(), rev: z.number().int(), state: z.enum(["accepted", "done"]) }).strict();
+
 export const needsYouSchema = z.object({
+  actions: z.array(ownerActionSchema).optional(),
   cards: z.array(cardSchema),
   deferred: z.array(cardSchema),
   triaging: z.array(z.object({ id: z.string(), title: z.string(), origin: z.string(), project: z.string().nullable(), dueAt: z.string().nullable() })),
@@ -670,6 +678,7 @@ export const watchDropBody = z.object({ id: z.string().min(1).max(40) }).strict(
 export const pathwaysDecisionSubmitBody = z.object({ slug: z.string().min(1).max(40), ticketId: z.string().min(1).max(40), question: z.string().min(1).max(600), options: z.array(z.object({ label: z.string().min(1).max(80), detail: z.string().max(300) }).strict()).min(2).max(4) }).strict();
 
 export const WRITES = {
+  ownerAction: "/owner-action",
   answer: "/answer",
   pathwaysDecision: "/pathways/decision",
   secret: "/secret",
