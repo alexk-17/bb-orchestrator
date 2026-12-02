@@ -1,11 +1,10 @@
-// Requested 2026-11-13: "release projects to the wild from their leads", meaning archive a finished project. A thread
-// action on lead rows, beside bb's own Archive: right-click (or the row's menu) → Archive project → confirm. The same
-// write as the Projects tab's Archive…: the lead and its threads are archived and their open cards withdrawn.
+// A thread action on lead rows, beside bb's own Archive: right-click (or the row's menu) → Archive project → confirm.
+// The same write as the Projects tab's Archive….
 import type { PluginThreadActionRegistration } from "@get-bb/plugin-sdk/app";
 import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
 import type { z } from "zod";
 import { WRITES, rpcContract, type Agents, type archiveProjectBody } from "../contract.ts";
-import { write } from "./store.ts";
+import { showError, write } from "./store.ts";
 
 type Data = { leads: ReadonlyMap<string, Agents[number]>; threads: ReadonlyMap<string, number>; refetch: () => void };
 
@@ -47,7 +46,7 @@ export const archiveProjectAction: PluginThreadActionRegistration<Data> = {
       icon: ARCHIVE_PROJECT_ICON,
       variant: "destructive",
       choices: {
-        heading: `Archive ${slug}? Its lead and ${n} ${n === 1 ? "thread" : "threads"} are archived; branches, deliverables and outputs stay.`,
+        heading: `Archive ${slug}? Its lead and ${n} ${n === 1 ? "thread" : "threads"} are retired. Threads with uncommitted or unpushed work, an open PR, or a state that can't be read keep their worktrees and are stopped and hidden; so is the lead while any is kept.`,
         items: [
           { id: "archive", label: `Archive ${slug}`, selected: false },
           { id: "cancel", label: "Cancel", selected: false },
@@ -56,7 +55,9 @@ export const archiveProjectAction: PluginThreadActionRegistration<Data> = {
       async run({ value }) {
         if (value !== "archive") return;
         const body: z.input<typeof archiveProjectBody> = { slug };
-        await write(WRITES.archiveProject, body, { kind: "other", where: "projects", after: data.refetch });
+        const out = await write(WRITES.archiveProject, body, { kind: "other", where: "projects", after: data.refetch });
+        const held = out?.ok ? (out.result as { inFlight?: string[] } | null)?.inFlight : undefined;
+        if (held?.length) showError("projects", `${slug} wasn't archived: work is in flight (${held.join("; ")}). Archive it from its project page to archive anyway.`);
       },
     };
   },

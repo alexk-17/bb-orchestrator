@@ -113,11 +113,13 @@ export interface Settings {
   inboxDebounceMs: number;
   // A lead's least time between two inbox wakes; 0 is off.
   inboxGapMs?: number;
+  // How long a turn runs before actionable mail from its lead, the CoS or the owner steers one line into it; 0 is off.
+  inboxSteerAfterMs?: number;
   // The pack the personaPack setting names, already checked; { error } when the path is set but the pack failed; null when
   // none is set. Picks follow a loaded pack whatever the pokemon setting; what shows needs pokemon on too.
   personas?: PersonaPack | { error: string } | null;
 }
-export const DEFAULT_SETTINGS: Settings = { escalateMs: 5 * 60_000, resendMs: 10 * 60_000, owner: "", pokemon: false, batchInbox: true, inboxDebounceMs: 2000, inboxGapMs: 120_000, personas: null };
+export const DEFAULT_SETTINGS: Settings = { escalateMs: 5 * 60_000, resendMs: 10 * 60_000, owner: "", pokemon: false, batchInbox: true, inboxDebounceMs: 2000, inboxGapMs: 120_000, inboxSteerAfterMs: 180_000, personas: null };
 const packOf = (x: Settings["personas"]): PersonaPack | null => (x && !("error" in x) ? x : null);
 
 export type MovePrompt = "pending" | "sent" | "interrupted" | "resent";
@@ -242,6 +244,7 @@ interface AgentRow {
   parent_thread_id: string | null;
   status: string;
   idle_at: number | null;
+  active_at?: number | null;
   environment_id: string | null;
   mon: string | null;
   mon_stage: number | null;
@@ -256,6 +259,7 @@ const toAgent = (r: AgentRow, pokemon: boolean): Agent => ({
   parentThreadId: r.parent_thread_id,
   status: r.status,
   idleAt: r.idle_at,
+  activeAt: r.active_at ?? null,
   environmentId: r.environment_id ?? null,
   mon: pokemon ? (r.mon ?? null) : null,
   monPin: pokemon && r.mon_stage != null && r.mon_stage_level != null ? { stage: r.mon_stage, level: r.mon_stage_level } : null,
@@ -1548,7 +1552,23 @@ export class Engine {
 
   /** When the wake timer must next flush (batched inbox): a pending wake or an unread deadline still to come, or null. */
   nextWakeAt(): number | null {
-    return this.batch.nextDue(this.now(), (itemId) => this.importPaused(itemId));
+    return this.batch.nextDue(this.now(), (itemId) => this.importPaused(itemId), (recipient) => this.steerAt(recipient), this.steerCheckedAt);
+  }
+
+  /** The end of the window the last flush's passes checked for crossed nudge thresholds. */
+  private steerCheckedAt = 0;
+
+  /** A claimed nudge, just before bb gets it: the agent is still mid-turn, unheld and unfenced, and the mail still waits. */
+  nudgeDue(threadId: string, token: string): boolean {
+    const a = this.agentByThread(threadId);
+    if (!a || a.status !== "active" || this.fenced.has(threadId) || (a.project && this.project(a.project)?.heldAt)) return false;
+    return this.batch.nudgeStillDue(a, token);
+  }
+
+  private steerAt(recipient: string): number | null {
+    const ms = this.settings.inboxSteerAfterMs ?? 0;
+    const a = this.agentByAddress(recipient);
+    return ms > 0 && a?.status === "active" && a.activeAt != null ? a.activeAt + ms : null;
   }
 
   /** Send every pending item whose recipient can take it. Safe to call often. */
@@ -1559,9 +1579,12 @@ export class Engine {
         debounceMs: this.settings.inboxDebounceMs,
         retryMs: this.settings.resendMs,
         gapMs: this.settings.inboxGapMs ?? 0,
+        steerAfterMs: this.settings.inboxSteerAfterMs ?? 0,
+        owner: this.owner.name,
         agent: (address) => this.agentByAddress(address),
         held: (a) => this.fenced.has(a.threadId) || !!(a.project && this.project(a.project)?.heldAt),
         deliver: (a, text, token, bare) => this.ports.deliver(a.threadId, text, { id: `wake:${token}`, sender: "orchestrator", recipient: a.address, kind: "notice", body: bare } as Item),
+        nudge: (a, text, token) => this.ports.deliver(a.threadId, text, { id: `nudge:${token}`, sender: "orchestrator", recipient: a.address, kind: "notice" } as Item),
         log: (text) => this.ports.log(text),
         dead: (recipient, token, note) => this.wakeDead(recipient, note, token),
         paused,
@@ -1576,7 +1599,8 @@ export class Engine {
       for (let i = 0, since = this.now(); i < 5; i++) {
         await pass();
         const now = this.now();
-        crossed = this.batch.cameDue(since, now, paused);
+        crossed = this.batch.cameDue(since, now, paused, (recipient) => this.steerAt(recipient));
+        this.steerCheckedAt = now;
         if (!crossed) break;
         since = now;
       }
@@ -5020,18 +5044,20 @@ export class Engine {
   }
 
   /**
-   * Archive a project (the user, from its lead's row or the Projects tab): the work is done and handed off. Its lead and
-   * threads are retired, the mail still waiting for them is closed (not dead letters: nobody should resend it), and its
-   * cards still waiting for an answer are withdrawn. Deliverables and outputs stay. Returns the threads to archive in
-   * bb. Starting its lead again brings the project back.
+   * Archive a project (the owner, or the CoS on the owner's word): the work is done and handed off. Its lead and threads
+   * are retired, the mail still waiting for them is closed (not dead letters: nobody should resend it), its PR waits are
+   * closed and its cards still waiting for an answer are withdrawn. Deliverables and outputs stay. Returns the retired
+   * threads; the server's bb step decides which of them bb may archive. Starting its lead again brings the project back.
    */
-  archiveProject(slug: string): { threadIds: string[] } {
+  archiveProject(slug: string, by: "person" | "cos" = "person"): { threadIds: string[] } {
     return tx(this.db, () => {
       const p = this.project(slug);
       if (!p) throw new EngineError("not_found", `no project ${slug}`);
       if (p.archivedAt) throw new EngineError("bad_state", `${slug} is already archived`);
       const agents = this.agents().filter((a) => a.project === slug && (a.role === "lead" || a.role === "thread"));
       const note = "project archived";
+      const waits = this.projectWaits(slug);
+      for (const w of waits) this.db.prepare(`UPDATE waits SET closed_at = ?, outcome = 'dropped' WHERE id = ?`).run(this.now(), w.id);
       for (const a of agents) {
         this.dropRoleToolsNotices(a);
         this.closeItems(`recipient = ?`, [a.address], "superseded", note);
@@ -5063,9 +5089,56 @@ export class Engine {
       this.batch.dropProject(slug);
       if (this.settings.batchInbox) this.stuckInboxes();
       const who = agents.length ? agents.map((a) => a.address).join(", ") : "no agents";
-      this.boardAdd("archived", "person", slug, `${slug} archived`, `Retired ${who}; ${open.length} open card${open.length === 1 ? "" : "s"} withdrawn. Its deliverables and outputs stay. Start its lead to bring it back.`, null);
+      const closed = waits.length ? ` ${waits.length} PR wait${waits.length === 1 ? "" : "s"} closed.` : "";
+      this.boardAdd("archived", by, slug, `${slug} archived`, `Retired ${who}; ${open.length} open card${open.length === 1 ? "" : "s"} withdrawn.${closed} Its deliverables and outputs stay. Bring it back from Archived.`, null);
       this.ports.changed();
       return { threadIds: agents.map((a) => a.threadId) };
+    });
+  }
+
+  private projectWaits(slug: string): { id: string; owner: string; pr: string }[] {
+    return (this.db.prepare(`SELECT id, owner, pr_url AS pr FROM waits WHERE closed_at IS NULL ORDER BY created_at`).all() as { id: string; owner: string; pr: string }[]).filter(
+      (w) => w.owner === `lead:${slug}` || w.owner.startsWith(`thread:${slug}:`),
+    );
+  }
+
+  /**
+   * What an archive waits for: the project's open PR waits, and each go given but not carried out yet (a card its lead or
+   * threads asked, answered and not yet acked, or an approved plan with threads still to start, a spawn under way included).
+   * Unanswered cards don't
+   * count: the archive withdraws them.
+   */
+  archiveInFlight(slug: string): { waits: { id: string; owner: string; pr: string }[]; gos: { id: string; title: string; why: string }[] } {
+    const ours = (addr: string) => addr === `lead:${slug}` || addr.startsWith(`thread:${slug}:`);
+    const spawns = this.db.prepare(`SELECT SUM(thread_id NOT LIKE 'pending:%') AS started, SUM(thread_id LIKE 'pending:%') AS spawning FROM spawns WHERE plan_id = ?`);
+    const gos: { id: string; title: string; why: string }[] = [];
+    for (const { json } of this.db.prepare(`SELECT json FROM decisions WHERE state IN ('answered','acked') ORDER BY rowid`).all() as { json: string }[]) {
+      const d = JSON.parse(json) as Decision;
+      if (!ours(d.orchestrator.asker) && !ours(d.orchestrator.origin)) continue;
+      const plan = d.kind === "plan" && d.orchestrator.plan && d.answer?.option === d.orchestrator.plan.go ? d.orchestrator.plan : null;
+      const n = plan ? (spawns.get(d.id) as { started: number | null; spawning: number | null }) : { started: 0, spawning: 0 };
+      const left = plan ? plan.threads - (n.started ?? 0) : 0;
+      if (left > 0) gos.push({ id: d.id, title: d.request.title, why: `approved, ${left} of its ${plan!.threads} thread(s) not started${n.spawning ? ` (${n.spawning} being spawned)` : ""}` });
+      else if (d.state === "answered") gos.push({ id: d.id, title: d.request.title, why: `answered, not yet acked by ${d.orchestrator.asker}` });
+    }
+    return { waits: this.projectWaits(slug), gos };
+  }
+
+  /** After an archive: one line to every other live lead, and the kept worktrees to the Steward for cleanup under its card rules. */
+  archiveNotices(slug: string, sender: string, line: string, kept: string[]): void {
+    tx(this.db, () => {
+      for (const a of this.agents().filter((x) => x.role === "lead" && x.project !== slug))
+        this.put({ recipient: a.address, sender, kind: "notice", body: line, key: `archived:${slug}:${this.now()}:${a.address}`, needsAck: false });
+      if (kept.length && this.agentByAddress("steward"))
+        this.put({
+          recipient: "steward",
+          sender,
+          kind: "notice",
+          body: `${slug} is archived. These threads kept their worktrees (not archived in bb; stopped and hidden unless noted): ${kept.join("; ")}. Clean them up only under your cleanup card rules, after re-checking each for 0 processes, 0 dirty and 0 unpushed.`,
+          key: `archived:${slug}:${this.now()}:steward`,
+          needsAck: true,
+        });
+      this.ports.changed();
     });
   }
 

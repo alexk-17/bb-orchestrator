@@ -36,6 +36,12 @@ export function freshHandoff(folder: string, notBefore: number): string | null {
 /** The successor's first prompt: the role's brief, then the one thing to do before anything else. */
 export const movePrompt = (brief: string, handoff: string): string => `${brief.trimEnd()}\n\nRead ${handoff} before anything else.\n`;
 
+/** An archived project's lead coming back: its brief, then its newest handoff file, of any age. */
+export function restorePrompt(brief: string, folder: string): string {
+  const handoff = freshHandoff(folder, 0);
+  return handoff ? movePrompt(brief, handoff) : `${brief.trimEnd()}\n\nYour project was archived and is back. No handoff-*.md is in ${folder}: read PROJECT.md first.\n`;
+}
+
 type Selection = { provider: string; model: string; reasoning: string };
 
 /**

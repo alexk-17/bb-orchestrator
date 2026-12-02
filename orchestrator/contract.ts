@@ -634,7 +634,8 @@ export const directImageBody = z
   .strict();
 export const directSeenBody = z.object({ slug: z.string(), upTo: z.number() }).strict();
 export const archiveBody = z.object({ threadId: z.string() }).strict();
-export const archiveProjectBody = z.object({ slug: z.string().min(1).max(40) }).strict();
+export const archiveProjectBody = z.object({ slug: z.string().min(1).max(40), force: z.boolean().optional() }).strict();
+export const restoreProjectBody = z.object({ slug: z.string().min(1).max(40) }).strict();
 export const outputRemoveBody = z.object({ id: z.string() }).strict();
 export const pinBody = z.object({ slug: z.string().min(1).max(40), target: z.string().trim().min(1).max(4000), title: z.string().max(120).nullable().optional() }).strict();
 export const unpinBody = z.object({ id: z.string().min(1).max(40) }).strict();
@@ -685,6 +686,7 @@ export const WRITES = {
   directSeen: "/projects/message-seen",
   archive: "/archive",
   archiveProject: "/projects/archive",
+  restoreProject: "/projects/restore",
   outputRemove: "/outputs/remove",
   pin: "/projects/pin",
   unpin: "/projects/unpin",

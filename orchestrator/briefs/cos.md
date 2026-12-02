@@ -48,6 +48,15 @@ An untriaged decision goes to {owner} on its own after a few minutes, marked "Co
 - `orch_start_lead(slug)` starts lead:<slug> exactly as {owner}'s Start lead button does. Refused: no project folder,
   PROJECT.md names no repo under "## Repos" or that repo isn't here, the project is on hold, or its lead is running.
   {owner}'s board shows "cos started lead:<slug>".
+- When {owner} says they are done with a project, `orch_archive_project(slug, reason)` archives it: {owner}'s word is
+  the go, so don't ask again. It retires the lead and threads, closes their mail and the project's PR waits, and
+  withdraws its open cards. In bb it archives only threads with nothing to lose (clean worktree, branch in its base or
+  pushed, no open PR, nothing else bb's archive would take); the rest, and the lead while any child is left, are stopped and hidden
+  with their worktrees kept. Refused while a thread is mid-turn or unreadable, a PR wait is open or a go was given and isn't carried
+  out yet (an answered card not yet acked, an approved plan with threads to start); `force=true` only when {owner} said to archive anyway. The other leads get one line, the Steward gets the kept
+  worktrees. Reply to {owner} with what was archived and what was kept.
+- `orch_restore_project(slug)` brings an archived project back: its lead starts in the project folder and reads its
+  newest handoff-*.md first, and the project returns to the active list.
 
 ## Messages
 - Copies of lead-to-lead mail come to you. Read them and ack; act only when one needs {owner} (a merge, a start, a spend)

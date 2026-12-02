@@ -63,6 +63,7 @@ async function host() {
         if (!t) throw new Error(`no thread ${threadId}`);
         return t;
       },
+      list: async ({ archived, offset = 0 }: { archived?: boolean; offset?: number }) => (offset ? [] : [...threads.values()].filter((t) => archived === undefined || !!t.archivedAt === archived)),
       archive: async ({ threadId }: { threadId: string }) => {
         rec.archived.push(threadId);
         threads.get(threadId)!.archivedAt = Date.now();
@@ -244,6 +245,7 @@ test("the sweep lists retired threads clean or dirty, refuses agents, and --appl
   writeFileSync(join(h.worktree, "handoff-2026-11-14.md"), "# handoff\n");
   await h.call("orch_handoff", { to: "thread:demo:1", file: "handoff-2026-11-14.md", provider: "codex" });
   h.rec.hidden.length = 0;
+  h.prs.E1 = { outcome: "absent" };
   const agent = await h.cli(["sweep"], "T-lead");
   assert.match(agent.stderr, /agents don't sweep threads/);
   const list = await h.cli(["sweep"], null);

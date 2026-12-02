@@ -105,6 +105,12 @@ from the app's Needs you page, and write to a lead only from its Projects row (a
   taken slug or folder and never starts the lead. `orch_start_lead(slug)` runs the owner's Start lead checks (project
   folder, a repo under `## Repos` that exists here, not on hold, no live lead) and the board shows "cos started
   lead:<slug>".
+- **The CoS archives and restores projects.** `orch_archive_project(slug, reason, force?)` runs on the owner's word.
+  It refuses while a thread is mid-turn or unreadable, a PR wait is open or a go was given and isn't carried out yet (an answered
+  card not yet acked, an approved plan with threads to start), unless `force`. In bb
+  it archives only threads with nothing to lose; dirty, unpushed or open-PR threads, threads whose PR or git state can't be read, threads bb's archive would take others with, and the lead while any child is
+  left, are stopped and hidden with their worktrees kept, and the Steward gets that list. `orch_restore_project(slug)`
+  (or the owner's "Bring back") starts the lead, which reads its newest handoff-*.md first.
 - **The CoS sees and changes every PR wait** with `orch_watch`: `list` (the default) shows every open PR wait (whose,
   which PR, condition, age, last reading) and every timed job (interval, last and next run). `add(to, pr, when, note)`,
   `retarget(id, pr and/or when)`, `move(id, to)` and `drop(id)` work on any wait, for any live agent; the wait's old and
@@ -152,7 +158,7 @@ bb orchestrator host
 bb orchestrator decision <id>
 ```
 
-Settings (`bb plugin config orchestrator set <key> <value>`): `batchInbox` (true), `inboxDebounceMs` (2000, capped at 60000), `inboxGapMs` (120000: a lead's least time between two wakes; the owner's items and overdue items skip it; 0 = off, capped at 30 min), `escalateMinutes` (5), `resendMinutes` (10),
+Settings (`bb plugin config orchestrator set <key> <value>`): `batchInbox` (true), `inboxDebounceMs` (2000, capped at 60000), `inboxGapMs` (120000: a lead's least time between two wakes; the owner's items and overdue items skip it; 0 = off, capped at 30 min), `inboxSteerAfterMs` (180000: once a turn has run this long, actionable mail from the agent's lead, the CoS or the owner steers one line into it to call orch_inbox, once per wake; 0 = off, capped at 60 min), `escalateMinutes` (5), `resendMinutes` (10),
 `diskPct` (85), `swapPct` (50), `memPct` (90), `cpuPct` (95), `sustainSeconds` (300), `sampleSeconds` (60),
 `diskPath` (/), `cosCompactTokens` (0 = off, the default: Claude Code compacts on its own; a token count opts in), `stateDir` (empty: state/ in the plugin's data folder),
 `ownerName` (empty: agents say "the owner"), `cosTitle` (Chief of Staff), `projectsDir`, `projectRecord` (project.json),

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { EngineError } from "./model.ts";
 import { SLUG as SLUG_RE } from "./memory.ts";
 import { personaSentence } from "../personas.ts";
+import { restorePrompt } from "./move.ts";
 
 export type Repo = { path: string; base: string | null };
 
@@ -99,7 +100,7 @@ export type LeadStartPorts = {
     checkStart(role: "lead", project: string): string;
     monForStart(role: "lead", project: string): string | null;
     personaForStart?(role: "lead", project: string): { name: string; title: string; partner: string | null } | null;
-    project(slug: string): { mode: "scoping" | "active" } | null;
+    project(slug: string): { mode: "scoping" | "active"; archivedAt?: number | null } | null;
   };
   /** The projects folder (the projectsDir setting). */
   projectsDir: string;
@@ -162,7 +163,8 @@ export function leadBrief(p: Omit<LeadStartPorts, "bbProject" | "spawn">, slug: 
 }
 
 /**
- * Start lead:<slug>: one path for the owner's Start lead button and the CoS's orch_start_lead. Refused, before any
+ * Start lead:<slug>: one path for the owner's Start lead and Bring back, and the CoS's orch_start_lead and
+ * orch_restore_project. An archived project's lead reads its newest handoff first. Refused, before any
  * spawn, when the slug is bad, the project is on hold, a lead is live, or leadBrief refuses. The hold and live-lead
  * checks run again just before the spawn: the project may have been held meanwhile.
  */
@@ -171,5 +173,5 @@ export async function startLead(p: LeadStartPorts, slug: string) {
   const { folder, repo, prompt } = leadBrief(p, slug, address, introSentence(p.engine.monForStart("lead", slug), p.engine.personaForStart?.("lead", slug) ?? null));
   const { projectId, hostId } = await p.bbProject(repo.path);
   p.engine.checkStart("lead", slug); // again: the project may have been held meanwhile
-  return p.spawn({ slug, address, projectId, hostId, folder, prompt });
+  return p.spawn({ slug, address, projectId, hostId, folder, prompt: p.engine.project(slug)?.archivedAt ? restorePrompt(prompt, folder) : prompt });
 }

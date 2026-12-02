@@ -166,7 +166,7 @@ test("resolve needs a clean worktree, and a merged PR, a local merge or the owne
   const w = s.e.register("T-w1", "thread", "alpha", "T-la");
   assert.throws(() => s.e.resolve(s.lead, w.address, { prMerged: true, lastReadAt: null }), /worktree state is unknown/);
   assert.throws(
-    () => s.e.resolve(s.lead, w.address, { prMerged: true, lastReadAt: null, worktree: { clean: false, why: "uncommitted changes in 1 file(s): a.ts" } }),
+    () => s.e.resolve(s.lead, w.address, { prMerged: true, lastReadAt: null, worktree: { clean: false, kind: "dirty", why: "uncommitted changes in 1 file(s): a.ts" } }),
     /isn't clean: uncommitted changes in 1 file\(s\): a\.ts/,
     "a merged PR doesn't excuse a dirty worktree",
   );

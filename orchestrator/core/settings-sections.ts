@@ -18,7 +18,7 @@ export const SECTIONS: readonly SectionDef[] = [
     title: "Starting agents",
     keys: ["leadProvider", "leadModel", "leadReasoning", "cosProvider", "cosModel", "cosReasoning", "stewardProvider", "stewardModel", "stewardReasoning"],
   },
-  { title: "Mail and inbox", keys: ["escalateMinutes", "batchInbox", "inboxDebounceMs", "inboxGapMs", "resendMinutes", "integrationRoutes"] },
+  { title: "Mail and inbox", keys: ["escalateMinutes", "batchInbox", "inboxDebounceMs", "inboxGapMs", "inboxSteerAfterMs", "resendMinutes", "integrationRoutes"] },
   { title: "Host alarms", keys: ["diskPct", "swapPct", "memPct", "cpuPct", "sustainSeconds", "sampleSeconds", "diskPath"] },
   { title: "Notifications", keys: ["pushNeedsYou", "notifyOnlyOrchestrator"] },
   { title: "Retention", keys: ["retentionDays", "activityRetentionDays"] },

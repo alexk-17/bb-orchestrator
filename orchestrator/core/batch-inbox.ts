@@ -36,6 +36,7 @@ interface Wake {
   through_seq: number;
   note: string | null;
   recover_on_idle: number;
+  nudged_at: number | null;
 }
 interface InboxPage {
   text: string;
@@ -64,6 +65,10 @@ const REARMS_PER_TICK = 2;
 const REARM_PACE_MS = 5_000;
 /** Who the wake gap holds: leads only. */
 const gapped = (recipient: string) => recipient.startsWith("lead:");
+
+export const nudgeText = (n: number, senders: string[]) =>
+  `[orchestrator] ${n} actionable ${n === 1 ? "item" : "items"} waiting (${senders.join(", ")}): call orch_inbox now.`;
+export const NUDGE_RE = /^\[orchestrator\] \d+ actionable items? waiting \(.*\): call orch_inbox now\.$/;
 
 export class BatchInbox {
   private inflight = new Set<string>();
@@ -102,6 +107,7 @@ export class BatchInbox {
     tx(db, () => {
       addColumn(db, "inbox_entries", "arrived_at", "INTEGER");
       addColumn(db, "inbox_wakes", "recover_on_idle", "INTEGER NOT NULL DEFAULT 0");
+      addColumn(db, "inbox_wakes", "nudged_at", "INTEGER");
       db.exec(`INSERT INTO sqlite_sequence(name,seq) SELECT 'inbox_entries',0
         WHERE NOT EXISTS (SELECT 1 FROM sqlite_sequence WHERE name='inbox_entries');
         UPDATE sqlite_sequence SET seq=MAX(seq,
@@ -312,10 +318,16 @@ export class BatchInbox {
   }
 
   queuedOn(threadId: string): string[] {
-    return (this.db.prepare(`SELECT DISTINCT queued_id FROM inbox_wake_log WHERE thread_id=? AND delivery='queued' AND queued_id IS NOT NULL`).all(threadId) as { queued_id: string }[]).map((r) => r.queued_id);
+    return (this.db.prepare(`SELECT DISTINCT queued_id FROM inbox_wake_log WHERE thread_id=? AND delivery IN ('queued','nudged') AND queued_id IS NOT NULL`).all(threadId) as { queued_id: string }[]).map((r) => r.queued_id);
   }
   unqueued(id: string): void {
     this.db.prepare(`UPDATE inbox_wake_log SET delivery='cancelled' WHERE queued_id=? AND delivery='queued'`).run(id);
+    this.nudgeUnqueued(id);
+  }
+
+  /** A queued nudge left bb's queue: its log row stays, but no move needs to clear it any more. */
+  private nudgeUnqueued(id: string): void {
+    this.db.prepare(`UPDATE inbox_wake_log SET queued_id=NULL WHERE queued_id=? AND delivery='nudged'`).run(id);
   }
 
   wakes(): Wake[] {
@@ -328,7 +340,7 @@ export class BatchInbox {
   /** The owner's Resend: a wake that went out, is unsure or died starts again now, so the recipient is woken for its unread. */
   rewake(address: string): boolean {
     const updated = this.db
-      .prepare(`UPDATE inbox_wakes SET state='pending',token=?,attempts=0,due_at=?,queued_id=NULL,note=?,recover_on_idle=0 WHERE recipient=? AND state IN ('dead','sent','uncertain')`)
+      .prepare(`UPDATE inbox_wakes SET state='pending',token=?,attempts=0,due_at=?,queued_id=NULL,note=?,recover_on_idle=0,nudged_at=NULL WHERE recipient=? AND state IN ('dead','sent','uncertain')`)
       .run(token(), this.now(), RESTARTED, address) as { changes: number | bigint };
     return Number(updated.changes) > 0;
   }
@@ -360,7 +372,7 @@ export class BatchInbox {
       }
       const next = token();
       const r = this.db
-        .prepare(`UPDATE inbox_wakes SET state='pending',token=?,attempts=0,due_at=?,queued_id=NULL,note=NULL,recover_on_idle=0 WHERE recipient=? AND token=? AND state='dead'`)
+        .prepare(`UPDATE inbox_wakes SET state='pending',token=?,attempts=0,due_at=?,queued_id=NULL,note=NULL,recover_on_idle=0,nudged_at=NULL WHERE recipient=? AND token=? AND state='dead'`)
         .run(next, now, a.address, w.token) as { changes: number | bigint };
       if (!Number(r.changes)) return false;
       this.db.prepare(`INSERT INTO inbox_wake_rearms(recipient,thread_id,at,token,immediate_through_seq) VALUES(?,?,?,?,?)`).run(a.address, a.threadId, now, next, through);
@@ -419,6 +431,7 @@ export class BatchInbox {
     this.db.prepare(`UPDATE inbox_wakes SET state='sent',last_at=?,queued_id=NULL WHERE queued_id=? AND state='queued'`).run(this.now(), id);
     // a queued wake starts its turn when bb dispatches it: that is the wake's time for the gap and the counts
     this.db.prepare(`UPDATE inbox_wake_log SET delivery='dispatched',at=? WHERE queued_id=? AND delivery='queued'`).run(this.now(), id);
+    this.nudgeUnqueued(id);
     this.clearAcknowledgedWakes();
   }
   /** A queued wake was removed before it went: it is dead. Returns the wake, for the engine to tell the CoS. */
@@ -427,6 +440,7 @@ export class BatchInbox {
     const note = "queued wake cancelled; unread mail retained";
     this.db.prepare(`UPDATE inbox_wakes SET state='dead',due_at=?,note=? WHERE queued_id=?`).run(this.now(), note, id);
     this.db.prepare(`UPDATE inbox_wake_log SET delivery='cancelled' WHERE queued_id=? AND delivery='queued'`).run(id);
+    this.nudgeUnqueued(id);
     return w ? { ...w, note } : null;
   }
   missingQueue(id: string): void {
@@ -441,7 +455,7 @@ export class BatchInbox {
    * successor after a handoff starts with no gap to wait out.
    */
   lastWake(address: string, threadId: string): number | null {
-    const r = this.db.prepare(`SELECT MAX(at) AS at FROM inbox_wake_log WHERE recipient=? AND thread_id=? AND delivery!='cancelled'`).get(address, threadId) as { at: number | null };
+    const r = this.db.prepare(`SELECT MAX(at) AS at FROM inbox_wake_log WHERE recipient=? AND thread_id=? AND delivery NOT IN ('cancelled','nudged')`).get(address, threadId) as { at: number | null };
     return r.at;
   }
 
@@ -471,9 +485,16 @@ export class BatchInbox {
    * deadline still to come (an item whose deadline passes makes its wake urgent, or actionable when it is INFO), or
    * null. Without the deadlines, an item due inside a lead's wake gap waited for the gap's end or a clock pass.
    */
-  nextDue(now: number, paused?: (itemId: string) => boolean): number | null {
+  nextDue(now: number, paused?: (itemId: string) => boolean, steerAt?: (recipient: string) => number | null, steerCheckedAt = now): number | null {
     const wake = this.db.prepare(`SELECT MIN(due_at) AS at FROM inbox_wakes WHERE state='pending' AND due_at>?`).get(now) as { at: number | null };
     let next = wake.at;
+    // A threshold crossed since the last flush looked (after its passes, before this) gets one catch-up flush.
+    for (const { recipient } of this.db.prepare(`SELECT recipient FROM inbox_wakes WHERE nudged_at IS NULL`).all() as { recipient: string }[]) {
+      const at = steerAt?.(recipient) ?? null;
+      if (at === null || at <= steerCheckedAt) continue;
+      const when = Math.max(at, now + 1);
+      if (next === null || when < next) next = when;
+    }
     for (const r of this.db.prepare(`SELECT item_id, due_at FROM inbox_entries WHERE acked_at IS NULL AND due_at IS NOT NULL AND due_at>? ORDER BY due_at`).all(now) as { item_id: string; due_at: number }[]) {
       if (paused?.(r.item_id)) continue;
       if (next === null || r.due_at < next) next = r.due_at;
@@ -486,8 +507,12 @@ export class BatchInbox {
    * Whether something came due in (since, now], while a flush waited on a delivery: an unread, unpaused deadline, or a
    * pending wake. That flush judged it with the time from before, and nextDue leaves out what is already due.
    */
-  cameDue(since: number, now: number, paused?: (itemId: string) => boolean): boolean {
+  cameDue(since: number, now: number, paused?: (itemId: string) => boolean, steerAt?: (recipient: string) => number | null): boolean {
     if (this.db.prepare(`SELECT 1 FROM inbox_wakes WHERE state='pending' AND due_at>? AND due_at<=? LIMIT 1`).get(since, now)) return true;
+    for (const { recipient } of this.db.prepare(`SELECT recipient FROM inbox_wakes WHERE nudged_at IS NULL`).all() as { recipient: string }[]) {
+      const at = steerAt?.(recipient) ?? null;
+      if (at !== null && at > since && at <= now) return true;
+    }
     const rows = this.db
       .prepare(`SELECT item_id FROM inbox_entries WHERE acked_at IS NULL AND due_at IS NOT NULL AND due_at>? AND due_at<=?`)
       .all(since, now) as { item_id: string }[];
@@ -503,15 +528,86 @@ export class BatchInbox {
       .run();
   }
 
+  /** An active agent's actionable unread from its lead, the CoS or the owner that its turn doesn't hold yet. */
+  private nudgeSenders(a: Agent, w: Pick<Wake, "state">, now: number): string[] {
+    const lead = a.role === "thread" && a.project ? `lead:${a.project}` : null;
+    // Once this token's wake has gone, the turn it started already holds the mail from before it: only newer mail counts.
+    const since = w.state === "sent" || w.state === "sending" ? (a.activeAt ?? 0) : 0;
+    const rows = this.db
+      .prepare(
+        `SELECT i.sender FROM inbox_entries e JOIN items i ON i.id=e.item_id WHERE e.recipient=? AND e.acked_at IS NULL
+      AND (e.severity!='INFO' OR e.needs_reply=1 OR (e.due_at IS NOT NULL AND e.due_at<=?)) AND ${ACTIONABLE_SINCE}>=?
+      AND (i.sender IN ('person','cos',?) OR i.kind='owner.message') ORDER BY e.seq`,
+      )
+      .all(a.address, now, since, lead) as { sender: string }[];
+    return rows.map((r) => r.sender);
+  }
+
+  /** Whether a nudge claimed for this token still has mail to point at, checked again just before it is sent. */
+  nudgeStillDue(a: Agent, token: string): boolean {
+    const w = this.db.prepare(`SELECT state FROM inbox_wakes WHERE recipient=? AND token=?`).get(a.address, token) as { state: string } | undefined;
+    return !!w && this.nudgeSenders(a, w, this.now()).length > 0;
+  }
+
+  private nudging = new Set<Promise<void>>();
+  async nudgesSettled(): Promise<void> {
+    await Promise.all([...this.nudging]);
+  }
+
+  /**
+   * Mid-turn mail from the agent's lead, the CoS or the owner: one steered line per wake token, after steerAfterMs. It is
+   * claimed here and sent on its own task: a slow steer must never hold up the idle digests later in the flush.
+   */
+  private nudge(
+    a: Agent,
+    w: Wake,
+    now: number,
+    o: { steerAfterMs?: number; owner?: string; nudge?(a: Agent, text: string, token: string): Promise<DeliverResult>; log(text: string): void },
+  ): void {
+    const ms = o.steerAfterMs ?? 0;
+    if (!o.nudge || ms <= 0 || w.nudged_at !== null || a.activeAt == null || now - a.activeAt < ms) return;
+    const senders = this.nudgeSenders(a, w, now);
+    if (!senders.length) return;
+    const claim = this.db
+      .prepare(`UPDATE inbox_wakes SET nudged_at=? WHERE recipient=? AND token=? AND nudged_at IS NULL`)
+      .run(now, a.address, w.token) as { changes: number | bigint };
+    if (!Number(claim.changes)) return;
+    const named = [...new Set(senders.map((s) => (s === "person" ? (o.owner ?? "the owner") : s)))];
+    const send = o.nudge;
+    const p = (async () => {
+      try {
+        const result = await send(a, nudgeText(senders.length, named), w.token);
+        if (result.delivery === "held") {
+          this.db.prepare(`UPDATE inbox_wakes SET nudged_at=NULL WHERE recipient=? AND token=?`).run(a.address, w.token);
+          return;
+        }
+        const queuedId = result.delivery === "queued" ? result.queuedMessageId : null;
+        this.db
+          .prepare(`INSERT INTO inbox_wake_log(recipient,thread_id,token,attempt,at,delivery,queued_id,items,actionable) VALUES(?,?,?,?,?,'nudged',?,0,?)`)
+          .run(a.address, a.threadId, w.token, w.attempts, this.now(), queuedId, senders.length);
+        o.log(`inbox nudge to ${a.address} mid-turn: ${senders.length} actionable from ${named.join(", ")}`);
+      } catch (e) {
+        o.log(`inbox nudge to ${a.address} failed: ${String(e)}`);
+      }
+    })();
+    this.nudging.add(p);
+    void p.finally(() => this.nudging.delete(p));
+  }
+
   async flush(o: {
     debounceMs: number;
     retryMs: number;
     /** A lead's least time between two wakes; 0 is off. Urgent unread, restarts and retries of the same wake skip it. */
     gapMs?: number;
+    /** How long a turn runs before one nudge per wake steers into it; 0 is off. */
+    steerAfterMs?: number;
+    owner?: string;
     agent(address: string): Agent | null;
     held(a: Agent): boolean;
     /** bare: the wake without its digest, for a recipient bb will queue it behind (a turn under way) */
     deliver(a: Agent, text: string, token: string, bare: string): Promise<DeliverResult>;
+    /** One line into a running turn (steer-if-active). */
+    nudge?(a: Agent, text: string, token: string): Promise<DeliverResult>;
     log(text: string): void;
     /** An item that must not wake anyone now (an imported item whose route is off): it stays unread. */
     paused?(itemId: string): boolean;
@@ -540,7 +636,12 @@ export class BatchInbox {
       // Acked while this flush awaited an earlier delivery: no wake row was made.
       if (!w) continue;
       const a = o.agent(recipient);
-      if (!a || o.held(a) || !["idle", "unknown", "error"].includes(a.status)) continue;
+      if (!a || o.held(a)) continue;
+      if (a.status === "active") {
+        this.nudge(a, w, now, o);
+        continue;
+      }
+      if (!["idle", "unknown", "error"].includes(a.status)) continue;
       const recovering = w.recover_on_idle === 1 && a.status === "idle";
       const rearmed = w.state === "dead" && (recovering || now - w.due_at >= REARM_COOLDOWN_MS)
         && this.rearm(w, a, this.now(), recovering, o.paused);

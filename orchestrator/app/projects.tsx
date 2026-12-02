@@ -4,7 +4,7 @@ import { usePaneId } from "./key-state.ts";
 import { Fragment, useEffect, useState, type MouseEvent, type ReactNode } from "react";
 import type { z } from "zod";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { PROJECTS_VIEWS, WRITES, type ProjectsViewPick, type Agents, type Board, type Deliverables, type NeedsYou, type Projects, type Scope, type archiveProjectBody, type directMessageBody, type holdBody, type moveFreshBody, type priorityBody, type projectModeBody, type roleStartBody, type startLeadBody } from "../contract.ts";
+import { PROJECTS_VIEWS, WRITES, type ProjectsViewPick, type Agents, type Board, type Deliverables, type NeedsYou, type Projects, type Scope, type archiveProjectBody, type directMessageBody, type holdBody, type moveFreshBody, type priorityBody, type projectModeBody, type restoreProjectBody, type roleStartBody, type startLeadBody } from "../contract.ts";
 import { ASK_STATUS_TEXT, FILTERS, FILTER_WORD, attentionOrder, isQuiet, leadHead, matches, statusStale, waitLine, type Filter } from "./command-center.ts";
 import { ccCss } from "./cc-lines.tsx";
 import { INLINE_LINK, ProjectRefs, RefsContext, refCss, type SharedRefs } from "./ref-text.tsx";
@@ -150,26 +150,54 @@ function MoreMenu({ project, busy, refetchAll, narrow, onArchive, askStatus, ask
 }
 
 function ArchiveConfirm({ project, open, busy, refetchAll, onDone }: { project: Project; open: boolean; busy: boolean; refetchAll: () => void; onDone: () => void }) {
-  const archive = () => {
+  const [inFlight, setInFlight] = useState<string[] | null>(null);
+  const close = () => {
+    setInFlight(null);
     onDone();
-    const body: z.input<typeof archiveProjectBody> = { slug: project.slug };
-    void write(WRITES.archiveProject, body, { kind: "other", where: `lead:${project.slug}`, after: refetchAll });
+  };
+  const archive = async () => {
+    const body: z.input<typeof archiveProjectBody> = { slug: project.slug, ...(inFlight ? { force: true } : {}) };
+    const out = await write(WRITES.archiveProject, body, { kind: "other", where: `lead:${project.slug}`, after: refetchAll });
+    const held = out?.ok ? (out.result as { inFlight?: string[] } | null)?.inFlight : undefined;
+    if (held?.length) setInFlight(held);
+    else close();
   };
   const n = project.summary?.threads.total ?? project.threads;
   return (
-    <AlertDialog open={open} onOpenChange={(o) => (o ? undefined : onDone())}>
+    <AlertDialog open={open} onOpenChange={(o) => (o ? undefined : close())}>
       <AlertDialogContent size="sm" aria-label={`Archive ${project.slug}`} data-archive-confirm={project.slug}>
         <AlertDialogHeader>
           <AlertDialogTitle>Archive {project.slug}?</AlertDialogTitle>
           <AlertDialogDescription>
-            {project.lead ? `Its lead and ${n} ${n === 1 ? "thread" : "threads"} are archived` : "Its threads are archived"}, and their open cards withdrawn. Worktrees go after bb's grace period;
-            branches, deliverables and outputs stay. Start lead brings it back.
+            {project.lead ? `Its lead and ${n} ${n === 1 ? "thread" : "threads"} are retired` : "Its threads are retired"}, and their open cards withdrawn. bb archives only threads with nothing to
+            lose. A thread with uncommitted or unpushed work, an open PR, or a state that can't be read keeps its worktree: it is stopped and hidden, and so is the lead while any thread is kept. The board lists
+            what was kept. Bring back restarts the lead.
           </AlertDialogDescription>
         </AlertDialogHeader>
+        {inFlight ? (
+          <div className="text-sm" data-archive-in-flight={project.slug}>
+            <p className="font-medium">Work is in flight:</p>
+            <ul className="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
+              {inFlight.map((line) => (
+                <li key={line} className="break-words">{line}</li>
+              ))}
+            </ul>
+            <p className="mt-2 text-muted-foreground">Archive anyway stops what is running, closes the PR waits and drops those goes.</p>
+          </div>
+        ) : null}
         <AlertDialogFooter>
           <AlertDialogCancel data-archive-cancel="">Cancel</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" data-archive-go={project.slug} disabled={busy} onClick={archive}>
-            Archive project
+          <AlertDialogAction
+            variant="destructive"
+            data-archive-go={project.slug}
+            data-archive-force={inFlight ? "true" : "false"}
+            disabled={busy}
+            onClick={(e) => {
+              e.preventDefault();
+              void archive();
+            }}
+          >
+            {inFlight ? "Archive anyway" : "Archive project"}
           </AlertDialogAction>
         </AlertDialogFooter>
       </AlertDialogContent>
@@ -240,9 +268,9 @@ function BackRow({ onBack, children }: { onBack: () => void; children?: ReactNod
 }
 
 function ArchivedRow({ project, busy, refetchAll, onOpen }: { project: Project; busy: boolean; refetchAll: () => void; onOpen: (slug: string) => void }) {
-  const startLead = () => {
-    const body: z.input<typeof startLeadBody> = { slug: project.slug };
-    void write(WRITES.startLead, body, { kind: "other", where: `lead:${project.slug}`, after: refetchAll });
+  const bringBack = () => {
+    const body: z.input<typeof restoreProjectBody> = { slug: project.slug };
+    void write(WRITES.restoreProject, body, { kind: "other", where: `lead:${project.slug}`, after: refetchAll });
   };
   return (
     <Item asChild>
@@ -258,8 +286,8 @@ function ArchivedRow({ project, busy, refetchAll, onOpen }: { project: Project; 
           </span>
           <span className="acts">
             {project.lead ? null : (
-              <Btn size="sm" data-start-lead={project.slug} disabled={busy || project.heldAt !== null} title={`Bring ${project.slug} back with a new lead`} onClick={startLead}>
-                Start lead
+              <Btn size="sm" data-bring-back={project.slug} disabled={busy || project.heldAt !== null} title={`Bring ${project.slug} back: its lead starts and reads its newest handoff`} onClick={bringBack}>
+                Bring back
               </Btn>
             )}
           </span>

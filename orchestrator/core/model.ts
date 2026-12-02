@@ -14,6 +14,7 @@ export interface Agent {
   parentThreadId: string | null;
   status: string;
   idleAt: number | null;
+  activeAt?: number | null;
   environmentId: string | null;
   mon: string | null; // its Pokémon (mons.ts)
   monPin: { stage: number; level: number } | null; // a stage kept through a change of Pokémon (mons.ts StagePin)

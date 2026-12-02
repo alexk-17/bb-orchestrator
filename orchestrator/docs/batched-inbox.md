@@ -48,6 +48,28 @@ lead's last status. Busy/stopped/archived recipients and held projects
 wait. Delivery uses `queue-if-active`, so a status race cannot steer an active
 turn. A queued wake is not retried while it remains queued.
 
+A turn can run long while mail waits. Once an agent has been active for
+`inboxSteerAfterMs` (default 180000, 0 = off) and has actionable unread from its
+lead, the CoS or the owner, one line is steered into the turn (`steer-if-active`):
+`[orchestrator] 2 actionable items waiting (lead:demo, cos): call orch_inbox now.`
+It carries no digest and no cursor, goes at most once per wake token, never for
+INFO alone, and never to a stopped, held, archived or move-fenced agent. Once the
+token's wake has gone, only mail that became actionable after the turn began
+counts: a turn its own digest started holds the rest. It leaves
+the wake untouched: the digest still goes at idle, and the nudge counts for neither
+the gap nor the retry. The wake row's `nudged_at` shows it to the CoS, and each
+nudge is kept in `inbox_wake_log` as `nudged`. A move forwards neither wakes nor
+nudges from the old thread: it knows them by bb's recorded plugin origin and their
+text, not only by a logged id.
+
+A nudge is claimed inside the flush but sent on its own task, so a slow steer never
+holds up another agent's digest. A threshold passed while a flush waited on bb gets
+one catch-up flush. Right before the send, the plugin checks again that the thread
+is still active in bb, not stopped, held, archived or fenced, and that the mail is
+still unread. bb has no send that only joins a live turn (`steer` starts one on an
+idle thread too), so a turn that ends first drops the nudge, and the idle digest
+covers that mail.
+
 The wake reservation is persisted before the SDK call. Crashing after that call
 but before recording its result can repeat the wake, not lose or acknowledge
 mail. This is at-least-once notification, not an exactly-once SDK promise. Missing

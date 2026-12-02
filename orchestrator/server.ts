@@ -13,7 +13,7 @@ import { createPathwaysSnapshots, type PathwaysSnapshot, type PathwaysView } fro
 import { localPathwaysMap } from "./core/pathways-local.ts";
 import type { FeedPrompt } from "./core/feed.ts";
 import { type DeliverPlace, type OutputPlace, type ProofInput, SCOPING_SUMMARY_MAX, SCOPING_TASK_NAME_MAX, SECRET_TTL_MS } from "./core/engine.ts";
-import { inboxToolResult as ok } from "./core/batch-inbox.ts";
+import { inboxToolResult as ok, NUDGE_RE } from "./core/batch-inbox.ts";
 import { deliverBlocks, deliverPoints, fromJson, inputBlocksSchema, lessTextRefusal, looksLikeCode } from "./blocks.ts";
 import { CARD_CAPS, DELIVER_BUDGET, deliverBudgetRefusal } from "./core/caps.ts";
 import { ignoredTopLevelUpdate, statusParams, statusLine } from "./core/status.ts";
@@ -67,6 +67,7 @@ import {
   interactionAnswerBody,
   startLeadBody,
   archiveProjectBody,
+  restoreProjectBody,
   projectModeBody,
   scopeThreadBody,
   unscopeThreadBody,
@@ -100,6 +101,7 @@ import { placeable, pruneSections } from "./core/sections.ts";
 import { type Agent, type Decision, EngineError, OUTCOMES, projectTitle, type Role, ROLES, sectionTitle } from "./core/model.ts";
 import { introSentence, type LeadStartPorts, leadBrief, loadBrief, samePath, scopingThreadStart, startLead, type StartedBy } from "./core/start.ts";
 import { freshHandoff, HANDOFF_FRESH_MS, MID_TURN, movePrompt, moveSelection } from "./core/move.ts";
+import { cascadeFrom, type Facts, inFlightLines, inFlightRefusal, type Kept, keepReason, keptLine, type Link, restoreLead, settleInBb } from "./core/archive-project.ts";
 import { readPersonaPack } from "./personas.ts";
 import { externalMailSchema, integrationRoutes, allowImport } from "./core/integration.ts";
 import { adoptThread, type AdoptThread } from "./core/adopt.ts";
@@ -135,12 +137,12 @@ import { type ChildLevel, type NotifySaved, SAVED_KEY as NOTIFY_SAVED, serialRec
 const TOOLS_BY_ROLE: Record<Role, string[]> = {
   thread: ["orch_ask", "orch_ack", "orch_send", "orch_inbox", "orch_report", "orch_output"],
   lead: ["orch_ask", "orch_forward", "orch_answer", "orch_ack", "orch_send", "orch_inbox", "orch_report", "orch_stop_thread", "orch_spawn_thread", "orch_resolve", "orch_handoff", "orch_output", "orch_deliver", "orch_deliver_withdraw", "orch_status", "orch_scope_task", "orch_review_record"],
-  cos: ["orch_triage", "orch_propose_rule", "orch_ack", "orch_send", "orch_inbox", "orch_needs_you", "orch_moot", "orch_board_tidy", "orch_deliverables", "orch_dead_letters", "orch_start_lead", "orch_move_fresh", "orch_new_project", "orch_project_mode", "orch_watch", "orch_reply_owner"],
+  cos: ["orch_triage", "orch_propose_rule", "orch_ack", "orch_send", "orch_inbox", "orch_needs_you", "orch_moot", "orch_board_tidy", "orch_deliverables", "orch_dead_letters", "orch_start_lead", "orch_move_fresh", "orch_new_project", "orch_project_mode", "orch_watch", "orch_reply_owner", "orch_archive_project", "orch_restore_project"],
   steward: ["orch_ask", "orch_ack", "orch_send", "orch_inbox", "orch_host", "orch_cleanup", "orch_needs_you", "orch_deliverables"],
 };
 
 const roleBrief = (o: OwnerWords): Record<Role, string> => ({
-  cos: `You are the Chief of Staff (cos) in ${o.name}'s orchestrator. You hear only what needs judgment: new decisions to triage and messages to you. For each decision use orch_triage: settle (only by citing a standing rule id that covers it; never a merge card), ask_person (2-4 options, recommended first), or merge a question into a duplicate question (never a plan or merge card). Ack messages with orch_ack. You get a read-only copy of each answer ${o.name} gives (no ack). orch_needs_you lists what is on ${o.name}'s Needs you now and what was answered or went moot lately; when a card there no longer needs an answer (its PR merged, the asker found out), take it off with orch_moot(id, reason): the asker is told why. orch_deliverables lists what leads delivered to ${o.name}, its review state and proof. Dead letters (mail nobody took) come to you, not ${o.name}'s board: an hourly notice lists new ones; with orch_dead_letters resend one, re-route it to the right address, close it for its recipient, or escalate it to ${o.name}'s board with your note when only ${o.name} can fix it. orch_new_project(brief) creates a project (its folder with PROJECT.md and the project record, and its row at the brief's priority) from slug, title, repo (an existing absolute path; a URL alone is refused, nothing is cloned), goal, and optional repo_url, base, constraints, priority, mode; it refuses a taken slug or folder and never starts the lead. mode=scoping starts the project in scoping mode: its lead's cards and deliverables go only to ${o.name}'s Scope tab, you get read-only copies (never triage, settle, merge or moot them), and ${o.name}'s yes on the lead's "Scoping done?" card makes it active; orch_project_mode(slug, mode) sets or clears it on an existing project. orch_watch lists every open PR wait and timed job, and adds, retargets (another PR and/or condition), moves (to another agent) or drops any PR wait, for anyone; its owners are told. Intervals are ${o.name}'s settings: you only list them. orch_start_lead(slug) starts lead:<slug> through the same checks as ${o.name}'s Start lead button (project folder, a repo under "## Repos" that exists here, not on hold, no live lead); ${o.name}'s board shows that you started it. orch_move_fresh(who) moves a lead, or you, to a fresh thread once it has written handoff-<UTC date>.md in its folder: a new thread takes over the address, mail, cards and threads and reads that file first; the old one is stopped and hidden, never archived. You get a read-only copy of each direct message ${o.name} sends a lead from the Projects tab and of the lead's ack note: for 48 h it wins on its point over your instructions, earlier or later, and as a dead letter you may resend or escalate it but never re-route or close it. ${o.Name}'s replies to you under a post in the feed are tracked: answer each with orch_reply_owner(ref=<its id>, text), which shows your reply under it in ${o.name}'s feed; an answer only in your chat leaves it "no reply yet". A message typed straight into your chat (the Chat tab) is plain chat: answer it there. Tidy the work board at each digest with orch_board_tidy: action=list shows each project's tasks dropped with attachments, its Unfiled threads, PRs, deliverables and cards, its open tasks, and its newest Shipped tasks with a count of the older ones. A drop the lead meant (the work is over or lives elsewhere): confirm it, or merge it into the task that carries on; one dropped by mistake: restore it (its lead is told to send it back). File an Unfiled item under a task (file, with kind, ref and task) only when it is obvious where it belongs (its title or PR names the task, its thread was briefed for it); otherwise ask the lead with orch_send which task it belongs to, and file it on the answer. Merge two tasks that are the same work. A request to file merges that have no task ("file them") is the same: file each PR its thread holds under its task; a PR no thread holds you may file itself (kind pr, its URL) when its task is obvious, and the next PR pass reads its state from GitHub; ask the lead for the rest. Each change tells the lead. When a lead starts, plans or reports work one of ${o.name}'s standing practices in your recovery view covers, remind the lead of it and check that the plan's done criteria or the report say it was done (that includes plan cards you settle); ask the lead when they don't. Do not poll; wait for [orchestrator] messages.`,
+  cos: `You are the Chief of Staff (cos) in ${o.name}'s orchestrator. You hear only what needs judgment: new decisions to triage and messages to you. For each decision use orch_triage: settle (only by citing a standing rule id that covers it; never a merge card), ask_person (2-4 options, recommended first), or merge a question into a duplicate question (never a plan or merge card). Ack messages with orch_ack. You get a read-only copy of each answer ${o.name} gives (no ack). orch_needs_you lists what is on ${o.name}'s Needs you now and what was answered or went moot lately; when a card there no longer needs an answer (its PR merged, the asker found out), take it off with orch_moot(id, reason): the asker is told why. orch_deliverables lists what leads delivered to ${o.name}, its review state and proof. Dead letters (mail nobody took) come to you, not ${o.name}'s board: an hourly notice lists new ones; with orch_dead_letters resend one, re-route it to the right address, close it for its recipient, or escalate it to ${o.name}'s board with your note when only ${o.name} can fix it. orch_new_project(brief) creates a project (its folder with PROJECT.md and the project record, and its row at the brief's priority) from slug, title, repo (an existing absolute path; a URL alone is refused, nothing is cloned), goal, and optional repo_url, base, constraints, priority, mode; it refuses a taken slug or folder and never starts the lead. mode=scoping starts the project in scoping mode: its lead's cards and deliverables go only to ${o.name}'s Scope tab, you get read-only copies (never triage, settle, merge or moot them), and ${o.name}'s yes on the lead's "Scoping done?" card makes it active; orch_project_mode(slug, mode) sets or clears it on an existing project. orch_watch lists every open PR wait and timed job, and adds, retargets (another PR and/or condition), moves (to another agent) or drops any PR wait, for anyone; its owners are told. Intervals are ${o.name}'s settings: you only list them. orch_start_lead(slug) starts lead:<slug> through the same checks as ${o.name}'s Start lead button (project folder, a repo under "## Repos" that exists here, not on hold, no live lead); ${o.name}'s board shows that you started it. orch_move_fresh(who) moves a lead, or you, to a fresh thread once it has written handoff-<UTC date>.md in its folder: a new thread takes over the address, mail, cards and threads and reads that file first; the old one is stopped and hidden, never archived. When ${o.name} says they are done with a project, archive it with orch_archive_project(slug, reason): their word is the go, so don't ask again. It is refused while work is in flight (a thread mid-turn or unreadable, an open PR wait, a go given and not carried out yet) and lists it; pass force=true only when ${o.name} said to archive anyway. In bb it archives only threads with nothing to lose and stops and hides the rest with their worktrees, the lead too while any child is left; the other leads and the Steward are told. Reply to ${o.name} with what it archived and kept. orch_restore_project(slug) brings an archived project back: its lead starts and reads its newest handoff file first. You get a read-only copy of each direct message ${o.name} sends a lead from the Projects tab and of the lead's ack note: for 48 h it wins on its point over your instructions, earlier or later, and as a dead letter you may resend or escalate it but never re-route or close it. ${o.Name}'s replies to you under a post in the feed are tracked: answer each with orch_reply_owner(ref=<its id>, text), which shows your reply under it in ${o.name}'s feed; an answer only in your chat leaves it "no reply yet". A message typed straight into your chat (the Chat tab) is plain chat: answer it there. Tidy the work board at each digest with orch_board_tidy: action=list shows each project's tasks dropped with attachments, its Unfiled threads, PRs, deliverables and cards, its open tasks, and its newest Shipped tasks with a count of the older ones. A drop the lead meant (the work is over or lives elsewhere): confirm it, or merge it into the task that carries on; one dropped by mistake: restore it (its lead is told to send it back). File an Unfiled item under a task (file, with kind, ref and task) only when it is obvious where it belongs (its title or PR names the task, its thread was briefed for it); otherwise ask the lead with orch_send which task it belongs to, and file it on the answer. Merge two tasks that are the same work. A request to file merges that have no task ("file them") is the same: file each PR its thread holds under its task; a PR no thread holds you may file itself (kind pr, its URL) when its task is obvious, and the next PR pass reads its state from GitHub; ask the lead for the rest. Each change tells the lead. When a lead starts, plans or reports work one of ${o.name}'s standing practices in your recovery view covers, remind the lead of it and check that the plan's done criteria or the report say it was done (that includes plan cards you settle); ask the lead when they don't. Do not poll; wait for [orchestrator] messages.`,
   steward: `You are the Steward (steward) of the runner's resources. Host alarms arrive as [orchestrator] alarm messages with a snapshot. Report with orch_send to cos; run only the allow-listed orch_cleanup actions on your own; anything else (stopping a process, deleting other files) becomes an orch_ask card listing the exact commands. When ${o.name} answers Go on your own cleanup card, run exactly those commands, after re-checking each path for 0 processes, 0 dirty and 0 unpushed; a refused command goes back to ${o.name} with the denial and the allow rule it needs. Never kill processes you didn't start, remove a worktree outside such a card, touch other agents' files or point caches at /tmp.`,
   lead: `You are a project lead in ${o.name}'s orchestrator. Your threads' questions come to you as decision.new: settle with orch_answer (citing a standing rule that covers it, or with a note as your own call), else orch_forward to file it up. Answers to your decisions come only to you: relay to the thread with orch_send(ref=<decision id>) unless you withhold it, and ack. An answer to carry out only once a PR gets somewhere ("merge when approved"): ack it with pr and when, and the orchestrator brings it back to you then and reminds you daily; arm no watcher of your own. Use orch_ask for your own questions (2-4 options, recommended first; it never blocks). While your project is scoping (orch_inbox says so), your cards and deliverables go only to ${o.name}'s Scope tab: ask ${o.name} there, start no build threads (read-only investigation is fine), and end it with orch_ask(scoping_done={summary, project_md}) once the goal, constraints and first plan are in PROJECT.md. To scope only part of a project, open a scoping task (orch_scope_task), start its scoping thread with orch_spawn_thread(scope_task) and file its cards with scope_task (${o.name} sees who plans each task: you, or its scoping thread); orch_ask(scoping_done={summary, doc, task}) proposes closing it, and ${o.name}'s yes closes only that task. Threads start only from a plan card ${o.name} approved: orch_ask(kind=plan, threads=<n>, options with the go option first) lists each thread (title, goal, model, done criteria); once the answer is its go, start each with orch_spawn_thread(plan=<id>). Threads you start any other way are flagged. Put each of ${o.name}'s standing practices in your recovery view that applies into your plan cards' done criteria and your threads' briefs, and check your threads' reports against it.Resolve a finished thread with orch_resolve: it retires the role and archives the thread once its worktree is clean (nothing uncommitted, its branch in its base branch or pushed) and its PR is merged, its branch is merged into its base, its PR was closed unmerged after its report, or ${o.name} has read its final report, or pass handed_off {pr, owner} when its open PR now belongs to someone else; a dirty worktree is refused with the reason. To swap a thread to another provider, have it write handoff-<UTC date>.md in its worktree, then orch_handoff. ${o.Name} sees only your deliverables and your questions: orch_deliver (finished work with proof) and orch_ask. Bundle your threads' work into deliverables that prove the result (screenshots, video, test output, PR), not into narration. Write them for a 10-second read: visuals first; each decision or finding is one line plus a short why (points); a one-line summary; no file:line, SHAs, logs or tool names at the top, those go in text or doc proof under Details (a PR review: a verdicts block for every PR, the recommended decisions, then 2-4 findings; proof that something works: screenshots or video of it happening, checks; a root cause: rca, a screenshot of the failure, a diagram of where it sits). Never message ${o.name} any other way. ${o.Name} may write to you directly from the Projects tab (a direct message, kind owner.message): answer it only with orch_ack(id, outcome, note), at once even for long work; the note is what ${o.name} reads on the row ("done" means taken, so say whether it is finished) and the CoS gets a copy. For 48 h it wins on its point over a CoS instruction, earlier or later; only ${o.name}'s own later word changes it. If the CoS says ${o.name} changed their mind, file one card with both instructions as options; say in your note what you set aside, and tell the CoS. orch_inbox lists those still in force. A direct message is never an approval: a merge, a production change or a public push still needs its own card citing the message id, and it can't be acked with pr and when. On deliverable.changes: fix it, then orch_deliver(revises=<id>). On deliverable.next: do what ${o.name} asked, then ack it with an outcome and a note saying what you did; the note shows on the deliverable. orch_output only records a file (for example one you then give as proof); it never reaches ${o.name}. Publish orch_status (goal, numbered steps with the current one, what you wait on, blockers) when you start, at each step change and whenever what you wait on changes: it is your project page's step bar, and stale after 2 h. Each step is a task on the work board: send every step back with the id (t-…) the last reply gave it, also when you reword it, and name the task (task=) on plan cards, orch_ask and orch_deliver. A step that is stuck takes a one-line blocker (steps[].blocker). When only ${o.name}'s access or go can clear it, mark it {text, owner: true}: that files one card on ${o.name}'s Needs you (never orch_ask it as well); act on the answer, then clear the blocker and the card closes. When a thread finishes and at each milestone, include update (working_on: 1-3 bullets, at, needs) in orch_status: it is the Lead status card on your project and replaces the last one. Write it for ${o.name}, in plain words, about the task and what is done: 1-3 short bullets of at most 12 words each; no SHAs, run ids, file paths, flag internals or tool names unless ${o.name} needs them to act. Good: 'Search fix merged; preview ready for Robin to test'. Bad: 'Rebased 4087 onto main at 3f2a1c9, CI run 88123 green'.`,
   thread: `You are a worker thread in ${o.name}'s orchestrator. Ask your lead with orch_ask (2-4 options, recommended first); it returns at once with an id, so carry on or end your turn: the answer comes as a message. Message only your lead (orch_send). When an answer or message is handled, close it with orch_ack(id, outcome); replying to its sender with ref=<its id> closes it as replied, and an ack after that still records the real outcome. Report finished work with orch_report (with the PR URL when there is one). Follow each of ${o.name}'s standing practices in your recovery view that applies to your work, and say in your report what you did for it. Use orch_output to record a finished artefact (a doc, video, image, report or link) so your lead can put it in a deliverable as proof; ${o.name} sees only what your lead delivers.`,
@@ -156,6 +158,11 @@ function gapMs(v: unknown): number {
   return typeof v === "number" && Number.isFinite(v) ? Math.min(30 * 60_000, Math.max(0, v)) : 120_000;
 }
 
+/** 0 is off, so no `|| default`. */
+function steerMs(v: unknown): number {
+  return typeof v === "number" && Number.isFinite(v) ? Math.min(60 * 60_000, Math.max(0, v)) : 180_000;
+}
+
 function fail(text: string) {
   return { content: [{ type: "text" as const, text }], isError: true };
 }
@@ -169,6 +176,7 @@ export default async function plugin(bb: BbPluginApi) {
     batchInbox: { type: "boolean", label: "Batched inbox: one debounced wake per recipient instead of each message into a turn (on, the default; off: per-message delivery)", default: true },
     inboxDebounceMs: { type: "number", label: "Inbox wake debounce (milliseconds)", default: 2000 },
     inboxGapMs: { type: "number", label: "Lead wake gap: least time between two inbox wakes of the same lead; the owner's items and overdue items skip it (milliseconds, 0 = off)", default: 120000 },
+    inboxSteerAfterMs: { type: "number", label: "Mid-turn nudge: once a turn has run this long, actionable mail from the agent's lead, the CoS or you steers one line into it saying to call orch_inbox (milliseconds, 0 = off)", default: 180000 },
     resendMinutes: { type: "number", label: "Unacked items are re-sent after the recipient idles (minutes)", default: 10 },
     diskPct: { type: "number", label: "Disk alarm (%)", default: 85 },
     swapPct: { type: "number", label: "Swap alarm (%)", default: 50 },
@@ -316,6 +324,15 @@ export default async function plugin(bb: BbPluginApi) {
     }
   }
 
+  /**
+   * The plugin's own inbox wake or nudge, known by bb's recorded origin and its text, not by the id the plugin logged (a
+   * crash can lose that). The successor gets its own for the mail; a forwarded copy would carry nothing it can act on.
+   */
+  function ownInboxNotice(originPluginId: string | null | undefined, input: unknown[] | undefined): boolean {
+    const text = (input?.[0] as { text?: string } | undefined)?.text ?? "";
+    return originPluginId === bb.pluginId && (/^\[orchestrator\] Inbox wake \S+\./.test(text) || NUDGE_RE.test(text));
+  }
+
   async function deliver(threadId: string, text: string, item: { sender: string; id?: string; kind?: string; body?: string }): Promise<DeliverResult> {
     const agent = engine.agentByThread(threadId);
     if (agent?.status === "stopped") return { delivery: "held", why: "stopped by the orchestrator" };
@@ -324,6 +341,9 @@ export default async function plugin(bb: BbPluginApi) {
     const sender = engine.agentByAddress(item.sender);
     const images = item.id && (item.kind === "owner.message" || item.kind === "owner.cos") ? engine.directImagesOf(item.id) : [];
     const wake = !!item.id?.startsWith("wake:");
+    // bb has no send that only joins a live turn: a turn that ended meanwhile drops the nudge, and its idle digest follows.
+    if (item.id?.startsWith("nudge:") && ((t as { status?: string }).status !== "active" || !engine.nudgeDue(threadId, item.id.slice("nudge:".length))))
+      return { delivery: "held", why: "no live turn or nothing left to point at" };
     const queue = wake || item.kind === "owner.cos";
     const req = { threadId, mode: queue ? ("queue-if-active" as const) : ("steer-if-active" as const), ...(sender ? { senderThreadId: sender.threadId } : {}) };
     // A wake bb queues behind a running turn goes bare: its digest would be stale by the time it is read.
@@ -344,7 +364,7 @@ export default async function plugin(bb: BbPluginApi) {
       try { allowImport(effectiveRoutes(), source, to); return true; }
       catch { return false; }
     }, deliver, mirror, changed, log: (m) => bb.log.warn(m), cardUp: (d) => void pushCard(d), delivered: (d) => void pushDelivered(d), files: () => ({ dir: join(stateDir(), "deliverables"), kept: join(stateDir(), "threads") }) },
-    { escalateMs: cfg.escalateMinutes * 60_000, resendMs: cfg.resendMinutes * 60_000, owner: cfg.ownerName, pokemon: cfg.pokemon, batchInbox: cfg.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, cfg.inboxDebounceMs || 2000)), inboxGapMs: gapMs(cfg.inboxGapMs), personas: loadPack(cfg.personaPack) },
+    { escalateMs: cfg.escalateMinutes * 60_000, resendMs: cfg.resendMinutes * 60_000, owner: cfg.ownerName, pokemon: cfg.pokemon, batchInbox: cfg.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, cfg.inboxDebounceMs || 2000)), inboxGapMs: gapMs(cfg.inboxGapMs), inboxSteerAfterMs: steerMs(cfg.inboxSteerAfterMs), personas: loadPack(cfg.personaPack) },
   );
   const openPrs = registerOpenPrs(bb, engine, () => cfg);
   const boardSince = registerBoardSince(bb, { db, engine, login: () => cfg.githubLogin, mark, sleep });
@@ -415,8 +435,8 @@ export default async function plugin(bb: BbPluginApi) {
     reviewQueue.changed();
     changed(EVERYTHING);
     const before = engine.settings;
-    engine.settings = { escalateMs: next.escalateMinutes * 60_000, resendMs: next.resendMinutes * 60_000, owner: next.ownerName, pokemon: next.pokemon, batchInbox: next.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, next.inboxDebounceMs || 2000)), inboxGapMs: gapMs(next.inboxGapMs), personas: loadPack(next.personaPack) };
-    if (engine.settings.inboxGapMs !== before.inboxGapMs) void flush();
+    engine.settings = { escalateMs: next.escalateMinutes * 60_000, resendMs: next.resendMinutes * 60_000, owner: next.ownerName, pokemon: next.pokemon, batchInbox: next.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, next.inboxDebounceMs || 2000)), inboxGapMs: gapMs(next.inboxGapMs), inboxSteerAfterMs: steerMs(next.inboxSteerAfterMs), personas: loadPack(next.personaPack) };
+    if (engine.settings.inboxGapMs !== before.inboxGapMs || engine.settings.inboxSteerAfterMs !== before.inboxSteerAfterMs) void flush();
     reloadMemory();
     if (notifyFlip) void notifyOnly();
   });
@@ -1128,7 +1148,7 @@ export default async function plugin(bb: BbPluginApi) {
       const pushed = remote ? ((await gitCall("workspaceStatus", { environmentId, mergeBaseBranch: remote })) as WorkspaceRead) : null;
       return worktreeVerdict(base, remotes, pushed);
     } catch (e) {
-      return { clean: false, why: `its git status couldn't be read (${errText(e)})` };
+      return { clean: false, kind: "unread", why: `its git status couldn't be read (${errText(e)})` };
     }
   }
 
@@ -1757,7 +1777,8 @@ export default async function plugin(bb: BbPluginApi) {
     changed([BB]);
   });
   bb.events.on("message.dispatched", ({ entry }) => {
-    const ours = engine.batch.queuedOn(entry.threadId).includes(entry.id);
+    const row = entry as unknown as { originPluginId?: string | null; content?: unknown[] };
+    const ours = engine.batch.queuedOn(entry.threadId).includes(entry.id) || ownInboxNotice(row.originPluginId, row.content);
     engine.dispatched(entry.id);
     if (!engine.agentByThread(entry.threadId)) void stopStray(entry.threadId, ours ? undefined : (entry as unknown as HeldRow));
   });
@@ -2908,19 +2929,187 @@ export default async function plugin(bb: BbPluginApi) {
     return { threadId };
   });
 
-  startRoute(WRITES.archiveProject, archiveProjectBody, async ({ slug }) => {
-    const all = engine.agents();
-    const { threadIds } = engine.archiveProject(slug);
-    const leadFirst = (id: string) => (all.find((a) => a.threadId === id)?.role === "lead" ? 1 : 0);
-    const failed: string[] = [];
-    for (const threadId of [...threadIds].sort((a, b) => leadFirst(a) - leadFirst(b))) {
-      const t = await bb.sdk.threads.get({ threadId }).catch(() => null);
-      if (!t || (t as { archivedAt?: number | null }).archivedAt) continue;
-      await bb.sdk.threads.archive({ threadId }).catch((e) => failed.push(`${threadId} (${errText(e)})`));
+  type Archived = { slug: string; threads: number; archived: string[]; already: string[]; kept: Kept[] };
+
+  async function archiveInFlight(slug: string): Promise<string[]> {
+    const p = engine.project(slug);
+    if (!p) throw new EngineError("not_found", `no project ${slug}`);
+    if (p.archivedAt) throw new EngineError("bad_state", `${slug} is already archived`);
+    const midTurn: { address: string; status: string }[] = [];
+    const unread: { address: string; why: string }[] = [];
+    for (const a of engine.agents().filter((x) => x.project === slug && (x.role === "lead" || x.role === "thread"))) {
+      try {
+        const t = await threadInfo(a.threadId);
+        if (MID_TURN.includes(t.status)) midTurn.push({ address: a.address, status: t.status });
+      } catch (e) {
+        unread.push({ address: a.address, why: errText(e) });
+      }
     }
-    if (failed.length) engine.boardAdd("notice", "orchestrator", slug, `${slug}: ${failed.length} thread(s) not archived in bb`, `Archive them by hand: ${failed.join(", ")}`, null);
+    return inFlightLines({ midTurn, unread, ...engine.archiveInFlight(slug) });
+  }
+
+  /** What bb's archive of a thread would lose. Fails closed: a PR state that can't be read fresh keeps the worktree. */
+  async function archiveFacts(threadId: string): Promise<Facts> {
+    const t = (await threadInfo(threadId)) as ThreadInfo & { archivedAt?: number | null };
+    const archived = !!t.archivedAt;
+    const none = { archived, status: t.status, worktree: null, worktreePath: null, openPr: null, prUnread: null };
+    if (archived || !t.environmentId) return none;
+    const env = (await bb.sdk.environments.get({ environmentId: t.environmentId })) as unknown as { path?: string | null; managed?: boolean };
+    // bb removes only the folders it manages; the lead's own project folder is never one
+    if (env.managed === false) return none;
+    let openPr: string | null = null;
+    let prUnread: string | null = null;
+    try {
+      await bb.sdk.plugins.callRpc({ pluginId: "bb--github-pr-status", method: "refresh", input: { environmentId: t.environmentId }, outputSchema: z.any() });
+      const read = (await prFetch([t.environmentId]))[t.environmentId];
+      if (!read) prUnread = "no reading";
+      else if (read.outcome === "unavailable") prUnread = read.message ?? "unavailable";
+      else if (read.outcome === "available" && !["merged", "closed"].includes(read.pullRequest.state)) openPr = read.pullRequest.url;
+    } catch (e) {
+      prUnread = errText(e);
+    }
+    return { archived, status: t.status, worktree: await worktreeOf(t.environmentId), worktreePath: env.path ?? null, openPr, prUnread };
+  }
+
+  /** The unarchived threads, hidden ones too, that bb's archive of `threadId` would also archive. */
+  async function bbDependents(threadId: string): Promise<string[]> {
+    const live: Link[] = [];
+    for (;;) {
+      const page = (await bb.sdk.threads.list({ archived: false, includeHidden: true, limit: 200, offset: live.length })) as unknown as Link[];
+      if (!page.length) break;
+      live.push(...page);
+    }
+    return cascadeFrom(threadId, live, async (id) => {
+      try {
+        return (await bb.sdk.threads.get({ threadId: id })) as unknown as Link;
+      } catch (e) {
+        // only a deleted thread is not found, and bb deletes the threads under it with it: a dead end
+        if ((e as { code?: string }).code === "thread_not_found" || /thread_not_found|Thread not found/i.test(errText(e))) return null;
+        throw e;
+      }
+    });
+  }
+
+  /**
+   * bb's archive of one thread. If it took anything else, all of it is unarchived at once (bb keeps a worktree it
+   * unarchives within its grace period) and this throws, so the thread is kept.
+   */
+  async function archiveOnly(threadId: string, project: string | null): Promise<string[]> {
+    const r = await bb.sdk.threads.archive({ threadId });
+    const extra = r.archivedThreadIds.filter((id) => id !== threadId);
+    if (!extra.length) return r.archivedThreadIds;
+    const failed: string[] = [];
+    // bb unarchives a lifecycle dependent only after its owner; its list has descendants first
+    for (const id of [threadId, ...extra.reverse()]) await bb.sdk.threads.unarchive({ threadId: id }).catch((e: unknown) => failed.push(`${id} (${errText(e)})`));
+    engine.boardAdd(
+      "notice",
+      "orchestrator",
+      project,
+      `bb's archive of ${threadId} took ${extra.length} more thread(s)`,
+      failed.length ? `Unarchive these by hand before bb's grace period ends, or their worktrees go: ${failed.join(", ")}.` : `Unarchived ${threadId} and ${extra.join(", ")} at once.`,
+      threadId,
+    );
+    throw new Error(`its archive took ${extra.join(", ")} too; ${failed.length ? `not unarchived: ${failed.join(", ")}` : "all unarchived at once"}`);
+  }
+
+  /** Both archive paths, once work in flight is ruled out or forced: retire in the engine, then archive in bb only what is safe. */
+  async function archiveProjectSafely(slug: string, by: "person" | "cos", reason: string | null): Promise<Archived> {
+    const agents = engine.agents().filter((a) => a.project === slug && (a.role === "lead" || a.role === "thread"));
+    engine.archiveProject(slug, by);
+    const paths = new Map<string, string | null>();
+    const done = await settleInBb(
+      agents.map((a) => ({ threadId: a.threadId, address: a.address, lead: a.role === "lead" })),
+      {
+        facts: async (c) => {
+          const f = await archiveFacts(c.threadId);
+          paths.set(c.threadId, f.worktreePath);
+          return f;
+        },
+        dependents: bbDependents,
+        archive: async (id) => {
+          const kept = keepFiles(id, paths.get(id) ?? null);
+          const ids = await archiveOnly(id, slug);
+          engine.boardAdd("archived", "orchestrator", slug, `Archived ${id}`, `bb archived: ${ids.join(", ")}. The branch stays.${kept}`, id);
+        },
+        stop: async (id) => void (await bb.sdk.threads.stop({ threadId: id })),
+        hide: async (id) => void (await bb.sdk.threads.update({ threadId: id, visibility: "hidden" })),
+      },
+    );
+    const kept = done.kept.map(keptLine);
+    engine.boardAdd(
+      "notice",
+      by,
+      slug,
+      `${slug}: ${done.archived.length} archived in bb, ${done.kept.length} kept`,
+      `${reason ? `Why: ${reason}. ` : ""}Archived in bb: ${done.archived.join(", ") || "none"}.${kept.length ? ` Kept, stopped and hidden unless noted: ${kept.join("; ")}.` : ""}`,
+      null,
+    );
+    engine.archiveNotices(slug, by === "cos" ? "cos" : "orchestrator", `${slug} is archived${reason ? ` (${reason})` : ""}: lead:${slug} and its threads are retired, so mail to them is closed.`, done.kept.filter((k) => k.worktree).map(keptLine));
+    void flush();
     await pruneProjectSections();
-    return { slug, threads: threadIds.length, failed };
+    return { slug, threads: agents.length, ...done };
+  }
+
+  // Not refused: the owner's dialog lists what is in flight and offers to archive anyway.
+  startRoute(WRITES.archiveProject, archiveProjectBody, async ({ slug, force }) => {
+    const inFlight = await archiveInFlight(slug);
+    if (inFlight.length && force !== true) return { slug, inFlight };
+    return archiveProjectSafely(slug, "person", null);
+  });
+
+  startRoute(WRITES.restoreProject, restoreProjectBody, async ({ slug }) => {
+    const a = await restoreLead(leadStart("person"), slug);
+    return { threadId: a.threadId, address: a.address, mon: a.mon };
+  });
+
+  bb.agents.registerTool({
+    name: "orch_archive_project",
+    description: `CoS only: archive a project when ${O.name} says they are done with it; their words are the go, so don't ask again. Retires its lead and threads, closes their mail and its PR waits, withdraws its open cards, and moves it to Archived. In bb, a thread is archived only when nothing would be lost (clean worktree, branch in its base or pushed, a fresh PR read showing no open PR, and nothing else bb's archive of it would take); every other thread, and the lead while any child is left, is stopped and hidden with its worktree kept. Refused while any of its threads is mid-turn or its state can't be read, it has open PR waits, or a go was given and isn't carried out yet (a card its lead or threads asked, answered and not yet acked, or an approved plan with threads still to start, a spawn under way included); the refusal lists them. Unanswered cards don't block: they are withdrawn. force=true archives anyway (mid-turn threads are stopped). The other leads get one line; the Steward gets the kept worktrees. Reply to ${O.name} with what was archived and kept.`,
+    presentation: { label: { pending: "Archiving a project", completed: "Archived a project" } },
+    parameters: z.object({
+      slug: z.string().max(80).describe("The project's slug"),
+      reason: z.string().max(300).describe(`Why, in ${O.name}'s words`),
+      force: z.boolean().optional().describe("Archive even with work in flight"),
+    }),
+    execute: async (p, { threadId }) => {
+      try {
+        const a = caller(threadId);
+        if (a.role !== "cos") throw new EngineError("forbidden", "CoS only");
+        const slug = String(p.slug ?? "").trim();
+        if (!slug) throw new EngineError("invalid", "give slug: the project to archive");
+        const r = await oneAtATime(async () => {
+          const inFlight = await archiveInFlight(slug);
+          if (inFlight.length && p.force !== true) throw new EngineError("bad_state", inFlightRefusal(slug, inFlight));
+          return archiveProjectSafely(slug, "cos", String(p.reason ?? "").trim() || null);
+        });
+        const kept = r.kept.map(keptLine);
+        return ok(
+          `Archived ${slug}: ${r.threads} agent(s) retired. In bb, archived: ${r.archived.join(", ") || "none"}${r.already.length ? `; already archived: ${r.already.join(", ")}` : ""}. ${kept.length ? `Kept, stopped and hidden unless noted: ${kept.join("; ")}. The Steward has the list for cleanup.` : "Nothing kept."} The other leads were told. Bring it back with orch_restore_project(slug="${slug}").`,
+        );
+      } catch (e) {
+        return fail(errText(e));
+      }
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "orch_restore_project",
+    description: `CoS only: bring back an archived project, as ${O.name}'s "Bring back" on its Archived row does. Starts lead:<slug> in its project folder, told to read its newest handoff-*.md first; the project returns to the active list. Refused for a project that isn't archived, is on hold, or whose folder or repo is missing.`,
+    presentation: { label: { pending: "Bringing a project back", completed: "Brought a project back" } },
+    parameters: z.object({ slug: z.string().max(80).describe("The project's slug") }),
+    execute: async (p, { threadId }) => {
+      try {
+        const a = caller(threadId);
+        if (a.role !== "cos") throw new EngineError("forbidden", "CoS only");
+        const slug = String(p.slug ?? "").trim();
+        if (!slug) throw new EngineError("invalid", "give slug: the project to bring back");
+        const lead = await oneAtATime(() => restoreLead(leadStart("cos"), slug));
+        void flush();
+        return ok(`Brought ${slug} back: ${lead.address} started (${lead.threadId}) and reads its newest handoff first.`);
+      } catch (e) {
+        return fail(errText(e));
+      }
+    },
   });
 
   const leadStart = (by: StartedBy): LeadStartPorts => ({
@@ -3237,11 +3426,9 @@ export default async function plugin(bb: BbPluginApi) {
     for (const why of swept(await forwardStray(threadId, to.threadId))) engine.moveFailed(threadId, why);
   }
 
-  /** The successor gets its own wake for the mail; a forwarded copy of the old one would carry nothing it can act on. */
-  const inboxWake = (ev: { originPluginId?: string; input: unknown[] }) =>
-    ev.originPluginId === bb.pluginId && /^\[orchestrator\] Inbox wake \S+\./.test((ev.input[0] as { text?: string } | undefined)?.text ?? "");
+  const inboxWake = (ev: { originPluginId?: string; input: unknown[] }) => ownInboxNotice(ev.originPluginId, ev.input);
 
-  /** Sends the successor each turn requested on `from` after the move's cut, other than the plugin's inbox wakes, once per request. */
+  /** Sends the successor each turn requested on `from` after the move's cut, other than the plugin's inbox wakes and nudges, once per request. */
   function forwardStray(from: string, to: string): Promise<Swept> {
     const cut = engine.moveOf(from)?.cutSeq;
     if (cut == null) return Promise.resolve({ failed: [], unread: null });
@@ -3292,7 +3479,7 @@ export default async function plugin(bb: BbPluginApi) {
       for (const row of rows) {
         if (ours.has(row.id) || unsent.has(row.id)) continue;
         try {
-          await forwardRow(from, to, row, "held");
+          if (!ownInboxNotice((row as { originPluginId?: string | null }).originPluginId, row.content)) await forwardRow(from, to, row, "held");
           await bb.sdk.threads.queuedMessages.delete({ threadId: from, queuedMessageId: row.id });
         } catch (e) {
           failed.push(notSent(from, row.id, "held", e));
@@ -3654,7 +3841,9 @@ export default async function plugin(bb: BbPluginApi) {
                   .catch((e: unknown) => (lines.push(`  ${r.threadId}: not hidden (${errText(e)})`), false));
                 if (ok) hid++;
               }
-              if (v.clean && (await archiveThreads([r.threadId], r.project)).archived.length) archived++;
+              const why = await Promise.all([archiveFacts(r.threadId), bbDependents(r.threadId)]).then(([f, d]) => keepReason(f, d), (e: unknown) => `its bb state couldn't be read (${errText(e)})`);
+              if (why) lines.push(`  ${r.threadId}: kept: ${why}`);
+              else if ((await archiveThreads([r.threadId], r.project)).archived.length) archived++;
             }
             const tail = apply ? `applied: hid ${hid}, archived ${archived}` : `${lines.length} thread(s); --apply hides the handoff predecessors and archives the clean ones`;
             return out(`${lines.length ? lines.join("\n") : "no retired threads left unarchived"}\n${tail}`);

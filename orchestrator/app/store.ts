@@ -149,6 +149,12 @@ export async function write(path: string, body: unknown, opts: WriteOptions): Pr
   return out;
 }
 
+/** A message on a page's error line, for an outcome that came back ok but did nothing. */
+export function showError(where: string, message: string) {
+  gate.error = { where, message };
+  emit();
+}
+
 export function pruneGone(cards: ReadonlySet<string>, deferred: ReadonlySet<string>) {
   let any = false;
   for (const [key, hide] of gone) {

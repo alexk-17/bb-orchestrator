@@ -30,7 +30,7 @@ function ws(o: { files?: (string | { path: string; status: string })[]; ahead?: 
 
 test("uncommitted files refuse, naming them", () => {
   const v = worktreeVerdict(ws({ files: ["a.ts", "b.ts"] }), [], null);
-  assert.deepEqual(v, { clean: false, why: "uncommitted changes in 2 file(s): a.ts, b.ts" });
+  assert.deepEqual(v, { clean: false, kind: "dirty", why: "uncommitted changes in 2 file(s): a.ts, b.ts" });
   const many = worktreeVerdict(ws({ files: ["1", "2", "3", "4", "5", "6", "7"] }), [], null);
   assert.match(many.why, /\(\+2 more\)/);
 });
@@ -39,7 +39,7 @@ test("untracked handoff-*.md and report.md at the root don't make a worktree dir
   const note = { path: "handoff-2026-11-14.md", status: "??" };
   const report = { path: "report.md", status: "??" };
   assert.deepEqual(worktreeVerdict(ws({ files: [note, report], state: "untracked" }), [], null), { clean: true, inBase: true, why: "its branch is in main" });
-  assert.deepEqual(worktreeVerdict(ws({ files: [note, report, { path: "notes.txt", status: "??" }], state: "untracked" }), [], null), { clean: false, why: "uncommitted changes in 1 file(s): notes.txt" });
+  assert.deepEqual(worktreeVerdict(ws({ files: [note, report, { path: "notes.txt", status: "??" }], state: "untracked" }), [], null), { clean: false, kind: "dirty", why: "uncommitted changes in 1 file(s): notes.txt" });
   assert.equal(worktreeVerdict(ws({ files: [{ path: "report.md", status: "M" }] }), [], null).clean, false, "a tracked report.md that changed is a real change");
   assert.equal(worktreeVerdict(ws({ files: [{ path: "handoff-2026-11-14.md", status: "M" }] }), [], null).clean, false, "a tracked, edited handoff file is a real change");
   assert.equal(worktreeVerdict(ws({ files: [{ path: "docs/handoff-x.md", status: "??" }] }), [], null).clean, false, "only at the worktree root");
@@ -65,7 +65,7 @@ test("committed but unmerged work is judged by its commits, not called uncommitt
 });
 
 test("commits only in the worktree refuse: no remote, not pushed, or the remote copy behind", () => {
-  assert.deepEqual(worktreeVerdict(ws({ ahead: 2 }), [], null), { clean: false, why: "2 commit(s) not in main and there is no remote: c0 commit 0, c1 commit 1" });
+  assert.deepEqual(worktreeVerdict(ws({ ahead: 2 }), [], null), { clean: false, kind: "unpushed", why: "2 commit(s) not in main and there is no remote: c0 commit 0, c1 commit 1" });
   assert.match(worktreeVerdict(ws({ ahead: 1 }), ["origin/main"], null).why, /feat isn't pushed/);
   assert.match(worktreeVerdict(ws({ ahead: 1 }), ["origin/main", "origin/feat"], ws({ ahead: 1, base: "origin/feat" })).why, /origin\/feat is behind/);
 });

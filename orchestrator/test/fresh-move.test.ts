@@ -8,6 +8,7 @@ import plugin from "../server.ts";
 import { Engine, type DeliverResult } from "../core/engine.ts";
 import { WRITES } from "../contract.ts";
 import { moveSelection } from "../core/move.ts";
+import { nudgeText } from "../core/batch-inbox.ts";
 
 // Scratch space inside the worktree (git-ignored): never the system temp folder, never a real projects folder.
 const SCRATCH = join(import.meta.dirname, "..", ".scratch-test");
@@ -624,6 +625,30 @@ test("a child's notice bb holds for the lead during the move goes to the success
   assert.deepEqual(to("T-lead"), [], "nothing is ever sent to the old thread");
 });
 
+test("a nudge bb holds on the old thread with no logged id is known by its origin and text: removed, never forwarded", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  const row = (id: string, text: string, originPluginId?: string) => ({ id, content: [{ type: "text", text, mentions: [] }], senderThreadId: null, ...(originPluginId ? { originPluginId } : {}) });
+  const nudge = nudgeText(1, ["cos"]);
+  s.hooks.spawn = () => void s.queued.set("T-lead", [row("q-nudge", nudge, "orchestrator"), row("q-typed", nudge)]);
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  const to = (id: string) => s.sends.filter((x) => x.threadId === id).map((x) => x.text);
+  assert.equal(to("T-new1").filter((t) => t === nudge).length, 1, "only the copy someone typed is forwarded, not the plugin's own");
+  assert.deepEqual(s.queued.get("T-lead"), [], "the plugin's nudge is gone from the old thread too");
+});
+
+test("a dispatched nudge from the old thread with no logged id is not forwarded as mail", async () => {
+  const s = await server();
+  s.handoff(s.lead);
+  assert.ok((await s.move("T-lead")).ok);
+  s.db.prepare(`UPDATE role_moves SET cut_seq = NULL WHERE from_thread = 'T-lead'`).run();
+  const text = nudgeText(2, ["lead:demo", "cos"]);
+  await s.handlers.get("message.dispatched")!({ entry: { id: "q-n", threadId: "T-lead", content: [{ type: "text", text, mentions: [] }], senderThreadId: null, originPluginId: "orchestrator" } });
+  await settle();
+  assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text === text).length, 0);
+});
+
 test("a failed successor metadata write after the takeover keeps the move for Retry, and the CoS's pending stop", async () => {
   const s = await server();
   s.handoff(s.cosFolder);
@@ -785,6 +810,7 @@ test("a turn bb admits on the old lead after the commit's check is stopped as it
   const stops = () => touched(s.calls, "stop").filter((id) => id === "T-lead").length;
   const before = stops();
   s.turnRequested("T-lead", "r-wake", "[orchestrator] Inbox wake 3f9a1c. Actionable unread mail is waiting.", "orchestrator");
+  s.turnRequested("T-lead", "r-nudge", nudgeText(2, ["cos", "the owner"]), "orchestrator");
   s.turnRequested("T-lead", "r-stray", "typed into the old lead as it moved");
   await s.handlers.get("thread.active")!({ thread: { id: "T-lead", status: "active" } });
   await settle();
@@ -793,6 +819,7 @@ test("a turn bb admits on the old lead after the commit's check is stopped as it
   assert.equal(got("typed into the old lead as it moved"), 1);
   assert.equal(got("a turn the lead ran before the move"), 0, "a turn from before the commit is not the move's to forward");
   assert.equal(got("[orchestrator] Inbox wake 3f9a1c. Actionable unread mail is waiting."), 0, "nor the plugin's own wake");
+  assert.equal(got(nudgeText(2, ["cos", "the owner"])), 0, "nor its mid-turn nudge: the successor gets its own");
   await s.handlers.get("message.dispatched")!({ entry: { id: "q-stray", threadId: "T-lead", content: [{ type: "text", text: "typed into the old lead as it moved", mentions: [] }], senderThreadId: null } });
   await settle();
   assert.equal(got("typed into the old lead as it moved"), 2, "bb's row for the same turn goes too: bb links neither to the other");

@@ -22,7 +22,7 @@ export type WorkspaceRead =
     }
   | { outcome: string; reason?: string; message?: string; failure?: { message?: string } };
 
-export type Verdict = { clean: true; inBase: boolean; why: string } | { clean: false; why: string };
+export type Verdict = { clean: true; inBase: boolean; why: string } | { clean: false; kind: "dirty" | "unpushed" | "unread"; why: string };
 
 const available = (r: WorkspaceRead | null): r is Extract<WorkspaceRead, { outcome: "available" }> => r?.outcome === "available";
 const unavailable = (r: WorkspaceRead) => {
@@ -71,7 +71,7 @@ export function baseBranchOf(base: WorkspaceRead): string | null {
  * the branch's remote copy (null when it has none); `remoteBranches` is every remote branch bb lists (none: no remote).
  */
 export function worktreeVerdict(base: WorkspaceRead, remoteBranches: string[], pushed: WorkspaceRead | null): Verdict {
-  if (!available(base)) return { clean: false, why: `its git status is unavailable (${unavailable(base)})` };
+  if (!available(base)) return { clean: false, kind: "unread", why: `its git status is unavailable (${unavailable(base)})` };
   const w = base.workspace;
   if (w.workingTree.hasUncommittedChanges || (w.workingTree.state !== undefined && !COMMITTED.has(w.workingTree.state))) {
     const counted = w.workingTree.files.filter((f) => !exemptNote(f));
@@ -79,11 +79,11 @@ export function worktreeVerdict(base: WorkspaceRead, remoteBranches: string[], p
     const onlyNotes = counted.length === 0 && w.workingTree.files.length > 0 && w.workingTree.fileCount === w.workingTree.files.length;
     if (!onlyNotes) {
       const n = w.workingTree.fileCount - (w.workingTree.files.length - counted.length);
-      return { clean: false, why: `uncommitted changes in ${n} file(s): ${list(counted.map((f) => f.path))}` };
+      return { clean: false, kind: "dirty", why: `uncommitted changes in ${n} file(s): ${list(counted.map((f) => f.path))}` };
     }
   }
   const mb = w.mergeBase;
-  if (!mb) return { clean: false, why: "its branch can't be compared with a base branch" };
+  if (!mb) return { clean: false, kind: "unread", why: "its branch can't be compared with a base branch" };
   // ahead by sha but squash-merged counts only once bb finished that check: a false clean would lose work
   if (mb.aheadCount === 0 || (!mb.hasCommittedUnmergedChanges && mb.squashMergeCheckComplete === true)) {
     return { clean: true, inBase: true, why: `its branch is in ${mb.mergeBaseBranch}` };
@@ -95,5 +95,5 @@ export function worktreeVerdict(base: WorkspaceRead, remoteBranches: string[], p
   }
   const commits = list(mb.commits.map((c) => `${c.shortSha} ${c.subject}`), 3);
   const where = remoteBranches.length === 0 ? "there is no remote" : remote ? `${remote} is behind` : `${branch ?? "the detached HEAD"} isn't pushed`;
-  return { clean: false, why: `${mb.aheadCount} commit(s) not in ${mb.mergeBaseBranch} and ${where}: ${commits}` };
+  return { clean: false, kind: "unpushed", why: `${mb.aheadCount} commit(s) not in ${mb.mergeBaseBranch} and ${where}: ${commits}` };
 }

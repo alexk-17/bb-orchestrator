@@ -20,7 +20,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** A fake bb host whose threads are all idle; it records each wake bb is asked to send, and when. A wake for
  *  queuedThread is queued behind its turn (bb keeps the queued row), as for a busy thread. */
-function host(debounceMs: number, slowThread: string | null = null, slowMs = 0, queuedThread: string | null = null, settings: Record<string, unknown> = {}, o: { blockClock?: boolean; gated?: Set<string> } = {}) {
+function host(debounceMs: number, slowThread: string | null = null, slowMs = 0, queuedThread: string | null = null, settings: Record<string, unknown> = {}, o: { blockClock?: boolean; gated?: Set<string>; active?: Set<string>; onGet?: (threadId: string) => void } = {}) {
   // gated: a wake to one of these threads is delivered only when the test opens it (held[] lists those waiting)
   const held: { threadId: string; at: number; open: () => void }[] = [];
   // blockClock: the clock's pass hangs in its xp step (threads.events.list) until release(), as behind a slow SDK job
@@ -31,6 +31,7 @@ function host(debounceMs: number, slowThread: string | null = null, slowMs = 0, 
   mkdirSync(join(root, "projects"));
   const db = Object.assign(new DatabaseSync(join(root, "data.db")), { name: join(root, "data.db") });
   const wakes: { threadId: string; at: number }[] = [];
+  const steers: { threadId: string; mode: string; text: string; at: number }[] = [];
   const services = new Map<string, Service>();
   const tools: Record<string, { execute: (p: unknown, ctx: { threadId: string }) => Promise<unknown> }> = {};
   // the settings as bb holds them, and the plugin's onChange listeners: set() changes them as the owner's form does
@@ -47,11 +48,13 @@ function host(debounceMs: number, slowThread: string | null = null, slowMs = 0, 
         const p = path.join(".");
         if (p === "threads.send") {
           if (JSON.stringify(args[0]?.input).includes("Inbox wake")) wakes.push({ threadId: args[0].threadId, at: Date.now() });
+          if (JSON.stringify(args[0]?.input).includes("call orch_inbox now")) steers.push({ threadId: args[0].threadId, mode: args[0].mode, text: args[0].input[0].text, at: Date.now() });
           if (args[0]?.threadId === queuedThread) return Promise.resolve({ delivery: "queued", queuedMessage: { id: "queued-1" } });
           if (o.gated?.has(args[0]?.threadId)) return new Promise((r) => held.push({ threadId: args[0].threadId, at: Date.now(), open: () => r({ delivery: "sent" }) }));
           return args[0]?.threadId === slowThread ? sleep(slowMs).then(() => ({ delivery: "sent" })) : Promise.resolve({ delivery: "sent" });
         }
-        if (p === "threads.get") return Promise.resolve({ status: "idle", archivedAt: null });
+        if (p === "threads.get") o.onGet?.(args[0]?.threadId);
+        if (p === "threads.get") return Promise.resolve({ status: o.active?.has(args[0]?.threadId) ? "active" : "idle", archivedAt: null });
         if (p === "threads.events.list" && o.blockClock) return blocked.then(() => []);
         if (p === "threads.queuedMessages.list") return Promise.resolve(args[0]?.threadId === queuedThread ? [{ id: "queued-1" }] : []);
         if (/\.list$/.test(p)) return Promise.resolve([]);
@@ -84,7 +87,7 @@ function host(debounceMs: number, slowThread: string | null = null, slowMs = 0, 
       },
     },
   );
-  return { bb, db, wakes, services, tools, set, release, held };
+  return { bb, db, wakes, steers, services, tools, set, release, held };
 }
 
 test("a lead's message wakes an idle CoS when its debounce ends, not at the next clock pass", async () => {
@@ -433,6 +436,82 @@ test("a deadline crossed during the fifth pass in a row still wakes the lead at 
     globalThis.setTimeout = real;
     for (const p of h.held) p.open();
     h.release();
+    stop.abort();
+    await clock;
+  }
+});
+
+test("a lead in a long turn gets its CoS's mail as one steered line once the turn passes inboxSteerAfterMs, with no tool call or clock pass to carry it", async () => {
+  const h = host(300, null, 0, null, { inboxSteerAfterMs: 1500 }, { active: new Set(["T-lead"]) });
+  const e = new Engine(h.db as never, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} });
+  const cos = e.register("T-cos", "cos", null);
+  const lead = e.register("T-lead", "lead", "demo");
+  await plugin(h.bb);
+  const stop = new AbortController();
+  const clock = h.services.get("clock")!.start(stop.signal);
+  try {
+    const activeAt = () => (h.db.prepare(`SELECT active_at FROM agents WHERE thread_id='T-lead'`).get() as { active_at: number | null }).active_at;
+    for (let i = 0; i < 100 && !activeAt(); i++) await sleep(50); // the clock's first pass marks the lead active
+    assert.ok(activeAt(), "the lead's turn is under way");
+    await h.tools.orch_send!.execute({ to: lead.address, text: "GO", severity: "ACTION" }, { threadId: cos.threadId });
+    for (let i = 0; i < 100 && !h.steers.length; i++) await sleep(50);
+    assert.equal(h.steers.length, 1);
+    assert.deepEqual({ ...h.steers[0]!, at: 0 }, { threadId: "T-lead", mode: "steer-if-active", text: "[orchestrator] 1 actionable item waiting (cos): call orch_inbox now.", at: 0 });
+    assert.ok(h.steers[0]!.at - activeAt()! >= 1500, "not before the threshold, from the turn's start");
+    assert.equal(h.wakes.filter((w) => w.threadId === "T-lead").length, 0, "no wake into a busy turn");
+  } finally {
+    stop.abort();
+    await clock;
+  }
+});
+
+test("a nudge whose turn bb says has ended is dropped at the send, not started as a new turn", async () => {
+  const active = new Set(["T-lead"]);
+  const h = host(300, null, 0, null, { inboxSteerAfterMs: 1500 }, { active });
+  const e = new Engine(h.db as never, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} });
+  const cos = e.register("T-cos", "cos", null);
+  const lead = e.register("T-lead", "lead", "demo");
+  await plugin(h.bb);
+  const stop = new AbortController();
+  const clock = h.services.get("clock")!.start(stop.signal);
+  try {
+    const row = () => h.db.prepare(`SELECT a.active_at, w.nudged_at FROM agents a LEFT JOIN inbox_wakes w ON w.recipient=a.address WHERE a.thread_id='T-lead'`).get() as { active_at: number | null; nudged_at: number | null };
+    for (let i = 0; i < 100 && !row().active_at; i++) await sleep(50);
+    assert.ok(row().active_at, "the lead's turn is under way");
+    await h.tools.orch_send!.execute({ to: lead.address, text: "GO", severity: "ACTION" }, { threadId: cos.threadId });
+    active.delete("T-lead"); // the turn ended in bb; the plugin hasn't heard yet
+    await sleep(2500);
+    assert.equal(h.steers.length, 0, "steer-if-active would have started a turn on the idle thread");
+    assert.equal(row().nudged_at, null, "the token's nudge is not spent");
+  } finally {
+    stop.abort();
+    await clock;
+  }
+});
+
+test("a nudge whose mail was read while bb answered is dropped at the send", async () => {
+  let readMail = false;
+  const h = host(300, null, 0, null, { inboxSteerAfterMs: 1500 }, {
+    active: new Set(["T-lead"]),
+    onGet: (threadId) => {
+      if (readMail && threadId === "T-lead") h.db.prepare(`UPDATE inbox_entries SET acked_at=? WHERE recipient='lead:demo'`).run(Date.now());
+    },
+  });
+  const e = new Engine(h.db as never, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} });
+  const cos = e.register("T-cos", "cos", null);
+  const lead = e.register("T-lead", "lead", "demo");
+  await plugin(h.bb);
+  const stop = new AbortController();
+  const clock = h.services.get("clock")!.start(stop.signal);
+  try {
+    const activeAt = () => (h.db.prepare(`SELECT active_at FROM agents WHERE thread_id='T-lead'`).get() as { active_at: number | null }).active_at;
+    for (let i = 0; i < 100 && !activeAt(); i++) await sleep(50);
+    assert.ok(activeAt(), "the lead's turn is under way");
+    await h.tools.orch_send!.execute({ to: lead.address, text: "GO", severity: "ACTION" }, { threadId: cos.threadId });
+    readMail = true;
+    await sleep(2500);
+    assert.equal(h.steers.length, 0, "the lead already read the GO; the nudge would point at nothing");
+  } finally {
     stop.abort();
     await clock;
   }
