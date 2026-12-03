@@ -492,3 +492,69 @@ test("parallel delegations stay attached to their owner request across keyed ret
   assert.equal(ask(s.lead.address).id, first.id);
   assert.equal(s.e.feedThread(owner.about!, null).messages[0]?.state, "answered");
 });
+
+for (const batch of [false, true]) {
+  test(`a repeat chase keeps one delegation and one daily reminder per owner request (batch=${batch})`, () => {
+    // the owner's post and the CoS's inbox must not multiply with every nudge the CoS sends a slow lead
+    const s = setup(batch);
+    const request = s.e.ownerCosMessage("When is the demo?");
+    const first = s.e.send(s.cos, s.lead.address, "What date?", "c1", request.id);
+    s.e.send(s.cos, s.lead.address, "Any news on the date?", "c2", request.id);
+    s.e.send(s.cos, s.other.address, "What date on your side?", "c3", request.id);
+    const reminders = () => s.e.items(500).filter((it) => it.recipient === "cos" && it.sender === "orchestrator" && it.ref === request.id);
+    s.advance(24 * 60 * M);
+    s.e.tick();
+    assert.equal(reminders().length, 1);
+    assert.match(reminders()[0]!.body, /lead:kite[\s\S]*lead:otter/);
+    s.e.ack(s.lead, first.id, "done", "Tuesday");
+    s.e.report(s.other, "Date", "Thursday", null, s.e.items(500).find((it) => it.recipient === s.other.address && it.ref === request.id)!.id);
+    assert.equal(s.e.feedThread(request.about!, null).messages[0]?.state, "CoS preparing your update");
+  });
+
+  test(`no reminder goes to a missing CoS, and none while the last is unread (batch=${batch})`, async () => {
+    const s = setup(batch);
+    const request = s.e.ownerCosMessage("When is the demo?");
+    s.e.send(s.cos, s.lead.address, "What date?", null, request.id);
+    const reminders = () => s.e.items(500).filter((it) => it.recipient === "cos" && it.sender === "orchestrator" && it.ref === request.id);
+    s.e.setStatus(s.cos.threadId, "archived", true);
+    s.advance(24 * 60 * M);
+    s.e.tick();
+    assert.equal(reminders().length, 0, "a stopped CoS piles up no reminders");
+    s.e.retire(s.cos.threadId, true);
+    s.advance(24 * 60 * M);
+    s.e.tick();
+    assert.equal(reminders().length, 0, "a retired CoS piles up no reminders");
+    const cos = s.e.register("T-cos2", "cos", null);
+    s.e.setStatus(cos.threadId, "idle");
+    s.e.tick();
+    assert.equal(reminders().length, 1, "the CoS hears once it is back");
+    s.advance(24 * 60 * M);
+    s.e.tick();
+    assert.equal(reminders().length, 1, "the first reminder is still unread");
+    if (batch) s.e.batch.readOne(reminders()[0]!.id);
+    else await s.step();
+    s.advance(24 * 60 * M);
+    s.e.tick();
+    assert.equal(reminders().length, 2);
+  });
+}
+
+test("a lead's ack keeps its result for the owner while the CoS is retired", () => {
+  const s = setup(true);
+  const request = s.e.ownerCosMessage("When is the demo?");
+  const ask = s.e.send(s.cos, s.lead.address, "What date?", null, request.id);
+  s.e.retire(s.cos.threadId, true);
+  s.e.ack(s.lead, ask.id, "done", "Tuesday");
+  assert.equal(s.e.feedThread(request.about!, null).messages[0]?.state, "CoS preparing your update");
+});
+
+test("a re-route onto a lead already asked keeps one delegation, so that lead's answer settles it", () => {
+  const s = setup(true);
+  const request = s.e.ownerCosMessage("When is the demo?");
+  const toKite = s.e.send(s.cos, s.lead.address, "What date?", null, request.id);
+  const toOtter = s.e.send(s.cos, s.other.address, "What date on your side?", null, request.id);
+  s.e.retire(s.lead.threadId);
+  s.e.reroute(s.cos, toKite.id, s.other.address, "otter owns the demo");
+  s.e.ack(s.other, toOtter.id, "done", "Thursday");
+  assert.equal(s.e.feedThread(request.about!, null).messages[0]?.state, "CoS preparing your update");
+});

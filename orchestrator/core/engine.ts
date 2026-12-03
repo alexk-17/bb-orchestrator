@@ -2015,6 +2015,7 @@ export class Engine {
       this.db
         .prepare(`UPDATE items SET recipient = ?, body = ?, state = 'pending', attempts = 0, queued_message_id = NULL, delivered_at = NULL, on_board = 0, note = ? WHERE id = ?`)
         .run(to, `(re-routed by the CoS from ${it.recipient}${why}) ${it.body}`, `re-routed from ${it.recipient} by ${by.address}`, itemId);
+      this.db.prepare("DELETE FROM cos_followups WHERE lead=? AND message<>? AND owner_ref=(SELECT owner_ref FROM cos_followups WHERE message=?)").run(to, itemId, itemId);
       this.db.prepare("UPDATE cos_followups SET lead=?, remind_at=? WHERE message=?").run(to, this.now() + WAIT_NUDGE_MS, itemId);
       this.batch.reroute(itemId, to);
       this.ports.changed();
@@ -2113,7 +2114,9 @@ export class Engine {
       const it = this.put({ recipient: to, sender: from.address, kind: "message", ref, body, key, needsAck: true });
       if (!retry && this.settings.batchInbox) this.batch.policy(it.id, policy);
       if (!retry && from.role === "cos" && to.startsWith("lead:") && ref && this.item(ref)?.kind === "owner.cos") {
-        this.db.prepare("INSERT INTO cos_followups (message, owner_ref, lead, remind_at) VALUES (?,?,?,?)").run(it.id, ref, to, this.now() + WAIT_NUDGE_MS);
+        const prior = this.db.prepare("SELECT message FROM cos_followups WHERE owner_ref=? AND lead=?").get(ref, to) as { message: string } | undefined;
+        if (prior) this.db.prepare("UPDATE cos_followups SET message=?, result=NULL, remind_at=? WHERE message=?").run(it.id, this.now() + WAIT_NUDGE_MS, prior.message);
+        else this.db.prepare("INSERT INTO cos_followups (message, owner_ref, lead, remind_at) VALUES (?,?,?,?)").run(it.id, ref, to, this.now() + WAIT_NUDGE_MS);
         if (this.settings.batchInbox) this.batch.policy(it.id, { ...policy, severity: "ACTION", needsReply: true });
         const instructions = `The CoS owes the owner an update. Return your result with orch_send(to="cos", ref="${it.id}"), orch_report(ref="${it.id}"), or an acknowledgment with the result in its note.`;
         this.db.prepare("UPDATE items SET body=? WHERE id=?").run(`${body}\n\n${instructions}`, it.id);
@@ -2242,10 +2245,13 @@ export class Engine {
 
   /** A linked result is actionable for the CoS until it has sent the owner an outcome. */
   private receiveFollowup(by: Agent, ref: string, result: string, mail?: Item): boolean {
-    const row = this.db.prepare("SELECT owner_ref, result FROM cos_followups WHERE message=? AND lead=?").get(ref, by.address) as { owner_ref: string; result: string | null } | undefined;
+    // a repeat chase moves the delegation to its newest message, so an answer to an earlier chase still finds it
+    const row = this.db
+      .prepare("SELECT message, owner_ref, result FROM cos_followups WHERE lead=? AND (message=? OR owner_ref=(SELECT ref FROM items WHERE id=? AND sender='cos' AND recipient=?))")
+      .get(by.address, ref, ref, by.address) as { message: string; owner_ref: string; result: string | null } | undefined;
     if (!row) return false;
     if (row.result === result) return true;
-    this.db.prepare("UPDATE cos_followups SET result=?, remind_at=? WHERE message=?").run(result, this.now() + WAIT_NUDGE_MS, ref);
+    this.db.prepare("UPDATE cos_followups SET result=?, remind_at=? WHERE message=?").run(result, this.now() + WAIT_NUDGE_MS, row.message);
     const instruction = `Follow up with the owner on ${row.owner_ref}. Send the outcome with orch_reply_owner(ref="${row.owner_ref}", text=..., final=true). If more work remains, send a progress update instead.`;
     const notice = mail ?? this.put({ recipient: "cos", sender: by.address, kind: "notice", ref, body: `${result}\n\n${instruction}`, needsAck: false });
     if (mail) this.db.prepare("UPDATE items SET body=? WHERE id=?").run(`${mail.body}\n\n${instruction}`, mail.id);
@@ -2253,13 +2259,30 @@ export class Engine {
     return true;
   }
 
+  /** One reminder per owner request a day, only to a live CoS, and none while the last one is still unread. */
+  private remindFollowups(t: number): void {
+    if (!this.liveAt("cos")) return;
+    const due = this.db.prepare("SELECT owner_ref FROM cos_followups GROUP BY owner_ref HAVING MIN(remind_at) <= ?").all(t) as { owner_ref: string }[];
+    const unread = this.settings.batchInbox
+      ? this.db.prepare("SELECT 1 FROM items i JOIN inbox_entries e ON e.item_id = i.id WHERE i.recipient='cos' AND i.sender='orchestrator' AND i.kind='notice' AND i.ref=? AND e.acked_at IS NULL LIMIT 1")
+      : this.db.prepare("SELECT 1 FROM items WHERE recipient='cos' AND sender='orchestrator' AND kind='notice' AND ref=? AND state IN ('pending','queued','dead') LIMIT 1");
+    for (const { owner_ref } of due) tx(this.db, () => {
+      this.db.prepare("UPDATE cos_followups SET remind_at=? WHERE owner_ref=?").run(t + WAIT_NUDGE_MS, owner_ref);
+      if (unread.get(owner_ref)) return;
+      const rows = this.db.prepare("SELECT message, lead, result FROM cos_followups WHERE owner_ref=? ORDER BY lead").all(owner_ref) as { message: string; lead: string; result: string | null }[];
+      const status = rows.map((f) => (f.result === null ? `Still waiting on ${f.lead} for message ${f.message}. Check with the lead.` : `${f.lead} responded: ${f.result}`)).join("\n");
+      const reminder = this.put({ recipient: "cos", sender: "orchestrator", kind: "notice", ref: owner_ref, body: `${status}\nThe owner is waiting for your update on ${owner_ref}. Use orch_reply_owner with final=true for the outcome.`, needsAck: false });
+      if (this.settings.batchInbox) this.batch.policy(reminder.id, { severity: "ACTION" });
+    });
+  }
+
   /** Ordinary receipts are informational; a linked lead result also wakes the CoS. */
   private ackNote(by: Agent, it: Item, outcome: Closed, note: string | null): void {
     if (it.kind === "owner.message") return this.directNote(by, it, outcome, note);
     const words = note?.trim();
     if (!words || it.sendKey?.startsWith("acknote:")) return;
+    if (it.sender === "cos" && by.address !== "cos" && this.receiveFollowup(by, it.id, `${outcome}: ${words}`)) return;
     if (it.sender === by.address || !this.agentByAddress(it.sender)) return; // "person", "orchestrator", a retired sender
-    if (it.sender === "cos" && this.receiveFollowup(by, it.id, `${outcome}: ${words}`)) return;
     const about = it.body.replace(/\s+/g, " ").slice(0, 80);
     this.put({
       recipient: it.sender,
@@ -6566,13 +6589,7 @@ export class Engine {
     this.dlqWake();
     // 6. answers bound to a PR that still isn't there remind their owner, once a day
     this.nudgeWaits();
-    const dueFollowups = this.db.prepare("SELECT message, owner_ref, lead, result FROM cos_followups WHERE remind_at <= ?").all(t) as { message: string; owner_ref: string; lead: string; result: string | null }[];
-    for (const f of dueFollowups) tx(this.db, () => {
-      this.db.prepare("UPDATE cos_followups SET remind_at=? WHERE message=?").run(t + WAIT_NUDGE_MS, f.message);
-      const status = f.result === null ? `Still waiting on ${f.lead} for message ${f.message}. Check with the lead.` : `${f.lead} responded: ${f.result}`;
-      const reminder = this.put({ recipient: "cos", sender: "orchestrator", kind: "notice", ref: f.owner_ref, body: `${status} The owner is waiting for your update on ${f.owner_ref}. Use orch_reply_owner with final=true for the outcome.`, needsAck: false });
-      if (this.settings.batchInbox) this.batch.policy(reminder.id, { severity: "ACTION" });
-    });
+    this.remindFollowups(t);
     // 7. the CoS hears which threads sit idle with nothing to wait on, and which leads never spoke, once a day
     this.staleWake();
     // 8. a lead whose status a live fact contradicts is asked once per status to republish it (read once a minute:
