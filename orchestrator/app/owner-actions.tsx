@@ -1,0 +1,266 @@
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { UrlLink, useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
+import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
+import { WRITES, type OwnerAction } from "../contract.ts";
+import { ownerActionCwd } from "../owner-action-schema.ts";
+import { Btn, Section, Tag, ago } from "./ui.tsx";
+import { gate, showError, write } from "./store.ts";
+import { canOpenOwnerActionTerminal, openOwnerActionTerminal } from "./owner-action-terminal.ts";
+import { PANEL_PATH } from "./open-proof.ts";
+import { focusQuietly } from "./panes.tsx";
+
+const DONE_PREF = "orchestrator.myActions.doneOpen";
+const requestedAt = (row: OwnerAction) => row.requested_at || row.updated;
+
+export async function openAcceptedOwnerLink(
+  url: string,
+  accept: () => Promise<{ ok: boolean } | null>,
+  openInBb: (url: string) => void,
+  openBlank: () => Window | null = () => window.open("about:blank", "_blank"),
+) {
+  const tab = openBlank();
+  let navigated = false;
+  try {
+    if (tab) tab.opener = null;
+    if (!(await accept())?.ok) return;
+    if (!tab) openInBb(url);
+    else if (!tab.closed) {
+      tab.location.replace(url);
+      navigated = true;
+    }
+  } finally {
+    if (!navigated && tab && !tab.closed) tab.close();
+  }
+}
+
+export function OwnerActionCode({ command, interactive, copied, onCopy }: {
+  command: string;
+  interactive: boolean;
+  copied: boolean;
+  onCopy: () => void;
+}) {
+  return (
+    <div className={interactive ? "flex w-fit max-w-full items-start gap-2 rounded-md bg-muted p-1" : "flex items-start gap-2 rounded-md bg-muted p-2"}>
+      <code className="min-w-0 flex-1 whitespace-pre-wrap wrap-anywhere px-2 py-1 text-sm">{command}</code>
+      <Btn tone="ghost" size="sm" icon={copied ? <Check /> : <Copy />} aria-label="Copy command" title={copied ? "Copied" : "Copy command"} onClick={onCopy} />
+      <span className="sr-only" role="status">{copied ? "Copied" : ""}</span>
+    </div>
+  );
+}
+
+type RowControls = {
+  check: (id: string, rev: number) => boolean;
+  isArmed: (id: string, rev: number) => boolean;
+  refetch: () => void;
+};
+
+function OwnerActionRow({ row, check, isArmed, refetch, moved }: RowControls & {
+  row: OwnerAction;
+  moved: (row: OwnerAction) => void;
+}) {
+  const { terminals, hosts } = useSdk();
+  const navigate = useBbNavigate();
+  const [expanded, setExpanded] = useState(false);
+  const [terminalFailed, setTerminalFailed] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const titleRef = useRef<HTMLButtonElement>(null);
+  const detailsId = useId();
+  const action = row.action ?? (row.url ? { kind: "link" as const, url: row.url } : null);
+  const shell = action?.kind === "command" || action?.kind === "interactive" ? action : null;
+  const host = shell?.host;
+  const explicitCwd = shell?.cwd;
+  const [hostName, setHostName] = useState<string>();
+  const [home, setHome] = useState<string | null>();
+  useEffect(() => {
+    if (!host) return;
+    let active = true;
+    if (hosts?.get) void hosts.get({ hostId: host }).then((machine) => {
+      if (active) setHostName(machine.name || host);
+    }).catch(() => {});
+    if (!explicitCwd) {
+      if (hosts?.directory) void hosts.directory({ hostId: host }).then(({ directory }) => {
+        if (active) setHome(ownerActionCwd.safeParse(directory).success ? directory : null);
+      }).catch(() => { if (active) setHome(null); });
+      else setHome(null);
+    }
+    return () => { active = false; };
+  }, [host, hosts, explicitCwd]);
+  useEffect(() => () => clearTimeout(copyTimer.current), []);
+
+  const done = row.state === "done";
+  const requested = row.state === "requested";
+  const canAct = requested || row.state === "accepted";
+  const cwd = explicitCwd ?? home;
+  const pendingCwd = !!host && !explicitCwd && home === undefined;
+  const terminalAvailable = canOpenOwnerActionTerminal(terminals, navigate.experimental_openTerminal);
+  const unavailable = !!shell && (!host || terminalFailed || !terminalAvailable || (!pendingCwd && !cwd));
+  const disabled = !!gate.lock || working;
+  const armed = isArmed(row.id, row.rev) ? "true" : "false";
+  const error = gate.error?.where === row.id ? <p role="alert" className="orch-danger m-0 text-xs">{gate.error.message.replace(/^conflict: /, "")}</p> : null;
+  const link = action?.kind === "link" ? action.url : null;
+  const waitFrom = done ? row.updated : requestedAt(row);
+
+  const record = (body: { id: string; rev: number; state: "done" | "accepted" }) => {
+    if (!check(body.id, body.rev)) {
+      showError(row.id, "This action moved. Try again.");
+      return Promise.resolve(null);
+    }
+    return write(WRITES.ownerAction, body, { kind: "other", where: row.id, after: refetch });
+  };
+  const update = (state: "accepted" | "done") => record({ id: row.id, rev: row.rev, state });
+
+  const run = async (fromRow = false) => {
+    if (disabled) return;
+    setWorking(true);
+    try {
+      const accepted = async (body: { id: string; rev: number; state: "accepted" }) => {
+        const result = await record(body);
+        if (result?.ok && fromRow) {
+          setExpanded(true);
+          focusQuietly(titleRef.current);
+        }
+        return result;
+      };
+      if (shell) {
+        const result = await openOwnerActionTerminal(row, accepted, terminals, (options) => navigate.experimental_openTerminal(options), cwd ?? undefined);
+        if (result === "unavailable") setTerminalFailed(true);
+        return;
+      }
+      const accept = () => accepted({ id: row.id, rev: row.rev, state: "accepted" });
+      if (link) {
+        await openAcceptedOwnerLink(link, accept, (url) => navigate.openUrl(url));
+        return;
+      }
+      if (!(await accept())?.ok) return;
+      if (action?.kind === "bb") {
+        const { target } = action;
+        if (target.kind === "thread") navigate.toThread(target.threadId);
+        if (target.kind === "project") navigate.toProject(target.projectId);
+        if (target.kind === "page") navigate.toPluginPanel(PANEL_PATH, { subPath: target.subPath });
+      }
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const copy = async (command: string) => {
+    try {
+      await navigator.clipboard.writeText(command);
+      setCopied(true);
+      clearTimeout(copyTimer.current);
+      copyTimer.current = setTimeout(() => setCopied(false), 1500);
+    } catch {
+      showError(row.id, "Couldn’t copy the command. Select it to copy.");
+    }
+  };
+
+  const Chevron = expanded ? ChevronDown : ChevronRight;
+  const destination = shell && `${hostName ?? host ?? "Unknown machine"} · ${cwd ?? (pendingCwd ? "Finding home directory…" : "Working directory unavailable")}`;
+  return (
+    <li data-card={row.id} data-rev={row.rev} className="border-b last:border-b-0">
+      <div className="flex min-h-12 items-center gap-2 py-1.5 sm:gap-3">
+        <Btn ref={titleRef} data-owner-title={row.id} tone="ghost" size="sm" aria-expanded={expanded} aria-controls={detailsId}
+          onClick={() => setExpanded(!expanded)} className="h-auto min-w-0 flex-1 justify-start gap-2 px-0 py-1 text-left hover:underline">
+          <Chevron className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+          <span className="min-w-0">
+            <span className={done ? "block truncate text-muted-foreground" : "block truncate"} title={row.title}>{row.title}</span>
+            {destination && !expanded && <span className="block truncate text-xs font-normal text-muted-foreground" title={destination}>{destination}</span>}
+          </span>
+        </Btn>
+        <span className="w-14 shrink-0 truncate text-xs text-muted-foreground sm:w-24" title={row.project || "No project"}>{row.project || "No project"}</span>
+        <time dateTime={new Date(waitFrom).toISOString()} className="w-8 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{ago(waitFrom, Date.now())}</time>
+        <div className="flex w-24 shrink-0 justify-end">
+          {requested && <Btn size="sm" disabled={disabled || (pendingCwd && terminalAvailable)} data-armed={armed} onClick={() => void run(true)}>I’ll do it</Btn>}
+          {row.state === "accepted" && <Tag>On my list</Tag>}
+          {row.state === "agent" && <Tag>Agent working</Tag>}
+        </div>
+      </div>
+      {expanded && (
+        <div id={detailsId} className="flex flex-col gap-3 pb-3 pl-6">
+          <div className="text-xs text-muted-foreground">Asked by: {row.requester || "unknown"}
+            {row.state === "agent" && <> · {row.actor} is working on it</>}
+          </div>
+          {shell && (
+            <OwnerActionCode command={shell.command} interactive={shell.kind === "interactive"} copied={copied} onCopy={() => void copy(shell.command)} />
+          )}
+          {shell && !done && <div className="text-xs text-muted-foreground">
+            {unavailable ? "Terminal unavailable. Copy the command to run it." : pendingCwd ? "Finding the host’s home directory…" :
+              <>Types {shell.kind === "interactive" ? "only this" : "this"} into a new shell on {hostName ?? host}, in <code className="wrap-anywhere">{cwd}</code>. Press Enter in the terminal to run it.{shell.kind === "interactive" && " Then follow these steps."}</>}
+          </div>}
+          {action?.kind === "interactive" && <ol className="m-0 list-decimal wrap-anywhere pl-5 text-sm">{action.steps.map((step, i) => <li key={i}>{step}</li>)}</ol>}
+          {action?.kind === "paste" && (
+            <div className="flex flex-col gap-2 text-sm">
+              <div>Secrets request <code className="wrap-anywhere rounded-md bg-muted px-2 py-1">{action.name}</code></div>
+              <p className="m-0 text-xs text-muted-foreground">Use the Add secrets form above the composer in the asker’s thread. This page only shows the request name.</p>
+            </div>
+          )}
+          {action?.kind === "bb" && <div className="text-sm">{action.step}</div>}
+          {action?.undo && <div className="text-sm"><span className="font-medium">Undo</span> {action.undo}</div>}
+          {row.manual && <div className="text-sm">{row.manual}</div>}
+          {row.note && <div className="text-sm">{row.note}</div>}
+          {row.url && !link && <UrlLink href={row.url} className="text-sm underline">Source</UrlLink>}
+          <div className="flex flex-wrap items-center gap-2">
+            {shell && canAct && !unavailable && <Btn size="sm" tone="primary" disabled={disabled || pendingCwd} data-armed={armed} onClick={() => void run()}>Type in terminal again</Btn>}
+            {link && canAct && <Btn tone="primary" size="sm" title={link} disabled={disabled} data-armed={armed} onClick={() => void run()}>
+              Open {new URL(link).host} ↗
+            </Btn>}
+            {action?.kind === "bb" && canAct && <Btn size="sm" tone="primary" disabled={disabled} data-armed={armed} onClick={() => void run()}>Open in bb</Btn>}
+            {error}
+            <Btn size="sm" tone="ghost" className="ml-auto" disabled={disabled} data-armed={armed} onClick={async () => {
+              if ((await update(done ? "accepted" : "done"))?.ok) moved(row);
+            }}>{done ? "Reopen" : "Done"}</Btn>
+          </div>
+        </div>
+      )}
+      {!expanded && error && <div className="pb-2 pl-6">{error}</div>}
+    </li>
+  );
+}
+
+export function OwnerActionList({ actions, ...controls }: RowControls & { actions: OwnerAction[] }) {
+  const [doneOpen, setDoneOpen] = useState(() => {
+    try {
+      return localStorage.getItem(DONE_PREF) === "true";
+    } catch {
+      return false;
+    }
+  });
+  const root = useRef<HTMLDivElement>(null);
+  const header = useRef<HTMLButtonElement>(null);
+  const [focus, setFocus] = useState<{ id: string; from: OwnerAction["state"]; next?: string }>();
+  useLayoutEffect(() => {
+    if (!focus || actions.some((row) => row.id === focus.id && row.state === focus.from)) return;
+    const buttons = Array.from(root.current?.querySelectorAll<HTMLButtonElement>("[data-owner-title]") ?? []);
+    focusQuietly(buttons.find((button) => button.dataset.ownerTitle === focus.next) ?? header.current ?? buttons[0] ?? null);
+    setFocus(undefined);
+  }, [actions, focus]);
+
+  if (!actions.length) return null;
+  const open = actions.filter((row) => row.state !== "done").sort((a, b) => requestedAt(a) - requestedAt(b) || a.id.localeCompare(b.id));
+  const done = actions.filter((row) => row.state === "done");
+  const rows = (list: OwnerAction[]) => <ul className="m-0 list-none p-0">{list.map((row, i) =>
+    <OwnerActionRow key={row.id} row={row} {...controls} moved={() => setFocus({ id: row.id, from: row.state, next: (list[i + 1] ?? list[i - 1])?.id })} />
+  )}</ul>;
+  const DoneChevron = doneOpen ? ChevronDown : ChevronRight;
+  return (
+    <Section title="My actions">
+      <div ref={root}>
+        {open.length ? rows(open) : <p className="m-0 py-2 text-sm text-muted-foreground">Nothing open.</p>}
+        {done.length > 0 && <div className="border-t">
+          <Btn ref={header} size="sm" tone="ghost" aria-expanded={doneOpen} className="my-1 gap-2 px-0" onClick={() => {
+            const next = !doneOpen;
+            setDoneOpen(next);
+            try {
+              localStorage.setItem(DONE_PREF, String(next));
+            } catch {}
+          }}>
+            <DoneChevron className="size-4 text-muted-foreground" aria-hidden /> Done <Tag>{done.length}</Tag>
+          </Btn>
+          {doneOpen && rows(done)}
+        </div>}
+      </div>
+    </Section>
+  );
+}

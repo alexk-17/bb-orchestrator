@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { readPool, type PoolAccount } from "../lib/pool.ts";
+import { accountState, providerState, routingAccount, rowWindows } from "../lib/pool-view.ts";
+import { barOf } from "../lib/limits.ts";
+
+const now = new Date(2026, 11, 3, 12);
+const at = (hour: number) => new Date(2026, 11, 3, hour);
+const windowOf = (label: string, usedPercent: number, model: string | null = null, resetsAt: string | null = null) =>
+  ({ label, usedPercent, model, resetsAt });
+
+const session = (percent: number) => windowOf("Five-hour limit", percent);
+const week = (percent: number) => windowOf("Weekly limit", percent);
+const fable = (percent: number) => windowOf("Weekly · fable", percent, "fable");
+const quota = (windowMinutes: number, utilization: number, resetAt: number | null = null, status: string | null = null) =>
+  ({ windowMinutes, utilization, resetAt, status });
+const priority = { selectionMode: "priority", switchThreshold: 0.8 } as const;
+
+function row(id: string, fields: Partial<PoolAccount> = {}): PoolAccount {
+  return {
+    id,
+    label: `${id}@example.com`,
+    provider: "claude",
+    kind: "oauth",
+    limitWindows: [],
+    usageReadAt: now.toISOString(),
+    usageStale: false,
+    planLabel: "Max",
+    current: false,
+    enabled: true,
+    status: "ready",
+    priority: 20,
+    inFlight: 0,
+    heldUntil: null,
+    lastUsedAt: null,
+    error: null,
+    windows: [],
+    ...fields,
+  };
+}
+
+test("priority routing skips disabled, held, restricted and threshold-equal accounts, ignores model limits and gets one new-work destination", () => {
+  const earlier = row("earlier", { priority: 5, limitWindows: [quota(300, 0.8), quota(10_080, 0.12)] });
+  const destination = row("destination", { priority: 10, limitWindows: [quota(10_080, 0.799)], windows: [week(80), fable(100)] });
+  const rows = [
+    row("later", { priority: 30, inFlight: 3 }),
+    earlier,
+    row("disabled", { priority: 1, enabled: false }),
+    row("held", { priority: 2, status: "held", heldUntil: at(14).getTime() }),
+    row("restricted", { priority: 3, usageRestriction: { reason: "Workspace limit reached" } }),
+    row("weekly-limit", { priority: 4, limitWindows: [quota(300, 0.15), quota(10_080, 0.81)] }),
+    destination,
+  ];
+  assert.equal(routingAccount(rows, true, priority, now), destination);
+  assert.equal(routingAccount(rows, false, priority, now), undefined);
+  assert.equal(routingAccount([rows[5]!, earlier], true, priority, now), rows[5]);
+});
+
+test("sequential uses most recent ready account and exhausted accounts route only as an extra-usage fallback", () => {
+  const older = row("older", { priority: 1, lastUsedAt: 10 });
+  const latest = row("latest", { lastUsedAt: 20 });
+  const credits = row("credits", {
+    provider: "codex", priority: 0, status: "ready", extraUsage: { status: "allowed" },
+    limitWindows: [quota(43_200, 0.92, at(17).getTime(), "rejected")],
+  });
+  assert.equal(routingAccount([older, latest], true, { ...priority, selectionMode: "sequential" }, now), latest);
+  assert.equal(routingAccount([credits, older], true, priority, now), older);
+  assert.equal(routingAccount([row("exhausted", { status: "exhausted" }), credits], true, priority, now), credits);
+  assert.equal(routingAccount([{ ...credits, enabled: false }], true, priority, now), undefined);
+  assert.equal(providerState([credits], "codex", true, now).text, "credits only");
+  assert.equal(accountState(credits, now).text, "exhausted · back 17:00");
+  assert.equal(providerState([credits, { ...older, provider: "codex" }], "codex", true, now).text, "1 of 2 available");
+  assert.equal(providerState([credits], "codex", true, at(18)).text, "1 of 1 available");
+});
+
+test("routing and this login show every window, other ready rows show the tightest, and exhausted rows omit bars", () => {
+  const account = row("account", { windows: [session(25), week(62), fable(100)] });
+  const loginWindows = [session(24), week(61)];
+  assert.deepEqual(rowWindows(account, true, now), account.windows);
+  assert.deepEqual(rowWindows({ ...account, current: true, status: "exhausted" }, false, now, loginWindows), loginWindows);
+  assert.deepEqual(rowWindows(account, false, now), [account.windows?.[2]]);
+  assert.deepEqual(rowWindows({ ...account, status: "exhausted" }, false, now), []);
+  assert.deepEqual(rowWindows({ ...account, enabled: false }, false, now), []);
+  assert.equal(barOf(windowOf("30 day limit", 0), now).label, "30 days");
+});
+
+test("back times use the last binding account window and the first returning account in the group", () => {
+  const exhausted = row("exhausted", { status: "exhausted", limitWindows: [
+    quota(300, 1, at(15).getTime()),
+    quota(10_080, 1, at(18).getTime()),
+  ], windows: [
+    windowOf("Five-hour limit", 100, null, at(15).toISOString()),
+    windowOf("Weekly limit", 100, null, at(18).toISOString()),
+    windowOf("Weekly · fable", 100, "fable", at(21).toISOString()),
+  ] });
+  const held = row("held", { status: "held", heldUntil: at(14).getTime() });
+  const restricted = row("restricted", {
+    status: "exhausted",
+    usageRestriction: { reason: "Workspace limit reached", resetAt: at(16).getTime() },
+  });
+  assert.equal(accountState(exhausted, now).text, "exhausted · back 18:00");
+  assert.equal(accountState(held, now).text, "held · back 14:00");
+  assert.deepEqual(accountState(restricted, now), {
+    text: "restricted · back 16:00", tone: "danger", detail: "Workspace limit reached",
+  });
+  assert.equal(accountState(row("expired", { status: "error", error: "Authentication token expired" }), now).text, "signed out");
+  assert.equal(accountState(row("error", { status: "error", error: "Timeout" }), now).detail, "Could not read this account");
+  assert.equal(accountState({ ...exhausted, enabled: false }, now).text, "disabled");
+  assert.equal(providerState([exhausted, held, restricted], "claude", true, now).text, "none available · back 14:00");
+});
+
+const login = { accountKey: "example-key", planLabel: "Max" };
+
+function mockPool(options: {
+  empty?: boolean; failing?: boolean; enabled?: boolean; installed?: boolean;
+  failedResource?: "throw" | "error"; oldConfig?: boolean; emptyUsage?: boolean;
+} = {}) {
+  type Plugins = Parameters<typeof readPool>[0];
+  const resources = options.empty ? [] : [
+    { id: "codex", providerId: "codex", label: "codex@example.com", accountKey: login.accountKey },
+    { id: "claude", providerId: "claude-code", label: "claude@example.com", accountKey: login.accountKey },
+    { id: "other-plan", providerId: "claude-code", label: "other@example.com", accountKey: login.accountKey },
+    { id: "removed", providerId: "claude-code", label: "removed@example.com", accountKey: null },
+  ];
+  const plugins = {
+    callRpc: (async ({ pluginId, method, input, outputSchema }) => {
+      assert.equal(pluginId, "account-pool");
+      let result: unknown;
+      switch (method) {
+        case "provider-usage.v1.listResources":
+          if (options.failing) throw new Error("RPC unavailable");
+          result = { resources };
+          break;
+        case "status.get":
+          result = { routing: { claude: true, codex: false }, accounts: options.empty ? [] : [
+            row("other-plan"),
+            row("claude", { label: "Subscription", priority: 10, inFlight: 2 }),
+            row("codex", { provider: "codex", status: "exhausted", priority: 5, inFlight: 4 }),
+            row("api", { kind: "api-key", label: "Build key", priority: 40 }),
+          ] };
+          break;
+        case "config.get":
+          result = options.oldConfig ? { switchThreshold: priority.switchThreshold } : priority;
+          break;
+        case "provider-usage.v1.getResource": {
+          const id = (input as { resourceId: string }).resourceId;
+          assert.deepEqual(input, { resourceId: id, refresh: false });
+          if (id === "claude" && options.failedResource === "throw") throw new Error("Read timed out");
+          const windowsById: Record<string, unknown> = {
+            claude: options.emptyUsage ? [] : [session(25), week(40)],
+            codex: [week(100)],
+            "other-plan": [week(57)],
+          };
+          assert.ok(id in windowsById);
+          result = { usage: {
+            status: id === "claude" && options.failedResource === "error" ? "error" : "ok",
+            planLabel: id === "other-plan" ? "Ultra" : "Max",
+            windows: windowsById[id],
+          } };
+          break;
+        }
+        default:
+          assert.fail(`Unexpected pool RPC ${method}`);
+      }
+      return outputSchema.parse(result);
+    }) as Plugins["callRpc"],
+    list: (async () => ({
+      plugins: options.installed === false ? [] : [{ id: "account-pool", enabled: options.enabled ?? true }],
+    })) as Plugins["list"],
+  };
+  return plugins;
+}
+
+test("resources join status by id across Claude and Codex, and this login requires Claude and the same plan", async () => {
+  const pool = await readPool(mockPool(), login, null, false, () => now);
+  assert.equal(pool.status, "on");
+  assert.deepEqual(pool.snapshot.config, priority);
+  assert.deepEqual(pool.snapshot.routing, { claude: true, codex: false });
+  assert.deepEqual(pool.snapshot.accounts.map(({ provider, label, current, status, inFlight, windows }) => ({
+    provider, label, current, status, inFlight, windows,
+  })), [
+    { provider: "codex", label: "codex@example.com", current: false, status: "exhausted", inFlight: 4, windows: [week(100)] },
+    { provider: "claude", label: "claude@example.com", current: true, status: "ready", inFlight: 2, windows: [session(25), week(40)] },
+    { provider: "claude", label: "other@example.com", current: false, status: "ready", inFlight: 0, windows: [week(57)] },
+    { provider: "claude", label: "Build key", current: false, status: "ready", inFlight: 0, windows: null },
+  ]);
+});
+
+test("pool off clears the cached list, a failed read keeps its age, and a successful empty read replaces it", async () => {
+  const previous = await readPool(mockPool(), login, null, false, () => now);
+  assert.equal(previous.status, "on");
+  assert.deepEqual(await readPool(mockPool({ failing: true, installed: false }), login, previous, false), { status: "off" });
+  assert.deepEqual(await readPool(mockPool({ failing: true, enabled: false }), login, previous, false), { status: "off" });
+  assert.deepEqual(await readPool(mockPool({ failing: true }), login, null, false), { status: "unavailable", snapshot: null });
+  assert.deepEqual(await readPool(mockPool({ failing: true }), login, previous, false, () => at(14)), {
+    status: "unavailable", snapshot: previous.snapshot,
+  });
+  const changedLogin = await readPool(mockPool({ failing: true }), { ...login, planLabel: "Pro" }, previous, true);
+  assert.equal(changedLogin.status, "unavailable");
+  assert.ok(changedLogin.snapshot?.accounts.every((account) => !account.current));
+  const empty = await readPool(mockPool({ empty: true }), login, previous, false, () => at(14));
+  assert.equal(empty.status, "on");
+  assert.equal(empty.snapshot.readAt, at(14).toISOString());
+  assert.deepEqual(empty.snapshot.accounts, []);
+});
+
+
+test("a failed resource keeps only its last good usage and cannot gain routing", async () => {
+  const first = await readPool(mockPool(), login, null, false, () => now);
+  assert.equal(first.status, "on");
+  for (const failure of ["throw", "error"] as const) {
+    const next = await readPool(mockPool({ failedResource: failure }), login, first, false, () => at(14));
+    assert.equal(next.status, "on");
+    assert.equal(next.snapshot.readAt, at(14).toISOString());
+    const claude = next.snapshot.accounts.find((account) => account.id === "claude");
+    assert.equal(claude?.usageReadAt, now.toISOString());
+    assert.deepEqual(claude.windows, [session(25), week(40)]);
+    assert.equal(claude.usageStale, true);
+    assert.equal(routingAccount(next.snapshot.accounts, true, priority, now)?.id, "other-plan");
+  }
+
+  const unavailable = await readPool(mockPool({ failedResource: "throw" }), login, null, false, () => now);
+  assert.equal(unavailable.status, "on");
+  const missing = unavailable.snapshot.accounts.find((account) => account.id === "claude");
+  assert.equal(missing?.windows, null);
+  assert.equal(missing.usageReadAt, null);
+  assert.equal(routingAccount(unavailable.snapshot.accounts, true, priority, now)?.id, "other-plan");
+
+  const empty = await readPool(mockPool({ emptyUsage: true }), login, first, false, () => at(14));
+  assert.equal(empty.status, "on");
+  const measured = empty.snapshot.accounts.find((account) => account.id === "claude");
+  assert.deepEqual(measured?.windows, []);
+  assert.equal(measured.usageReadAt, at(14).toISOString());
+  assert.equal(routingAccount(empty.snapshot.accounts, true, priority, now)?.id, "claude");
+});
+
+test("older pool config uses the sequential default", async () => {
+  const pool = await readPool(mockPool({ oldConfig: true }), login, null, false, () => now);
+  assert.equal(pool.status, "on");
+  assert.deepEqual(pool.snapshot.config, { ...priority, selectionMode: "sequential" });
+});

@@ -1,20 +1,21 @@
-// components/UsagePopover.tsx — the body of the sidebar footer's "Usage limits" popover.
-//
-// One bar per account and limit window: label, % used (number and fill) and the
-// reset time. The colours are the rings' own (lib/limits.ts toneOf), so they
-// need no footnote. The content script in app.tsx owns the panel, its hover,
-// pinning and placement; this only draws what is inside it.
 import type { MouseEvent, ReactNode } from "react";
 
 import type { UsageState } from "../server";
-import { barOf, hasFigures, staleLine, statusLine, type Bar, type Line, type Tone } from "../lib/limits";
+import { ageText, barOf, hasFigures, staleLine, statusLine, type Bar, type Line, type Tone } from "../lib/limits";
 import { Badge } from "./ui/badge";
 import { Progress } from "./ui/progress";
 import { Separator } from "./ui/separator";
 
-type Account = UsageState["accounts"][number];
+import type { PoolAccount, PoolProvider, PoolSnapshot } from "../lib/pool";
+import { accountState, providerState, routingAccount, rowWindows } from "../lib/pool-view";
 
-/** Fill colour by tone. Amber is the ring's own `--warning`, so ring and bar agree in every theme. */
+const PROVIDERS = [
+  { id: "claude", name: "Claude" },
+  { id: "codex", name: "Codex" },
+] as const;
+
+const SMALL = "text-[0.6875rem] text-muted-foreground";
+
 const FILL: Record<Tone, string> = {
   normal: "bg-foreground/50",
   warn: "bg-[var(--warning,#e3a008)]",
@@ -48,7 +49,6 @@ function BarRow({ bar, owner }: { bar: Bar; owner: string }): ReactNode {
   );
 }
 
-/** `owner` names the account in each bar's aria-label: several accounts have a "Week" bar. */
 function Bars({ windows, owner, now }: { windows: UsageState["windows"]; owner: string; now: Date }): ReactNode {
   return (
     <div className="flex flex-col gap-1.5">
@@ -59,45 +59,103 @@ function Bars({ windows, owner, now }: { windows: UsageState["windows"]; owner: 
   );
 }
 
-function Note({ line, className = "" }: { line: Line; className?: string }): ReactNode {
+function Note({ line }: { line: Line }): ReactNode {
   return (
-    <div className={`text-xs text-muted-foreground ${className}`} title={line.title ?? undefined}>
+    <div className="text-xs text-muted-foreground" title={line.title ?? undefined}>
       {line.text}
     </div>
   );
 }
 
-function AccountBlock({ account, now }: { account: Account; now: Date }): ReactNode {
-  const exhausted = account.poolStatus === "exhausted";
-  const empty = account.status !== "ok" || account.windows.length === 0;
+function Plan({ label }: { label: string | null }): ReactNode {
+  return label ? (
+    <Badge variant="secondary" className="shrink-0 rounded-full px-1.5 py-0 text-[0.625rem] font-normal text-muted-foreground">
+      {label}
+    </Badge>
+  ) : null;
+}
+
+function AccountRow({ account, routing, loginWindows, now }: {
+  account: PoolAccount;
+  routing: boolean;
+  loginWindows: UsageState["windows"] | undefined;
+  now: Date;
+}): ReactNode {
+  const state = accountState(account, now);
+  const windows = rowWindows(account, routing, now, loginWindows);
+  const requests = account.inFlight > 0
+    ? `${account.inFlight} ${account.inFlight === 1 ? "request" : "requests"} running`
+    : null;
+  const dot = routing ? "bg-primary ring-2 ring-primary/15"
+    : state.tone === "normal" ? "border border-muted-foreground" : FILL[state.tone];
+  const statusTone = state.tone === "normal" ? "text-muted-foreground" : FIGURE[state.tone];
   return (
-    <div className={`flex min-w-0 flex-col gap-1.5 ${account.enabled ? "" : "opacity-50"}`}>
+    <div className={`flex min-w-0 flex-col gap-1.5 ${routing ? "-mx-1.5 -my-0.5 rounded-md bg-foreground/5 p-1.5" : ""} ${state.text === "disabled" ? "opacity-50" : ""}`}>
       <div className="flex min-w-0 items-center gap-1.5 text-xs">
-        <span className={`min-w-0 truncate ${account.current ? "font-semibold" : "font-medium"}`} title={account.label}>
+        <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${dot}`} />
+        <span title={account.label} className={`min-w-0 truncate ${routing ? "font-semibold" : "font-medium"}`}>
           {account.label}
         </span>
-        {account.planLabel ? (
-          <Badge variant="secondary" className="px-1.5 py-0 text-[0.625rem] font-normal text-muted-foreground">
-            {account.planLabel}
-          </Badge>
-        ) : null}
-        {account.current ? <span className="flex-none text-[0.6875rem] text-primary">this login</span> : null}
-        {!account.enabled ? (
-          <span className="ml-auto flex-none text-[0.6875rem] text-muted-foreground">disabled</span>
-        ) : exhausted ? (
-          <span className="ml-auto flex-none text-[0.6875rem] font-medium text-[var(--destructive-text,var(--destructive))]">
-            exhausted
+        <Plan label={account.kind === "api-key" ? "API key" : account.planLabel} />
+        {routing ? (
+          <span className="ml-auto shrink-0 rounded-full bg-primary/15 px-1.5 font-semibold text-[0.6875rem] text-primary">
+            Routing now
           </span>
-        ) : null}
+        ) : (
+          <span title={account.error ?? undefined} className={`ml-auto shrink-0 text-[0.6875rem] ${statusTone}`}>
+            {state.text}
+          </span>
+        )}
       </div>
-      {empty ? (
-        <div className="text-xs text-muted-foreground">
-          {account.status === "ok" ? "No limit windows" : account.status.replace(/_/g, " ")}
+      {routing && state.tone !== "normal" ? <div className={`pl-3 text-[0.6875rem] ${statusTone}`}>{state.text}</div> : null}
+      {account.current || requests || state.detail ? (
+        <div className={`break-words pl-3 ${SMALL}`}>
+          {account.current ? <span className="text-primary">this login</span> : null}
+          {account.current && requests ? " · " : null}
+          {requests}
+          {(account.current || requests) && state.detail ? " · " : null}
+          {state.detail}
         </div>
-      ) : (
-        <Bars windows={account.windows} owner={account.label} now={now} />
-      )}
+      ) : null}
+      {account.usageStale ? (
+        <div className={`pl-3 ${SMALL}`}>
+          {ageText(account.usageReadAt, account.current && loginWindows ? "Pool figures" : "Figures") || "Pool usage unavailable"}
+          {account.usageReadAt ? " · refresh failed" : null}
+        </div>
+      ) : null}
+      {windows.length ? (
+        <div className="pl-3"><Bars windows={windows} owner={account.label} now={now} /></div>
+      ) : account.windows !== null && (routing || state.text === "ready") ? (
+        <div className={`pl-3 ${SMALL}`}>No limit windows</div>
+      ) : null}
     </div>
+  );
+}
+
+function ProviderGroup({ provider, name, snapshot, loginWindows, now }: {
+  provider: PoolProvider;
+  name: string;
+  snapshot: PoolSnapshot;
+  loginWindows: UsageState["windows"] | undefined;
+  now: Date;
+}): ReactNode {
+  const accounts = snapshot.accounts.filter((account) => account.provider === provider);
+  const routingEnabled = snapshot.routing[provider];
+  const routing = routingAccount(accounts, routingEnabled, snapshot.config, now);
+  const summary = providerState(accounts, provider, routingEnabled, now);
+  const tone = summary.tone === "normal" ? "text-muted-foreground" : FIGURE[summary.tone];
+  return (
+    <section aria-label={name} className="flex min-w-0 flex-col gap-2.5">
+      <div className="sticky top-0 z-10 -mx-1.5 flex items-baseline justify-between gap-2 bg-[var(--popover,var(--background))] px-1.5 pb-0.5">
+        <span className={HEADING}>{name} · {accounts.length}</span>
+        <span className={`text-[0.6875rem] ${tone}`}>{summary.text}</span>
+      </div>
+      {accounts.length ? accounts.map((account) => (
+        <AccountRow key={account.id} account={account} routing={account.id === routing?.id} loginWindows={loginWindows} now={now} />
+      )) : (
+        <div className="text-xs text-muted-foreground">No {name} accounts in the pool yet. Add one in Account Pooler.</div>
+      )}
+    </section>
   );
 }
 
@@ -112,55 +170,66 @@ export function UsagePopover({
   onDetails: (event: MouseEvent<HTMLAnchorElement>) => void;
   now?: Date;
 }): ReactNode {
-  const heading = <div className={HEADING}>Usage limits</div>;
-  // Figures are shown after a failure too: they are old but real.
-  if (!state || (state.status !== "ok" && !hasFigures(state))) {
-    return (
-      <div className="flex flex-col gap-1.5">
-        {heading}
-        <Note line={statusLine(state)} />
-      </div>
-    );
+  const pool = state?.pool;
+  const snapshot = pool && pool.status !== "off" ? pool.snapshot : null;
+  const loginInPool = snapshot?.accounts.some((account) => account.current);
+  const showLogin = !loginInPool;
+  const loginHasLimits = !!state && (state.status === "ok" || hasFigures(state));
+  const loginWindows = loginHasLimits && state.windows.length ? state.windows : undefined;
+
+  let poolNote: Line | null = null;
+  if (pool?.status === "off") {
+    poolNote = { text: "Account Pooler is off. Showing this login only.", title: null };
+  } else if (pool?.status === "unavailable") {
+    const age = snapshot ? ageText(snapshot.readAt, "Accounts") : "";
+    poolNote = {
+      text: age ? `${age} · the pool is not answering` : "Account Pooler is not answering.",
+      title: snapshot ? new Date(snapshot.readAt).toLocaleString() : null,
+    };
   }
-  // The pool list already comes in routing order (server.ts); one account is the block above.
-  const accounts = state.accounts.length >= 2 ? state.accounts : [];
+
   return (
     <div className="flex flex-col gap-2">
-      {heading}
-      {state.planLabel || state.accountEmail ? (
-        <div className="flex min-w-0 items-center gap-1.5 text-xs">
-          {state.accountEmail ? (
-            <span className="min-w-0 truncate font-medium" title={state.accountEmail}>
-              {state.accountEmail}
-            </span>
-          ) : null}
-          {state.planLabel ? (
-            <Badge variant="secondary" className="px-1.5 py-0 text-[0.625rem] font-normal text-muted-foreground">
-              {state.planLabel}
-            </Badge>
-          ) : null}
-        </div>
-      ) : null}
-      {state.windows.length > 0 ? (
-        <Bars windows={state.windows} owner={state.accountEmail ?? "This login"} now={now} />
-      ) : (
-        <div className="text-xs text-muted-foreground">No limit windows</div>
+      <div className={HEADING}>Usage limits</div>
+      {showLogin && (
+        loginHasLimits ? (
+          <>
+            {state.accountEmail || state.planLabel ? (
+              <div className="flex min-w-0 items-center gap-1.5 text-xs">
+                {state.accountEmail ? (
+                  <span className="min-w-0 truncate font-medium" title={state.accountEmail}>{state.accountEmail}</span>
+                ) : null}
+                <Plan label={state.planLabel} />
+              </div>
+            ) : null}
+            {loginWindows ? (
+              <Bars windows={loginWindows} owner={state.accountEmail ?? "This login"} now={now} />
+            ) : (
+              <div className="text-xs text-muted-foreground">No limit windows</div>
+            )}
+          </>
+        ) : <Note line={statusLine(state)} />
       )}
-      {state.status !== "ok" ? <Note line={staleLine(state)} /> : null}
-      {accounts.length > 0 ? (
+      {loginHasLimits && state.status !== "ok" ? <Note line={staleLine(state)} /> : null}
+      {snapshot ? (
         <>
-          <Separator decorative={false} className="my-0.5" />
-          <div className={HEADING}>All accounts · {accounts.length}</div>
-          <div className="-mr-1.5 flex max-h-[50vh] flex-col gap-3 overflow-y-auto pr-1.5">
-            {accounts.map((a) => (
-              <AccountBlock key={a.id} account={a} now={now} />
+          {showLogin && loginHasLimits ? <Separator decorative={false} className="my-0.5" /> : null}
+          <div className="-mx-1.5 flex max-h-[50vh] flex-col gap-2.5 overflow-y-auto px-1.5">
+            {PROVIDERS.map(({ id, name }, index) => (
+              <div key={id} className="flex flex-col gap-2.5">
+                {index > 0 ? <Separator decorative={false} /> : null}
+                <ProviderGroup provider={id} name={name} snapshot={snapshot} loginWindows={loginWindows} now={now} />
+              </div>
             ))}
           </div>
         </>
       ) : null}
-      <a href={detailsHref} onClick={onDetails} className="w-fit text-xs text-primary no-underline hover:underline">
-        More details →
-      </a>
+      {poolNote ? <Note line={poolNote} /> : null}
+      {state && (loginHasLimits || snapshot) ? (
+        <a href={detailsHref} onClick={onDetails} className="w-fit text-xs text-primary no-underline hover:underline">
+          More details →
+        </a>
+      ) : null}
     </div>
   );
 }

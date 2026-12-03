@@ -3052,12 +3052,11 @@ export class Engine {
   }
 
 
-  /** orch_status: a lead publishes where its project is. Missing fields keep the last status's values. */
-  publishStatus(a: Agent, p: StatusParams): LeadStatus {
+  publishStatus(a: Agent, p: StatusParams, ownerActionHost?: string | null): LeadStatus {
     if (a.role !== "lead" || !a.project) throw new EngineError("forbidden", "only a lead publishes its project's status");
     const project = a.project;
     return tx(this.db, () => {
-      for (const action of p.owner_actions ?? []) agentOwnerAction(this.db, a, { op: "request", ...action });
+      for (const action of p.owner_actions ?? []) agentOwnerAction(this.db, a, { op: "request", ...action }, ownerActionHost);
       const prev = this.leadStatus(project);
       const legacySince = prev && !prev.waits ? this.legacyWaitSince(project, prev) : null;
       const r = normalizeStatus(p, prev, { now: this.now(), by: a.address, ownerName: this.settings.owner ?? "", legacySince });

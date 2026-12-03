@@ -1,7 +1,3 @@
-// Starting a lead, the CoS or the Steward from the app (the Start buttons): the pure parts. Which repo a project's
-// threads work in (PROJECT.md's "## Repos"), and the brief templates in briefs/ with their {placeholders}.
-// startLead is the one Start lead path, for the owner's button and the CoS's orch_start_lead.
-// No bb or zod import, so node --test checks it.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { EngineError } from "./model.ts";
@@ -33,12 +29,15 @@ export function parseRepos(projectMd: string): Repo[] {
   return out;
 }
 
-/** The project's primary repo: the first one under "## Repos", or null when it names none. */
 export function primaryRepo(projectMd: string): Repo | null {
   return parseRepos(projectMd)[0] ?? null;
 }
 
-/** The editable briefs: briefs/<name>.md beside server.ts. */
+export function projectFolder(p: Pick<LeadStartPorts, "projectsDir" | "memoryFolder">, slug: string) {
+  const own = join(p.projectsDir, slug);
+  return SLUG_RE.test(slug) && existsSync(join(own, "PROJECT.md")) ? own : p.memoryFolder(slug);
+}
+
 export const BRIEFS = ["lead", "cos", "steward"] as const;
 export type BriefName = (typeof BRIEFS)[number];
 
@@ -116,10 +115,6 @@ export type LeadStartPorts = {
   spawn(p: { slug: string; address: string; projectId: string; hostId: string; folder: string; prompt: string }): Promise<{ threadId: string; address: string; mon: string | null }>;
 };
 
-/**
- * What a lead of a scoping project is told at its start (1.11.0), after its brief: the brief is the same for every lead,
- * this is the one difference. Its live inbox says the same while the project stays scoping.
- */
 export function scopingStart(slug: string, owner: string, folder: string): string {
   return [
     `## ${slug} is in scoping mode`,
@@ -131,10 +126,6 @@ export function scopingStart(slug: string, owner: string, folder: string): strin
   ].join("\n");
 }
 
-/**
- * What a scoping thread is told at its start (1.12.0), after the lead's brief: the thread orch_spawn_thread started with
- * scope_task. Its questions and findings go to its lead as always; the lead takes them to the owner's Scope pane.
- */
 export function scopingThreadStart(project: string, task: { id: string; name: string }, owner: string, lead: string): string {
   return [
     `## You are the scoping thread for ${project}'s task ${JSON.stringify(task.name)} (${task.id})`,
@@ -144,14 +135,8 @@ export function scopingThreadStart(project: string, task: { id: string; name: st
   ].join("\n");
 }
 
-/**
- * A lead's brief for <slug>: its project folder (the projects folder first; a memory project folder still serves a
- * project that lives only there), the repo its PROJECT.md names under "## Repos", which must be on this machine, and
- * the filled brief. `intro`: the {pokemon} sentence.
- */
 export function leadBrief(p: Omit<LeadStartPorts, "bbProject" | "spawn">, slug: string, address: string, intro: string) {
-  const own = join(p.projectsDir, slug);
-  const folder = SLUG_RE.test(slug) && existsSync(join(own, "PROJECT.md")) ? own : p.memoryFolder(slug);
+  const folder = projectFolder(p, slug);
   if (!folder) throw new EngineError("not_found", `${slug} has no project folder: no ${slug}/PROJECT.md in ${p.projectsDir} or the memory config's project roots (memory: ${p.memoryState})`);
   const repo = primaryRepo(readFileSync(join(folder, "PROJECT.md"), "utf8"));
   if (!repo) throw new EngineError("bad_state", `${folder}/PROJECT.md names no repo: put its absolute path in backticks under "## Repos"`);
@@ -162,16 +147,10 @@ export function leadBrief(p: Omit<LeadStartPorts, "bbProject" | "spawn">, slug: 
   return { folder, repo, prompt };
 }
 
-/**
- * Start lead:<slug>: one path for the owner's Start lead and Bring back, and the CoS's orch_start_lead and
- * orch_restore_project. An archived project's lead reads its newest handoff first. Refused, before any
- * spawn, when the slug is bad, the project is on hold, a lead is live, or leadBrief refuses. The hold and live-lead
- * checks run again just before the spawn: the project may have been held meanwhile.
- */
 export async function startLead(p: LeadStartPorts, slug: string) {
   const address = p.engine.checkStart("lead", slug);
   const { folder, repo, prompt } = leadBrief(p, slug, address, introSentence(p.engine.monForStart("lead", slug), p.engine.personaForStart?.("lead", slug) ?? null));
   const { projectId, hostId } = await p.bbProject(repo.path);
-  p.engine.checkStart("lead", slug); // again: the project may have been held meanwhile
+  p.engine.checkStart("lead", slug); // The project can be put on hold during project lookup.
   return p.spawn({ slug, address, projectId, hostId, folder, prompt: p.engine.project(slug)?.archivedAt ? restorePrompt(prompt, folder) : prompt });
 }

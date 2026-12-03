@@ -1,4 +1,5 @@
 import { defineRpcContract } from "@get-bb/plugin-sdk";
+import { ownerActionDetail, ownerActionLine } from "./owner-action-schema.ts";
 import { z } from "zod";
 import { blockSchema, pointSchema } from "./blocks.ts";
 import { LIST_WAIT_KINDS, STEP_STATES, WAIT_KINDS } from "./core/status.ts";
@@ -66,6 +67,9 @@ export const interactionSchema = z.object({
 const ownerActionSchema = z.object({
   id: z.string(), project: z.string(), key: z.string(), title: z.string(), url: z.httpUrl().nullable(),
   state: z.enum(["requested", "accepted", "agent", "done"]), actor: z.string(), note: z.string(), rev: z.number(), updated: z.number(),
+  requested_at: z.number().optional(), requester: z.string().optional(),
+  action: ownerActionDetail.nullish(),
+  manual: ownerActionLine(300).nullish(),
 });
 export type OwnerAction = z.infer<typeof ownerActionSchema>;
 export const ownerActionBody = z.object({ id: z.string(), rev: z.number().int(), state: z.enum(["accepted", "done"]) }).strict();

@@ -417,8 +417,8 @@ test("the two-card cap counts held blockers and refuses the entire publish", () 
 test("a lead can file independent owner actions with status and later replace its plan without clearing them", () => {
   const s = setup();
   const owner_actions = [
-    { key: "demo-date", title: "Pick a demo date" },
-    { key: "demo-artwork", title: "Select preview artwork" },
+    { key: "demo-date", title: "Pick a demo date", manual: "The date needs an owner decision" },
+    { key: "demo-artwork", title: "Select preview artwork", url: "https://example.com/artwork" },
   ];
   s.publish([], { owner_actions });
   s.publish([], { owner_actions });

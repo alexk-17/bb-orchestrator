@@ -1,16 +1,3 @@
-// Needs you: the owner's answerable cards, then what waits on an agent, what the CoS is triaging, and the deferred cards.
-//
-// The double-tap fix (gate.ts has the rules as pure functions, store.ts the write gate):
-// - Arming (useArming): each card's top, measured against this view's own wrapper (so scrolling moves nothing), and its
-//   rev are tracked; a card that just appeared, moved or changed takes no write for ARM_MS. Its buttons say so in
-//   `data-armed`, and the click itself re-measures before it counts.
-// - No reflow (shown below): while a pointer is down on the panel, or a write holds the page, the view keeps drawing
-//   the list it last drew. The written card stays in its slot, marked, and every write on the page is off until the
-//   request finished and SETTLE_MS passed since both the response and the last release. Then the list moves, and the
-//   card that moves into the slot is armed afresh, so the second click of a double-click can't answer it.
-// - Arming gates options, "Send my answer" (the Other field) and the defer presets; Bring back answers nothing and is under the page lock only.
-// - On shadcn/ui since 2026-11-17: each card is a Card, the defer presets a DropdownMenu (portaled, no animation), and
-//   every size is the same in every state (answer-ui.tsx), so arming, pressing and marking move nothing.
 import { styleHref } from "./style-href.ts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Markdown, useBbNavigate } from "@get-bb/plugin-sdk/app";
@@ -36,6 +23,7 @@ import { cn } from "./ui/utils.ts";
 import { useTouchPhone } from "./phone.ts";
 import { AgentFace, type Face } from "./face.tsx";
 import { Btn, EmptyState, Kind, ReadState, Section, Tag, Who, ago, when } from "./ui.tsx";
+import { OwnerActionList } from "./owner-actions.tsx";
 
 /** The device's zone, which the server works the defer presets out in. One value, so every read shares a cache entry. */
 export const ZONE: string = (() => {
@@ -57,7 +45,6 @@ export function via(): "phone" | "desktop" {
 
 export type List = "cards" | "deferred";
 
-/** The view without the cards a write took (this id at this rev), for the lists the write moved them out of. */
 function visible(v: NeedsYou): NeedsYou {
   if (gone.size === 0) return v;
   const keep = (list: List) => (c: Card) => {
@@ -67,12 +54,10 @@ function visible(v: NeedsYou): NeedsYou {
   return { ...v, cards: v.cards.filter(keep("cards")), deferred: v.deferred.filter(keep("deferred")), interactions: v.interactions.filter((i) => !gone.has(`${ixKey(i)}@0`)) };
 }
 
-/** Arming: when each card last appeared, moved or changed rev. */
 export function useArming(root: RefObject<HTMLDivElement | null>) {
   const seen = useRef(new Map<string, Seen>());
   const [, setTick] = useState(0);
   const rerender = useCallback(() => setTick((t) => t + 1), []);
-  /** Measure every card; true when one appeared, moved or changed (its clock restarted). */
   const measure = useCallback((): boolean => {
     const el = root.current;
     if (!el) return false;
@@ -90,7 +75,6 @@ export function useArming(root: RefObject<HTMLDivElement | null>) {
     seen.current = next;
     return restarted;
   }, [root]);
-  // after every render, before paint
   useLayoutEffect(() => {
     if (measure()) rerender();
   });
@@ -104,7 +88,6 @@ export function useArming(root: RefObject<HTMLDivElement | null>) {
     ro.observe(el);
     return () => ro.disconnect();
   }, [measure, rerender, root]);
-  // flip data-armed when the next clock runs out
   useEffect(() => {
     const now = performance.now();
     let next = Number.POSITIVE_INFINITY;
@@ -114,7 +97,6 @@ export function useArming(root: RefObject<HTMLDivElement | null>) {
     return () => clearTimeout(t);
   });
   return {
-    /** For drawing `data-armed`. */
     isArmed: (id: string, rev: number) => armed(seen.current.get(id), rev, performance.now()),
     /** For a click: measured again first, so a move not yet seen still drops it. */
     check: (id: string, rev: number) => {
@@ -132,7 +114,6 @@ export type Act = {
   secret: (card: Card, list: List, value: string) => void;
 };
 
-/** One card, answerable in place: Needs you's cards, and the Scope tab's (with no defer presets there). */
 export function CardView({ card, list, presets, isArmed, act, mon, monType = null }: { card: Card; list: List; presets: Preset[]; isArmed: boolean; act: Act; mon: Face | null; monType?: string | null }) {
   const phone = useTouchPhone();
   const [note, setNote] = useState("");
@@ -140,7 +121,6 @@ export function CardView({ card, list, presets, isArmed, act, mon, monType = nul
   const [picks, setPicks] = useState<Picks>(() => ({ revised: card.revised ?? 0, off: new Map() }));
   const unticked = picksFor(picks, card.revised);
   const toggle = (block: number, item: number) => setPicks((p) => togglePick(p, card.revised, block, item));
-  // an option's answer carries the lists' unticked items along with any note
   const withLists = (n: string) => [n.trim(), untickedText(card.blocks, unticked)].filter(Boolean).join("\n\n");
   const order = cardBlockOrder(card.blocks);
   // the answer a number key picked, waiting for Enter (keys.ts); a card that changed rev starts without one
@@ -155,15 +135,12 @@ export function CardView({ card, list, presets, isArmed, act, mon, monType = nul
   // notices change the card's height, so they show only while nothing holds the page
   const notice = busy ? null : (changed.get(card.id) ?? (gate.error?.where === card.id ? gate.error.message : null));
 
-  // Defer (or Bring back): its own row under the answers on the web. A phone: Defer is a 44 px clock in the header's
-  // corner, Bring back sits at the end of the answers row
   const footer =
     list === "deferred" ? (
       <Btn data-return="" className={phone ? "h-11" : undefined} disabled={busy} onClick={() => act.bringBack(card)}>
         Bring back
       </Btn>
     ) : presets.length > 0 ? (
-      // shadcn's menu, portaled and with no animation: opening it changes no card's height and moves nothing
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
           {phone ? (
@@ -185,8 +162,6 @@ export function CardView({ card, list, presets, isArmed, act, mon, monType = nul
       </DropdownMenu>
     ) : null;
 
-  // a phone (2026-11-21, the owner: "too much wasted space"): More is the title (a tap on it, or its chevron, opens the
-  // context under the answers), and Other is a button at the end of the answers row that shows the usual box, focused
   const [moreOpen, setMoreOpen] = useState(false);
   const hasMore = !!card.context || order.more.length > 0;
   const [otherOpen, setOtherOpen] = useState(false);
@@ -208,17 +183,13 @@ export function CardView({ card, list, presets, isArmed, act, mon, monType = nul
       </Details>
     ) : null;
 
-  // A shadcn Card (it never folds or glides)
   return (
     <Frame role="article" data-card={card.id} data-rev={card.rev} data-asker={card.asker} data-state={state} data-accent={monType ?? undefined} aria-busy={busy || undefined} className={cn("gap-0 p-4", mine && "opacity-80")} style={accentVars(monType)}>
           <header className={cn("flex items-start", phone ? "gap-2" : "gap-3")}>
-            {/* always drawn at its fixed size (the role avatar until the board names the mon), so the card never changes height */}
             <AgentFace face={mon} address={card.origin} size={phone ? 20 : 28} />
             <div className={cn("min-w-0 flex-1", phone && hasMore && "cursor-pointer")} onClick={phone && hasMore ? (e) => ((e.target as HTMLElement).closest("button, a") ? undefined : setMoreOpen((o) => !o)) : undefined}>
               <h4 className="m-0 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">{card.title}</h4>
-              {/* the quiet line: where it comes from, who asked, and any state */}
               <p className={META}>
-                {/* the project in its accent (accent.ts) */}
                 <span style={accentTone(monType) ? { color: ACCENT, fontWeight: 600 } : undefined}>{card.project ?? "no project"}</span>
                 <span aria-hidden data-origin-lead={card.origin === `lead:${card.project}` && card.asker === card.origin ? "" : undefined}>·</span>
                 <span className="orch-mono" data-origin-lead={card.origin === `lead:${card.project}` && card.asker === card.origin ? "" : undefined}>{card.origin}</span>
@@ -259,15 +230,12 @@ export function CardView({ card, list, presets, isArmed, act, mon, monType = nul
               {notice}
             </p>
           ) : null}
-          {/* a PR or merge card leads with its PR: the chip, its live state and the one-line verdict (2026-11-14) */}
           <Blocks blocks={card.blocks} prs={card.prs} only={order.lead} />
-          {/* a phone says the question once: not again under a title that already is it (2026-11-21, no duplicated headers) */}
           {phone && sameText(card.question, card.title) ? null : (
             <p data-question-text="" className="m-0 mt-2 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
               {card.question}
             </p>
           )}
-          {/* "Scoping done?" (1.11.0): the lead's summary and the PROJECT.md it is written in, above the fixed options */}
           {card.scopingDone ? (
             <div data-scoping-done="" className="mt-2 rounded-md border p-3 text-sm">
               <div className="min-w-0 [overflow-wrap:anywhere]">
@@ -278,13 +246,11 @@ export function CardView({ card, list, presets, isArmed, act, mon, monType = nul
               </p>
             </div>
           ) : null}
-          {/* no prose on the card (2026-11-14): at most one decision line; the context and the decisions open from More */}
           {order.line ? (
             <p data-card-line="" className="m-0 mt-1 truncate text-sm text-muted-foreground" title={order.line}>
               {order.line}
             </p>
           ) : null}
-          {/* a phone's More opens here too, where the web's does: under the question, above the blocks and the answers */}
           {phone ? (
             hasMore && moreOpen ? (
               <div className="mt-2" data-context="" data-open="">
@@ -324,8 +290,6 @@ export function CardView({ card, list, presets, isArmed, act, mon, monType = nul
             }
           />
 
-          {/* Requested 2026-11-13: "other should just be an open text box and command enter should send it". Typed text
-              also rides along with an option picked above. */}
           {showOther ? (
             phone ? (
               <div ref={otherWrap} data-other="">
@@ -354,7 +318,6 @@ export function CardView({ card, list, presets, isArmed, act, mon, monType = nul
 
 type Query = { data: NeedsYou | undefined; error: { message: string } | null; refetch: () => Promise<void> };
 
-/** `mons`: address → its face (its Pokémon or person), from the board's agents (for the asker's sprite on each card). */
 export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Query; refetchAll: () => void; mons: ReadonlyMap<string, Face>; threads: ReadonlyMap<string, string>; accents?: ReadonlyMap<string, string | null> }) {
   useGate();
   const navigate = useBbNavigate();
@@ -373,8 +336,6 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
 
   const root = useRef<HTMLDivElement>(null);
   const arming = useArming(root);
-  // Keys (2026-11-16): J/K select, 1-4 pick an answer on the selected card, Enter sends it, O opens its asker's thread.
-  // Answering goes through the card's own button, so the arming and the page lock apply to the key as to a click.
   useViewKeys("needs-you", root, '[data-list="cards"] [data-card]', (el) => el.dataset.card ?? "", (a, sel) => {
     if (!sel) return false;
     const rev = `${sel.id}@${sel.el.dataset.rev ?? 0}`;
@@ -416,11 +377,9 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
 
   const send = (card: Card, kind: WriteKind, hide: Hide, path: string, body: unknown) => {
     if (gate.lock) return; // one write at a time, page-wide
-    // not sat still for ARM_MS: dropped, no request. Bring back is under the page lock only (it answers nothing).
     if (kind !== "return" && !arming.check(card.id, card.rev)) return;
     void write(path, body, { card: { id: card.id, rev: card.rev, hide }, kind, after: refetchAll });
   };
-  // an agent's own question: the same lock and arming as a card, keyed ix:<interaction id> at rev 0
   const answerQuestion = (i: NeedsYou["interactions"][number], answers: Answers) => {
     if (gate.lock) return;
     const key = ixKey(i);
@@ -455,32 +414,6 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
     );
   }
 
-  const actions = view.actions ?? [];
-  const openActions = actions.filter((action) => action.state !== "done");
-  const completedActions = actions.filter((action) => action.state === "done");
-  const actionRow = (a: (typeof actions)[number]) => {
-    const update = (state: "done" | "accepted") => {
-      if (!arming.check(a.id, a.rev)) return;
-      void write(WRITES.ownerAction, { id: a.id, rev: a.rev, state }, { kind: "other", where: a.id, after: refetchAll });
-    };
-    const done = a.state === "done";
-    const status = { requested: "Requested", accepted: "On my list", agent: "Agent working", done: "Completed" }[a.state];
-    return (
-      <li key={a.id} data-card={a.id} data-rev={a.rev} className="flex items-start gap-3 border-b py-2">
-        <input type="checkbox" checked={done} disabled={!!gate.lock} className="mt-1"
-          aria-label={`${done ? "Reopen" : "Complete"}: ${a.title}`} onChange={() => update(done ? "accepted" : "done")} />
-        <div className="min-w-0 flex-1">
-          {done ? <del>{a.title}</del> : <span>{a.title}</span>}
-          <div className="text-xs text-muted-foreground">{[a.project, status, a.actor].filter(Boolean).join(" · ")}
-            {a.url && <> · <a href={a.url} target="_blank" rel="noreferrer" className="underline">Source</a></>}
-          </div>
-          {a.note && <div className="text-sm">{a.note}</div>}
-          {gate.error?.where === a.id && <div role="alert">{gate.error.message}</div>}
-        </div>
-        {a.state === "requested" && <Btn disabled={!!gate.lock} onClick={() => update("accepted")}>I’ll do it</Btn>}
-      </li>
-    );
-  };
   const n = view.badge;
   const questions = view.interactions.filter((i) => i.questions.length > 0);
   const prompts = view.interactions.filter((i) => i.questions.length === 0);
@@ -489,10 +422,8 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
       <style href={styleHref("orch-answer", answerCss)} precedence="default">
         {answerCss}
       </style>
-      {/* the count, then one Card per decision; when none waits, shadcn's empty state */}
       <section className="flex flex-col gap-3" aria-label="Needs you">
         {n > 0 ? (
-          // a phone: the header row above already says "Needs you N", so this says it to a screen reader only
           <h3 className={phone && !q.error ? "sr-only" : "m-0 flex items-center gap-2 text-sm font-semibold"}>
             <CircleAlert className="size-4 text-(--warning-text)" aria-hidden />
             <span data-count={String(n)}>{`${n} ${n === 1 ? "needs" : "need"} your input`}</span>
@@ -512,15 +443,7 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
         </div>
       </section>
 
-      {actions.length > 0 && (
-        <Section title="My actions">
-          {openActions.length > 0 && <ul className="m-0 list-none p-0">{openActions.map(actionRow)}</ul>}
-          {completedActions.length > 0 && <details open>
-            <summary>Completed ({completedActions.length})</summary>
-            <ul className="m-0 list-none p-0">{completedActions.map(actionRow)}</ul>
-          </details>}
-        </Section>
-      )}
+      <OwnerActionList actions={view.actions ?? []} check={arming.check} isArmed={arming.isArmed} refetch={refetchAll} />
 
       {prompts.length > 0 ? (
         <Section title="Waiting on an agent" count={prompts.length}>

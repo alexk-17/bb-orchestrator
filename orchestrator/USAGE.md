@@ -20,6 +20,11 @@ The Orchestrator page in bb, on one page. To install the plugin, see its README.
   changes and the lead revises it.
 - **You can write to a lead** from its project, or reply under any post on Home. The CoS gets a copy.
 
+For projects with multiple repositories, a lead can pass `repo` to `orch_spawn_thread` to choose the worker's
+worktree. Use an absolute path from `## Repos` in the project's `PROJECT.md` on the lead's machine.
+The worker still reports to that lead in the same orchestrator project. Pass `base_branch` to choose a branch
+in the selected repo. With `repo` omitted, the worker uses the lead's BB project.
+
 ## Start here
 
 1. **Start the CoS:** an empty Home shows **Start here**; press **Start** on its first step.
@@ -35,7 +40,8 @@ pick from (Esc cancels it); the view button at the left of a pane's header chang
 
 - **Home** is where the page opens: one stream of what your agents ask, deliver and report.
   - **All**: everything. Answer a card or approve a deliverable right in it, or open a post to see its conversation.
-  - **Needs you** shows open cards and your **My actions** checklist. Choose **I’ll do it** to accept an action. Check it off when finished. Completed items stay visible with their titles crossed out, and unchecking one reopens it. If an agent takes over, the row shows who is working on it and why. The agent can return it to you with the next step or complete it with evidence.
+  - **Needs you** shows open cards and your **My actions** checklist. The longest waits are at the top. **I’ll do it** accepts the action and stages the command in a new shell, opens the link or bb destination, or reveals instructions for manual work. Press Enter in the terminal to run the command, then follow any interactive steps yourself. Select the title to see the full details, copy the command, or mark the action **Done**. The **Done** group remembers whether you open it. Expand a completed action to reopen it.
+
   - When the Chief of Staff asks a lead about your Orchestrator message, follow the original post for updates. It shows which lead is answering, then **CoS preparing your update** until the CoS posts the outcome. The CoS gets a daily reminder while the follow-up is open.
   - Needs you also shows what waits on an agent, what the CoS is triaging, and what you deferred.
   - **Delivered**: what waits for your review, then the past ones and their files, with a project filter and search.
@@ -58,6 +64,18 @@ pick from (Esc cancels it); the view button at the left of a pane's header chang
 - **Game Boy** and **Cloud** are off until you turn on **Tools: Game Boy** or **Tools: Cloud** in the settings.
 - Each still opens from its link. To add a first board or set CodeRabbit up, open **Tools** and pick **Set up
   Multiplayer** or **Set up CodeRabbit**.
+
+## Requesting an owner action
+
+Leads, the CoS and the Steward file owner actions with `orch_owner_action` using a stable key and title. Worker threads ask their lead with `orch_ask` to file them.
+
+- `action: {kind: "command", command}` stages the exact one-line command.
+- `action: {kind: "interactive", command, steps}` adds one to three short steps beside the command.
+- `action: {kind: "link", url}` opens a link. A top-level `url` also works.
+- `action: {kind: "bb", target, step}` opens a bb thread (`{kind: "thread", threadId}`), bb project (`{kind: "project", projectId}`) or Orchestrator page (`{kind: "page", subPath}`).
+- `action: {kind: "paste", name}` gives the name of a Secrets request. When the owner must paste back any value, including a sign-in code or token, open bb's Secrets form with `bb secret request`. Keep the value out of the orchestrator.
+
+Command and interactive actions take optional `host` (the bb host ID, defaulting to the asker's machine) and an absolute `cwd` (defaulting to the host's home directory). Any structured action can include a display-only `undo` line. For other work, send `manual` with a one-line reason.
 
 ## Keyboard shortcuts
 

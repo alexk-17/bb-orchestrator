@@ -558,6 +558,12 @@ export const MIGRATIONS: string[] = [
   );
   CREATE INDEX cos_followups_owner ON cos_followups(owner_ref);
   CREATE INDEX cos_followups_due ON cos_followups(remind_at)`,
+  `ALTER TABLE owner_actions ADD COLUMN action TEXT;
+   ALTER TABLE owner_actions ADD COLUMN manual TEXT;
+   ALTER TABLE owner_actions ADD COLUMN requested_at INTEGER NOT NULL DEFAULT 0;
+   ALTER TABLE owner_actions ADD COLUMN requester TEXT NOT NULL DEFAULT '';
+   UPDATE owner_actions SET requested_at = updated,
+     requester = CASE WHEN rev = 0 AND state = 'requested' THEN actor ELSE '' END`,
 ];
 
 /** Per connection, outside any transaction: bb sets WAL, busy_timeout and auto_vacuum; these add to them. */

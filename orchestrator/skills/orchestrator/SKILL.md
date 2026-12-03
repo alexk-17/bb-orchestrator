@@ -70,6 +70,18 @@ from the app's Needs you page, and write to a lead only from its Projects row (a
 
 - **Ask, don't block.** `orch_ask` (2 to 4 options, recommended FIRST) returns a decision id at once. End your turn or
   carry on; the answer arrives as a `decision.answer` message.
+- **Make owner actions runnable.** Worker threads ask their lead with `orch_ask` to file owner actions. Leads, the CoS
+  and the Steward file each action with `orch_owner_action(op="request")`, a stable key, a title,
+  and `action: {kind: "command", command}`, `action: {kind: "interactive", command, steps}` (one to three short lines),
+  or `action: {kind: "link", url}`. A top-level `url` also works for link-only requests. Command and interactive actions
+  accept `host` (defaults to your thread's bb machine) and an absolute `cwd` (defaults to that machine's home directory).
+  The owner presses Enter to run a command.
+  For work in bb, send `action: {kind: "bb", target, step}` with a thread target (`kind: "thread", threadId`),
+  project target (`kind: "project", projectId`) or Orchestrator page target (`kind: "page", subPath`).
+  If the owner must paste back a value such as a sign-in code or token, open bb's Secrets form with
+  `bb secret request` and send `action: {kind: "paste", name}` with the request's name. Keep the value
+  out of the orchestrator. Any structured action can include a display-only `undo` line. For other work, give
+  `manual` with a one-line reason.
 - **A thread talks only to its lead.** A lead talks to the CoS, other leads (the CoS gets a read-only copy) and its
   own threads.
 - **The answer goes to the asker only.** A lead that filed a thread's question up (`orch_forward`) gets the answer and

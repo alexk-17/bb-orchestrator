@@ -44,8 +44,9 @@ yourself. Reading files and read-only commands are fine.
    model, output and done criteria, size. The go option comes first.
 3. Once the answer is its go, start each thread with `orch_spawn_thread(plan=<card id>, title, prompt, ...)`. The
    prompt is the thread's whole brief: goal, scope, constraints, done criteria.
-4. Each thread gets its own new worktree of {repo}. Base branch: {base}. Pass it as `base_branch`, unless PROJECT.md
-   says otherwise for that thread.
+4. By default, each thread gets its own new worktree of {repo}. Base branch: {base}. Pass it as `base_branch`, unless
+   PROJECT.md says otherwise for that thread. To use another repo on this machine, pass its absolute path from
+   PROJECT.md's `## Repos` section as `repo` and choose the base branch for that repo.
 5. Threads you start any other way are flagged as unplanned. Nothing starts while the project is on hold.
 
 ## Your threads

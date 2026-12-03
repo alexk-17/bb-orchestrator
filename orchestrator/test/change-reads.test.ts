@@ -26,7 +26,7 @@ const readTables = (sql: string) => [...sql.replace(/\s+/g, " ").matchAll(/\b(?:
 
 type Handler = (input: unknown, ctx?: unknown) => unknown;
 
-async function host(opts: { batchInbox?: boolean; kv?: unknown; githubLogin?: string; hostCall?: (method: string) => unknown } = {}) {
+async function host(opts: { batchInbox?: boolean; kv?: unknown; githubLogin?: string; hostCall?: (method: string) => unknown; environment?: { id: string; hostId: string } } = {}) {
   const root = mkdtempSync(join(tmpdir(), "orch-reads-"));
   roots.push(root);
   const projects = join(root, "projects");
@@ -60,7 +60,7 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown; githubLogin?: st
   const prompts = new Map<string, unknown[]>();
   const slowThreads = new Set<string>();
   const threads = {
-    get: async ({ threadId }: { threadId: string }) => (sdkCalls.push(`get:${threadId}`), await (slowThreads.has(threadId) ? new Promise((r) => setTimeout(r, 600)) : tick()), { id: threadId, title: `Made-up ${threadId}`, status: "idle", providerId: "claude", environment: { branchName: "main" } }),
+    get: async ({ threadId }: { threadId: string }) => (sdkCalls.push(`get:${threadId}`), await (slowThreads.has(threadId) ? new Promise((r) => setTimeout(r, 600)) : tick()), { id: threadId, title: `Made-up ${threadId}`, status: "idle", providerId: "claude", environment: { branchName: "main" }, environmentId: opts.environment?.id }),
     context: async ({ threadId }: { threadId: string }) => (sdkCalls.push(`context:${threadId}`), await tick(), { usage: { usedTokens: 1_000, modelContextWindow: 200_000, snapshot: { model: "made-up" } } }),
     interactions: {
       list: async ({ threadId }: { threadId: string }) => (sdkCalls.push(`interactions:${threadId}`), await tick(), [...(prompts.get(threadId) ?? [])]),
@@ -77,6 +77,9 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown; githubLogin?: st
   };
   const noop: any = new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : noop), apply: () => noop });
   const sdk: any = { threads };
+  if (opts.environment) {
+    sdk.environments = { get: async ({ environmentId }: { environmentId: string }) => environmentId === opts.environment?.id ? opts.environment : null };
+  }
   if (opts.hostCall) {
     sdk.hosts = { list: async () => [{ id: "host-1", type: "persistent", lifecycle: { phase: "active" }, status: "connected" }] };
   }
@@ -145,13 +148,13 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown; githubLogin?: st
     }
   };
   const read = (m: string, input: unknown = null) => Promise.resolve((handlers[m] as Handler)(input, { experimental_caller: { kind: "client" }, experimental_signal: new AbortController().signal }));
-  const post = async (path: string, body: unknown) => {
+  const post = async (path: string, body: unknown, expectedStatus = 200) => {
     const c = {
       req: { url: "http://127.0.0.1:1/x", header: (h: string) => (h === "origin" ? "http://127.0.0.1:1" : h === "sec-fetch-site" ? "same-origin" : undefined), json: async () => body },
       json: (o: unknown, status = 200) => ({ o, status }),
     };
     const r = await routes.get(`POST ${path}`)!(c);
-    assert.equal(r.status, 200, JSON.stringify(r.o));
+    assert.equal(r.status, expectedStatus, JSON.stringify(r.o));
     return r.o;
   };
   const seedNotice = () => ({ tables: seedDerived.add(seedTables.take()) });
@@ -871,18 +874,31 @@ test("clock repair invalidates a receipt even when the cutoff stays the same", a
 });
 
 test("My actions stays on Needs You through owner acceptance, agent takeover and crossed-off history", async () => {
-  const h = await host({});
+  const h = await host({ environment: { id: "demo-environment", hostId: "demo-host" } });
   try {
     const read = async () => await h.read("needsYou", { zone: "UTC" }) as import("../contract.ts").NeedsYou;
     const initial = (await read()).badge;
     const thread = h.seeded.leads[0]!.threadId;
-    const create = await h.tool("orch_owner_action", { op: "request", key: "demo-sample", title: "Upload the sample file" }, thread);
+    const request = { op: "request", key: "demo-sample", title: "Upload the sample file" };
+    const worker = h.seeded.threads[0]!.threadId;
+    const workerStatus = await h.tool("orch_status", { owner_actions: [{ key: request.key, title: request.title, url: "https://example.com/preview" }] }, worker);
+    assert.equal(workerStatus.ok, false);
+    assert.match(workerStatus.text, /only a lead/);
+    const refused = await h.tool("orch_owner_action", request, thread);
+    assert.ok(!refused.ok);
+    assert.match(refused.text, /action\.command.*action\.url.*manual/);
+    const create = await h.tool("orch_owner_action", { ...request, action: { kind: "command", command: "printf sample" } }, thread);
     assert.ok(create.ok, create.text);
     const requested = await read();
     assert.equal(requested.badge, initial + 1);
     const row = requested.actions![0]!;
+    assert.deepEqual(row.action, { kind: "command", command: "printf sample", host: "demo-host" });
     await h.post(WRITES.ownerAction, { id: row.id, rev: row.rev, state: "accepted" });
-    assert.equal((await read()).actions![0]!.state, "accepted");
+    await h.post(WRITES.ownerAction, { id: row.id, rev: row.rev, state: "accepted" }, 409);
+    const accepted = (await read()).actions![0]!;
+    assert.equal(accepted.state, "accepted");
+    assert.equal(accepted.requested_at, row.requested_at);
+    assert.equal(accepted.requester, row.requester);
     assert.ok((await h.tool("orch_owner_action", { op: "take_over", id: row.id, rev: 1, note: "Access granted" }, thread)).ok);
     assert.equal((await read()).badge, initial);
     assert.ok((await h.tool("orch_owner_action", { op: "complete", id: row.id, rev: 2, note: "Sample file verified" }, thread)).ok);
@@ -890,6 +906,36 @@ test("My actions stays on Needs You through owner acceptance, agent takeover and
     assert.equal(done.badge, initial);
     assert.equal(done.actions![0]!.state, "done");
     assert.equal(done.actions![0]!.note, "Sample file verified");
+  } finally {
+    h.stop.abort();
+  }
+});
+
+test("orch_status preserves a legacy owner request while publishing new steps", async () => {
+  const h = await host();
+  try {
+    const lead = h.seeded.leads[0]!;
+    const legacy = { key: "sample-review", title: "Review the sample" };
+    h.raw.prepare("INSERT INTO owner_actions (id, project, key, title, actor, updated, requested_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .run("legacy", lead.project, legacy.key, legacy.title, lead.address, 1, 1);
+    const readRow = () => h.raw.prepare("SELECT * FROM owner_actions WHERE id = 'legacy'").get();
+    const before = readRow();
+    const replay = {
+      owner_actions: [legacy],
+      steps: [{ title: "Check the preview", state: "current" }],
+    };
+    const published = await h.tool("orch_status", replay, lead.threadId);
+    assert.ok(published.ok, published.text);
+    assert.equal(h.seedEngine.leadStatus(lead.project!)?.steps[0]?.title, "Check the preview");
+    assert.deepEqual(readRow(), before);
+    const refused = await h.tool("orch_status", {
+      ...replay,
+      owner_actions: [{ ...legacy, key: "another-review" }],
+      steps: [{ title: "Replace the preview", state: "current" }],
+    }, lead.threadId);
+    assert.ok(!refused.ok);
+    assert.match(refused.text, /another-review.*manual/);
+    assert.equal(h.seedEngine.leadStatus(lead.project!)?.steps[0]?.title, "Check the preview");
   } finally {
     h.stop.abort();
   }

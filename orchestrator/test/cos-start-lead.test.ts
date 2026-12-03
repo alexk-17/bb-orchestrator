@@ -1,14 +1,10 @@
-// The CoS starts leads and creates projects (2026-11-16): orch_start_lead must be the owner's Start lead button with a
-// different "who", never a second copy of its checks, or the two drift and the CoS starts a lead the button would
-// refuse (a held project, a second lead splitting one project's mail). orch_new_project writes a project the button can
-// start, refuses anything that would clobber or shadow an existing one, and leaves nothing behind when it refuses.
-// The server tests load the real server entry against a fake bb host, so both callers run the real wiring.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { after, mock, test } from "node:test";
 import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { DatabaseSync } from "node:sqlite";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import plugin from "../server.ts";
 import { Engine, type DeliverResult } from "../core/engine.ts";
@@ -17,6 +13,7 @@ import { liveProjects } from "../core/memory.ts";
 import { newProject, type NewProjectPorts, writeAutocompactSetting } from "../core/new-project.ts";
 import { primaryRepo } from "../core/start.ts";
 import { WRITES } from "../contract.ts";
+import { checkBaseBranch } from "../host.ts";
 import { z } from "zod";
 
 // Scratch space inside the worktree (git-ignored): never the system temp folder, never a real projects folder.
@@ -35,7 +32,6 @@ after(() => {
 const RECORD = "record.json";
 const ports = { now: () => Date.parse("2026-11-16T10:00:00Z"), deliver: async (): Promise<DeliverResult> => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} };
 
-/** A project folder like the real ones: PROJECT.md naming its repo, and its record. */
 function projectFolder(root: string, slug: string, repo: string | null, base = "dev"): void {
   mkdirSync(join(root, slug), { recursive: true });
   writeFileSync(join(root, slug, "PROJECT.md"), `# ${slug}\n\n## Goal\nTest.\n\n${repo ? `## Repos\n- \`${repo}\`, base \`${base}\`: the repo.\n` : "## Scope\nNo repo yet.\n"}`);
@@ -45,8 +41,7 @@ function projectFolder(root: string, slug: string, repo: string | null, base = "
 type Tool = { name: string; parameters: { parse(v: unknown): unknown }; execute(p: unknown, ctx: { threadId: string }): Promise<{ content: { text: string }[]; isError?: boolean }> };
 type Route = (c: unknown) => Promise<Response>;
 
-/** The real server against a fake bb: records tools, routes and spawns; one connected host, one bb project for the repo. */
-async function server(settings: Record<string, unknown> = {}) {
+async function server(settings: Record<string, unknown> = {}, hasCatalogDefault = true) {
   const root = scratch("server");
   const projects = join(root, "projects");
   const repo = join(root, "repo");
@@ -57,6 +52,8 @@ async function server(settings: Record<string, unknown> = {}) {
   const routes = new Map<string, Route>();
   const spawns: Record<string, any>[] = [];
   const sends: Record<string, any>[] = [];
+  const catalogTargets: unknown[] = [];
+  const projectsInBb = [{ id: "bbp-1", name: "repo", sources: [{ hostId: "host-1", path: repo }] }];
   let cli: any;
   let instructions: (c: { threadId: string }) => string | null = () => null;
   const threadRows = new Map<string, any>();
@@ -64,16 +61,50 @@ async function server(settings: Record<string, unknown> = {}) {
   const updates: any[] = [];
   const noop: any = new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : noop), apply: () => noop });
   const sdk = {
-    environments: { get: async () => ({ hostId: "host-1" }) },
-    providers: { models: async () => ({ modelLoadError: null, providers: [{ id: "claude-code", available: true }, { id: "codex", available: true }], models: ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-6-astra"].map((model) => ({ id: model, model, reasoningDiscovery: "known", supportedReasoningEfforts: [{ reasoningEffort: "high" }, { reasoningEffort: "medium" }] })) }) },
-    hosts: { list: async () => [{ id: "host-1", status: "connected", lifecycle: { phase: "active" } }] },
-    projects: { list: async () => [{ id: "bbp-1", name: "repo", sources: [{ hostId: "host-1", path: repo }] }], create: noop, get: noop },
+    environments: { get: async () => ({ hostId: "host-1", path: repo }) },
+    providers: {
+      models: async (target: { providerId: string }) => {
+        catalogTargets.push(target);
+        const { providerId } = target;
+        const catalogs: Record<string, string[]> = {
+          "claude-code": ["claude-sonnet-5-5", "claude-opus-5-5"],
+          codex: ["gpt-test-default", "gpt-6-astra", "unknown-reasoning-model", "low-only-model"],
+        };
+        return {
+          modelLoadError: null,
+          providers: Object.keys(catalogs).map((id) => ({ id, available: true })),
+          models: (catalogs[providerId] ?? []).map((model, i) => ({
+            id: model, model, isDefault: hasCatalogDefault && i === 0,
+            defaultReasoningEffort: model === "low-only-model" ? "low" : "medium",
+            reasoningDiscovery: model === "unknown-reasoning-model" ? "unknown" : "known",
+            supportedReasoningEfforts: (model === "low-only-model" ? ["low"] : ["high", "medium"]).map((reasoningEffort) => ({ reasoningEffort })),
+          })),
+        };
+      },
+    },
+    hosts: {
+      list: async () => [{ id: "host-1", status: "connected", lifecycle: { phase: "active" } }],
+      directory: async ({ hostId, path }: { hostId: string; path: string }) => {
+        assert.equal(hostId, "host-1");
+        return { directory: realpathSync(path) };
+      },
+    },
+    projects: {
+      list: async () => projectsInBb,
+      create: async ({ name, source }: { name: string; source: { hostId: string; path: string } }) => {
+        const p = { id: `bbp-${projectsInBb.length + 1}`, name, sources: [source] };
+        projectsInBb.push(p);
+        return p;
+      },
+      get: noop,
+    },
     threads: {
       spawn: async (a: Record<string, any>) => {
         spawns.push(a);
         return { id: `T-${spawns.length}`, environmentId: `env-${spawns.length}` };
       },
       send: async (input: Record<string, any>) => { sends.push(input); return { delivery: "sent" }; },
+      stop: async () => {},
       queuedMessages: { list: async () => [] },
       updatePluginMetadata: async (p: any) => { metadata.push(p); return {}; },
       update: async (u: any) => { updates.push(u); Object.assign(threadRows.get(u.threadId) ?? {}, { parentThreadId: u.parentThreadId, parentNotifications: u.parentNotifications }); return {}; },
@@ -98,6 +129,13 @@ async function server(settings: Record<string, unknown> = {}) {
         if (k === "agents") return new Proxy({ registerTool: (t: Tool) => tools.set(t.name, t), contributeInstructions: (f: any) => { instructions = f; } }, { get: (a: any, n) => a[n] ?? noop });
         if (k === "cli") return { register: (c: any) => { cli = c.run; } };
         if (k === "http") return { route: (_m: string, path: string, h: Route) => routes.set(path, h) };
+        if (k === "hosts") return { experimental_client: () => ({
+          call: (method: string, input: Parameters<typeof checkBaseBranch>[0], { hostId }: { hostId: string }) => {
+            if (method !== "repo.checkBaseBranch") return noop;
+            assert.equal(hostId, "host-1");
+            return checkBaseBranch(input);
+          },
+        }) };
         if (k === "sdk") return new Proxy(sdk, { get: (s: any, n) => s[n] ?? noop });
         if (k === "background") return { service: () => {} };
         if (k === "log") return { info: () => {}, warn: () => {}, error: () => {} };
@@ -107,22 +145,20 @@ async function server(settings: Record<string, unknown> = {}) {
   );
   await plugin(bb);
   const engine = new Engine(db as never, ports, { batchInbox: false });
-  /** The owner's Start lead button: a POST from the app's own screen. */
-  const button = async (slug: string) => {
+  const post = async (path: string, body: unknown) => {
     const c = {
-      req: { url: "http://app.test/x", header: (n: string) => ({ origin: "http://app.test", "sec-fetch-site": "same-origin" })[n.toLowerCase()], json: async () => ({ slug }) },
+      req: { url: "http://app.test/x", header: (n: string) => ({ origin: "http://app.test", "sec-fetch-site": "same-origin" })[n.toLowerCase()], json: async () => body },
       json: (body: unknown, status = 200) => new Response(JSON.stringify(body), { status }),
     };
-    const res = await routes.get(WRITES.startLead)!(c);
-    return (await res.json()) as { ok: boolean; result?: { address: string }; error?: { kind: string; message: string } };
+    return (await routes.get(path)!(c)).json();
   };
-  /** An agent's tool call, its raw arguments parsed by the tool's own schema as bb does. */
+  const button = (slug: string): Promise<{ ok: boolean; result?: { address: string }; error?: { kind: string; message: string } }> => post(WRITES.startLead, { slug });
   const call = async (name: string, raw: unknown, threadId: string) => {
     const t = tools.get(name)!;
     const r = await t.execute(t.parameters.parse(raw), { threadId });
     return { ok: !r.isError, text: r.content[0]!.text };
   };
-  return { root, projects, repo, engine, tools, spawns, sends, db, button, call, instructions: (threadId: string) => instructions({ threadId }), threadRows, metadata, updates, cli: (args: string[], threadId: string | null = null) => cli(args, { threadId, cwd: root }) };
+  return { root, projects, repo, engine, tools, spawns, sends, db, button, call, post, catalogTargets, projectsInBb, instructions: (threadId: string) => instructions({ threadId }), threadRows, metadata, updates, cli: (args: string[], threadId: string | null = null) => cli(args, { threadId, cwd: root }) };
 }
 
 const cosStarted = (e: Engine, address: string) => e.board().find((b) => b.title === `cos started ${address}`);
@@ -240,13 +276,11 @@ test("orch_start_lead with no slug says what to give, and stale schemas' JSON-st
   assert.equal(n?.from, "cos");
   assert.equal(s.spawns.length, 0, "creating a project starts no lead");
 
-  // the new project is one the button and the CoS can start
   const started = await s.call("orch_start_lead", { slug: "gamma" }, "T-cos");
   assert.ok(started.ok, started.text);
   assert.equal(s.spawns[0]!.environment.workspace.path, join(s.projects, "gamma"));
 });
 
-// ---------------------------------------------------------------- newProject, the core
 
 function core(over: Partial<NewProjectPorts> = {}) {
   const root = scratch("core");
@@ -282,13 +316,11 @@ test("newProject writes the folder in the existing projects' shape, the row and 
   assert.equal(notices[0]!.from, "cos");
 });
 
-// ---------------------------------------------------------------- the auto-compaction setting
 
 const SETTINGS = ".claude/settings.local.json";
 const modeOf = (f: string) => statSync(f).mode & 0o777;
 
 test("a new project's lead compacts at 50% like every other lead: its folder gets the settings file, 0600", () => {
-  // Without it the global 30% wins and the new lead compacts earlier than the rest; someone dropped it in by hand.
   const { p, brief } = core();
   newProject(p, brief);
   const file = join(p.root, "delta", SETTINGS);
@@ -467,7 +499,6 @@ test("batchInbox on: quiet INFO, snapshot ack and non-steering wake", async () =
   assert.equal((await s.call("orch_inbox", {wakes:true}, "T-cos")).ok,true);
 });
 
-// An upgrade must not change how any role gets its mail: batching is the owner's choice, never a default.
 test("by default the server keeps per-message delivery and today's inbox instructions", async () => {
   const s = await server();
   s.engine.register("T-cos", "cos", null); s.engine.register("T-lead", "lead", "demo");
@@ -528,16 +559,208 @@ test("worker spawn preserves provider, parent and approved-plan count; unavailab
   assert.equal(s.spawns.length, 1);
 });
 
-test("CLI spawn forwards explicit provider/model without a fallback", async () => {
-  const s = await server();
+const workerDefaults = { threadProvider: "codex", threadModel: "gpt-6-astra", threadReasoning: "high" };
+
+async function workerSpawn(settings?: Record<string, unknown>, hasCatalogDefault?: boolean) {
+  const s = await server(settings, hasCatalogDefault);
+  const cos = s.engine.register("T-cos", "cos", null);
+  const lead = s.engine.register("T-lead", "lead", "alpha");
+  const plan = s.engine.ask(lead, { title: "Plan", question: "Start one?", options: [{ label: "Go" }, { label: "Wait" }], kind: "plan", threads: 1 });
+  s.engine.triageAskPerson(cos, plan.id, { question: "Start?", options: [{ label: "Go" }, { label: "Wait" }], allowText: true });
+  s.engine.personAnswer(plan.id, s.engine.needsYou().cards[0]!.rev, "1", null, "desktop");
+  return {
+    ...s,
+    spawn: (choice = {}) => s.call("orch_spawn_thread", { plan: plan.id, title: "Worker", prompt: "Test", ...choice }, lead.threadId),
+  };
+}
+
+function workerRepo(path: string) {
+  execFileSync("git", ["init", "-q", "-b", "main", path]);
+  execFileSync("git", ["-C", path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "Fixture"]);
+  return path;
+}
+
+test("empty thread settings preserve the default spawn even without a catalog default", async () => {
+  const { spawn, spawns } = await workerSpawn({}, false);
+  const result = await spawn();
+  assert.ok(result.ok, result.text);
+  assert.equal(spawns[0]!.providerId, "claude-code");
+  assert.equal(spawns[0]!.model, undefined);
+  assert.equal(spawns[0]!.reasoningLevel, undefined);
+  assert.equal(spawns[0]!.projectId, "bbp-1");
+});
+
+test("a listed repo selects the matching BB project and keeps the worker under its orchestrator lead", async () => {
+  const s = await workerSpawn();
+  const second = workerRepo(join(s.root, "secondary"));
+  execFileSync("git", ["-C", second, "branch", "topic"]);
+  projectFolder(s.projects, "alpha", s.repo);
+  const md = join(s.projects, "alpha", "PROJECT.md");
+  writeFileSync(md, readFileSync(md, "utf8") + `- \`${second}/\`, base \`main\`: secondary.\n`);
+
+  for (const repo of ["secondary", join(s.root, "unlisted")]) {
+    const refused = await s.spawn({ repo });
+    assert.equal(refused.ok, false);
+    assert.ok(refused.text.includes("Allowed repos:"), refused.text);
+    assert.ok(refused.text.includes(s.repo) && refused.text.includes(second), refused.text);
+  }
+  assert.equal(s.spawns.length, 0);
+  assert.equal(s.projectsInBb.length, 1);
+
+  const badModel = await s.spawn({ repo: second, model: "unavailable" });
+  assert.match(badModel.text, /model unavailable is unavailable/);
+  assert.equal(s.projectsInBb.length, 1);
+
+  const result = await s.spawn({ repo: `${second}/../secondary/.`, base_branch: "topic" });
+  assert.ok(result.ok, result.text);
+  assert.deepEqual(s.projectsInBb[1]?.sources.map(({ hostId, path }) => ({ hostId, path })), [{ hostId: "host-1", path: second }]);
+  assert.equal(s.spawns[0]!.projectId, "bbp-2");
+  assert.deepEqual(s.catalogTargets.at(-1), { hostId: "host-1", providerId: "claude-code", preferCached: false });
+  assert.deepEqual(s.spawns[0]!.environment.workspace, { type: "managed-worktree", baseBranch: { kind: "named", name: "topic" } });
+  assert.equal(s.spawns[0]!.parentThreadId, "T-lead");
+  assert.equal(s.engine.project("alpha")?.bbProjectId, "bbp-1");
+
+  const worker = s.engine.agentByThread("T-1");
+  assert.equal(worker?.project, "alpha");
+  s.threadRows.set("T-1", { id: "T-1", projectId: "bbp-2", status: "active" });
+  const preview = await s.post(WRITES.archiveProject, { slug: "alpha", force: false });
+  assert.equal(preview.ok, true);
+  assert.ok(preview.result.inFlight.some((line: string) => line.includes(worker!.address)));
+  assert.equal(s.engine.project("alpha")?.archivedAt, null);
+});
+
+test("an invalid or missing base branch refuses the worker before creating its BB project", async () => {
+  const s = await workerSpawn();
+  const second = workerRepo(join(s.root, "secondary"));
+  projectFolder(s.projects, "alpha", second);
+  for (const [base_branch, error] of [["bad branch", /invalid base branch/], ["missing", /does not exist/]] as const) {
+    const result = await s.spawn({ repo: second, base_branch });
+    assert.equal(result.ok, false);
+    assert.match(result.text, error);
+    assert.equal(s.projectsInBb.length, 1);
+    assert.equal(s.spawns.length, 0);
+  }
+  const valid = await s.spawn({ repo: second, base_branch: "main" });
+  assert.ok(valid.ok, valid.text);
+  assert.equal(s.projectsInBb.length, 2);
+  assert.equal(s.spawns.length, 1);
+});
+
+test("a listed repo in a BB project on another machine is refused", async () => {
+  const s = await workerSpawn();
+  const second = join(s.root, "secondary");
+  mkdirSync(second);
+  projectFolder(s.projects, "alpha", second);
+  s.projectsInBb.push({ id: "bbp-2", name: "secondary", sources: [{ hostId: "host-2", path: second }] });
+  const result = await s.spawn({ repo: second });
+  assert.equal(result.ok, false);
+  assert.match(result.text, /different machine from the lead/);
+  assert.equal(s.spawns.length, 0);
+  assert.equal(s.catalogTargets.length, 0);
+});
+
+test("two projects with the same checkout path select the project on the lead's machine", async () => {
+  const s = await workerSpawn();
+  const second = join(s.root, "secondary");
+  mkdirSync(second);
+  projectFolder(s.projects, "alpha", second);
+  s.projectsInBb.push(
+    { id: "bbp-2", name: "secondary-other-host", sources: [{ hostId: "host-2", path: second }] },
+    { id: "bbp-3", name: "secondary", sources: [{ hostId: "host-1", path: `${second}/.` }] },
+  );
+  const result = await s.spawn({ repo: second });
+  assert.ok(result.ok, result.text);
+  assert.equal(s.projectsInBb.length, 3);
+  assert.equal(s.spawns[0]!.projectId, "bbp-3");
+  assert.deepEqual(s.catalogTargets, [{ hostId: "host-1", projectId: "bbp-3", providerId: "claude-code", preferCached: false }]);
+});
+
+test("a listed symlink cannot choose an unlisted checkout", async () => {
+  const s = await workerSpawn();
+  const alias = join(s.root, "alias");
+  const elsewhere = join(s.root, "elsewhere");
+  mkdirSync(elsewhere);
+  symlinkSync(elsewhere, alias);
+  projectFolder(s.projects, "alpha", alias);
+  const result = await s.spawn({ repo: alias });
+  assert.equal(result.ok, false);
+  assert.ok(result.text.includes("Allowed repos:") && result.text.includes(alias), result.text);
+  assert.equal(s.projectsInBb.length, 1);
+  assert.equal(s.spawns.length, 0);
+});
+
+for (const [name, settings, args, expected] of [
+  ["all omitted", workerDefaults, {}, ["codex", "gpt-6-astra", "high"]],
+  ["model override", workerDefaults, { model: "low-only-model" }, ["codex", "low-only-model", "low"]],
+  ["model override with no settings", {}, { provider: "codex", model: "low-only-model" }, ["codex", "low-only-model", undefined]],
+  ["reasoning with an explicit model and an empty model setting", { threadProvider: "codex", threadReasoning: "high" }, { model: "gpt-test-default" }, ["codex", "gpt-test-default", "high"]],
+  ["unsupported configured reasoning", { ...workerDefaults, threadReasoning: "max" }, {}, ["codex", "gpt-6-astra", "medium"]],
+  ["invalid configured reasoning", { ...workerDefaults, threadReasoning: "typo" }, {}, ["codex", "gpt-6-astra", "medium"]],
+  ["unknown reasoning support", { ...workerDefaults, threadModel: "unknown-reasoning-model" }, {}, ["codex", "unknown-reasoning-model", "medium"]],
+  ["explicit matching model", workerDefaults, { model: "gpt-6-astra" }, ["codex", "gpt-6-astra", "high"]],
+  ["explicit model and reasoning", workerDefaults, { model: "low-only-model", reasoning: "low" }, ["codex", "low-only-model", "low"]],
+  ["reasoning override", workerDefaults, { reasoning: "medium" }, ["codex", "gpt-6-astra", "medium"]],
+  ["provider override", workerDefaults, { provider: "claude-code" }, ["claude-code", "claude-sonnet-5-5", undefined]],
+  ["provider and model override", workerDefaults, { provider: "claude-code", model: "claude-opus-5-5" }, ["claude-code", "claude-opus-5-5", "medium"]],
+  ["legacy provider", { threadModel: "claude-opus-5-5", threadReasoning: "high" }, {}, ["claude-code", "claude-opus-5-5", "high"]],
+  ["override of legacy provider", { threadModel: "claude-opus-5-5", threadReasoning: "high" }, { provider: "codex" }, ["codex", "gpt-test-default", undefined]],
+] as const) {
+  test(`worker selection applies matching defaults with ${name}`, async () => {
+    const { spawn, spawns } = await workerSpawn(settings);
+    const result = await spawn(args);
+    assert.ok(result.ok, result.text);
+    const { providerId, model, reasoningLevel } = spawns[0]!;
+    assert.deepEqual([providerId, model, reasoningLevel], expected);
+  });
+}
+
+for (const [settings, error] of [
+  [{ ...workerDefaults, threadProvider: "missing-provider" }, /provider missing-provider is unavailable/],
+  [{ ...workerDefaults, threadModel: "missing-model" }, /model missing-model is unavailable/],
+  [{ threadProvider: "claude-code" }, /no default model for claude-code/],
+] as const) {
+  test(`a configured worker selection is refused on catalog error ${error}`, async () => {
+    const { spawn, spawns } = await workerSpawn(settings, false);
+    const result = await spawn();
+    assert.equal(result.ok, false);
+    assert.match(result.text, error);
+    assert.equal(spawns.length, 0);
+  });
+}
+
+test("CLI spawn applies thread settings only to workers", async () => {
+  const s = await server(workerDefaults);
   const file = join(s.root, "prompt.md");
   writeFileSync(file, "Test");
-  const args = ["spawn", "lead", "alpha", "--project-id", "bbp-1", "--prompt-file", file, "--provider", "codex", "--model", "gpt-6-astra"];
-  const result = await s.cli(args);
-  assert.equal(result.exitCode ?? 0, 0, result.stderr);
-  assert.equal(s.spawns.length, 1);
-  assert.equal(s.spawns[0]!.providerId, "codex");
-  assert.equal(s.spawns[0]!.model, "gpt-6-astra");
+  const args = ["alpha", "--project-id", "bbp-1", "--prompt-file", file];
+  for (const [role, flags, expected] of [
+    ["thread", [], ["codex", "gpt-6-astra", "high"]],
+    ["thread", ["--provider", "claude-code"], ["claude-code", "claude-sonnet-5-5", undefined]],
+    ["lead", [], ["claude-code", "claude-sonnet-5-5", undefined]],
+    ["steward", ["--provider", "codex", "--model", "gpt-6-astra"], ["codex", "gpt-6-astra", undefined]],
+  ] as const) {
+    const result = await s.cli(["spawn", role, ...args, ...flags]);
+    assert.equal(result.exitCode ?? 0, 0, result.stderr);
+    const { providerId, model, reasoningLevel } = s.spawns.at(-1)!;
+    assert.deepEqual([providerId, model, reasoningLevel], expected);
+  }
+});
+
+test("handoff fills missing fields only for its matching explicit provider", async () => {
+  for (const [provider, expected] of [
+    ["codex", ["codex", "gpt-6-astra", "high"]],
+    ["claude-code", ["claude-code", "claude-sonnet-5-5", undefined]],
+  ] as const) {
+    const s = await server(workerDefaults);
+    const lead = s.engine.register("T-lead", "lead", "alpha");
+    const old = s.engine.register("T-worker", "thread", "alpha", lead.threadId);
+    const file = "handoff-test.md";
+    writeFileSync(join(s.repo, file), "Test");
+    const result = await s.call("orch_handoff", { to: old.address, file, provider }, lead.threadId);
+    assert.ok(result.ok, result.text);
+    const { providerId, model, reasoningLevel } = s.spawns[0]!;
+    assert.deepEqual([providerId, model, reasoningLevel], expected);
+  }
 });
 
 test("integration CLI is opt-in, rejects agent callers and preserves idempotent receipts", async () => {
@@ -573,16 +796,9 @@ test("operator adopts existing parented lead and worker through the CLI without 
   assert.equal(s.engine.board().filter((b) => b.title.startsWith("Adopted ")).length, 2);
   assert.equal(s.metadata.length, 4);
   assert.match((await s.cli(["status"])).stdout, /T-worker parent=T-lead/);
-  // the worker gets the level orch_spawn_thread sets, once: under bb's "auto" every turn end of it woke the lead
-  // outside the plugin's inbox (seen live after adoptions, 2026-11-24); the lead under the CoS is left as it was
   assert.deepEqual(s.updates, [{ threadId: "T-worker", parentThreadId: "T-lead", parentNotifications: "stuck" }]);
 });
 
-// ---------------------------------------------------------------- scoping mode (1.11.0)
-// A new project can start in scoping mode, where the owner settles its scope with the lead directly. The CoS must be
-// able to say so when it creates the project and to change it later; the lead must be told at its start, or it starts
-// build threads before the owner has agreed what to build; and every new parameter stays optional, so an agent on an
-// older schema (or a JSON-string argument) still reaches the tool.
 
 test("orch_new_project with mode scoping creates a scoping project; without it, the project is active", async () => {
   const s = await server();
@@ -614,7 +830,6 @@ test("a scoping project's lead is told at its start; an active project's start b
   assert.match(kite!.prompt, new RegExp(`scoping_done=\\{summary, project_md: "${join(s.projects, "kite").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/PROJECT\\.md"\\}`));
   assert.doesNotMatch(otter!.prompt, /scoping/);
   assert.equal(kite!.prompt.slice(0, kite!.prompt.indexOf("## kite is in scoping mode")).trimEnd().replaceAll("kite", "X"), otter!.prompt.trimEnd().replaceAll("otter", "X"), "the same brief, plus the scoping part");
-  // its live instructions say it too, for as long as it stays scoping
   assert.match(s.instructions("T-1") ?? "", /SCOPING with the owner/);
   assert.doesNotMatch(s.instructions("T-2") ?? "", /SCOPING/);
 });
@@ -634,7 +849,6 @@ test("orch_project_mode: the CoS sets and clears scoping; nobody else can; its p
   assert.match((await s.call("orch_project_mode", { slug: "otter", mode: "scoping" }, "T-cos")).text, /^otter is already scoping; nothing changed/);
   const q = { title: "Which format?", question: "Markdown or HTML?", options: [{ label: "Markdown" }, { label: "HTML" }] };
   assert.match((await s.call("orch_ask", q, "T-lead")).text, /in the owner's Scope pane \(otter is scoping/);
-  // a thread's question the lead files up goes there too, and the lead is told where it went
   s.engine.register("T-t1", "thread", "otter", "T-lead");
   const asked = await s.call("orch_ask", { ...q, title: "Thread asks?" }, "T-t1");
   const tid = /Filed (d-\S+)/.exec(asked.text)![1]!;
@@ -664,11 +878,6 @@ test("orch_ask scoping_done: an object or its JSON string; its PROJECT.md must e
   assert.ok(!(js.required ?? []).includes("scoping_done"));
 });
 
-// ---------------------------------------------------------------- scoping tasks (1.12.0)
-// A lead scopes part of an active project with the owner: it must be able to open and drop a task, start the task's
-// scoping thread (told at its start that it only investigates and reports to its lead), and file into the task from
-// every tool that reaches the owner. Every new parameter stays optional and takes the JSON-string form, so an agent on
-// an older schema still reaches the tool.
 
 test("orch_scope_task opens and drops a lead's task; only a lead may; its parameters are optional", async () => {
   const s = await server();
@@ -708,7 +917,6 @@ test("orch_ask, orch_forward and orch_deliver file into a task with scope_task, 
   assert.match((await s.call("orch_forward", { id: tid, scope_task: t.id }, "T-lead")).text, new RegExp(`^Filed ${tid} in the owner's Scope pane \\(scoping task ${t.id}`));
   const dl = await s.call("orch_deliver", { title: "Export spike", summary: "What each format costs.", proof: [{ kind: "link", caption: "notes", url: "https://example.com/n" }], scope_task: t.id }, "T-lead");
   assert.match(dl.text, new RegExp(`in the Scope tab \\(scoping task ${t.id} "Export format"; the CoS gets a read-only copy\\)`));
-  // its "Scoping done?": an object or its JSON string, with task and doc; the doc must exist
   const doc = join(s.root, "export-findings.md");
   const missing = await s.call("orch_ask", { ...q, title: "Scoping done?", scoping_done: { summary: "CSV for finance.", doc, task: t.id } }, "T-lead");
   assert.match(missing.text, /^not_found: scoping_done\.doc .* doesn't exist: write the task's findings there first/);
@@ -747,7 +955,6 @@ test("orch_spawn_thread with scope_task starts the task's scoping thread: its br
   const th = s.engine.agentByThread("T-1")!;
   const q = s.engine.ask(th, { title: "Which format?", question: "CSV or JSON?", options: [{ label: "CSV" }, { label: "JSON" }] });
   assert.match((await s.call("orch_forward", { id: q.id }, lead.threadId)).text, new RegExp(`Scope pane \\(scoping task ${t.id}`), "inherited from the thread");
-  // the same plan, without scope_task: a plain thread, its brief unchanged
   assert.ok((await s.call("orch_spawn_thread", { plan: plan.id, title: "Builder", prompt: "Build." }, lead.threadId)).ok);
   assert.equal(s.spawns[1]!.prompt, "Build.");
   assert.equal(s.spawns[1]!.pluginMetadata.scope_task, undefined);
