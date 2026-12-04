@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { z } from "zod";
 import { ArrowLeft, ArrowUp, ArrowUpRight, CheckCheck, ImageIcon, MessageCircle, X } from "lucide-react";
-import { WRITES, WRITE_BASE, rpcContract, type Board, type Card, type Deliverables, type Feed, type FeedMsg, type FeedPost, type NeedsYou, type answerBody, type approveBody, type cosMessageBody, type directMessageBody, type directSeenBody, type feedResendBody, type feedSeenBody } from "../contract.ts";
+import { WRITES, WRITE_BASE, rpcContract, type Board, type Card, type Deliverables, type Feed, type FeedMsg, type FeedPost, type NeedsYou, type Projects, type answerBody, type approveBody, type cosMessageBody, type directMessageBody, type directSeenBody, type feedResendBody, type feedSeenBody } from "../contract.ts";
 import { AgentFace, type Face } from "./face.tsx";
 import { CardView, ZONE, useArming, via, type Act } from "./needs-you.tsx";
 import { DeliverableCard, inReview, proofSrc } from "./deliverables.tsx";
@@ -20,6 +20,7 @@ import { styleHref } from "./style-href.ts";
 import { answerCss } from "./answer-ui.tsx";
 import { VoiceMic } from "../voice/app/voice-mic.tsx";
 import { StartHere } from "./start-here.tsx";
+import type { GuideSection } from "./guide.ts";
 import { ImagePopout } from "./image-popout.tsx";
 import { openInBb } from "./open-proof.ts";
 import { useFreshRead } from "./fresh-read.ts";
@@ -120,7 +121,7 @@ function useHeldOrder(live: Feed | undefined, filter: FeedFilter) {
   return { posts, waiting, adopt, mine };
 }
 
-export function FeedView({ q, filter, item, onItem, body, onItemOpen, width, agents, needs, deliverables, refetch, refetchAll, onOpenProject, onChat }: {
+export function FeedView({ q, filter, item, onItem, body, onItemOpen, width, agents, projects, needs, deliverables, refetch, refetchAll, onOpenProject, onChat, onProjects, onGuide }: {
   q: FeedQuery;
   filter: FeedFilter;
   /** The opened post (its key), from the pane's route, so a reload and Back restore it */
@@ -132,12 +133,15 @@ export function FeedView({ q, filter, item, onItem, body, onItemOpen, width, age
   onItemOpen: (open: boolean) => void;
   width: number;
   agents: Board["agents"] | undefined;
+  projects: Projects | undefined;
   needs: NeedsYou | undefined;
   deliverables: Deliverables | undefined;
   refetch: () => void;
   refetchAll: () => void;
   onOpenProject: (slug: string) => void;
   onChat: () => void;
+  onProjects: () => void;
+  onGuide: (section?: GuideSection) => void;
 }) {
   useGate();
   const { cosTitle } = useIdentity();
@@ -199,11 +203,7 @@ export function FeedView({ q, filter, item, onItem, body, onItemOpen, width, age
   const count = (f: FeedFilter) => (f === "all" ? q.data?.newCount : f === "needs" ? needs?.badge : f === "delivered" ? inReview(deliverables).length : q.data?.counts.alerts);
   const label = FILTERS.find((f) => f.id === filter)?.label ?? "All";
   const shown = filter === "all" ? (q.data && q.data.newCount > 0 ? `${q.data.newCount >= 50 ? "50+" : q.data.newCount} new` : null) : count(filter) || null;
-  // the page header row: where you are and its count; the mic (only while voice mode is on) and Mark all read on the right
-  // an empty Home is Start here alone: no filters or Mark all read (start-here mockups); the web keeps its title
   const alone = !body && filter === "all" && !!view && posts.length === 0;
-  // the page header row: where you are and its count, then the mic and Mark all read. Home's filters live in the nav on
-  // both: the Sidebar on the web, the bar and its More on a phone, so a phone has no filter row repeating them
   const header = alone ? (
     <div className="flex min-h-12 shrink-0 items-center gap-2 border-b px-4 py-2" data-home-header="">
       <h1 className="m-0 text-base font-semibold">Home</h1>
@@ -271,7 +271,7 @@ export function FeedView({ q, filter, item, onItem, body, onItemOpen, width, age
         </div>
       ) : posts.length === 0 ? (
         filter === "all" ? (
-          <StartHere agents={agents} phone={phone} onChat={onChat} refetchAll={refetchAll} />
+          <StartHere agents={agents} projects={projects} phone={phone} onChat={onChat} onProjects={onProjects} onGuide={onGuide} refetchAll={refetchAll} />
         ) : (
           <EmptyState title="Nothing here yet" text="What your agents deliver, ask and answer shows up here." />
         )

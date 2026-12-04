@@ -1,42 +1,29 @@
 # How it works
 
-The Orchestrator page in bb, on one page. To install the plugin, see its README.
-
-## Who does what
-
-| Who | What it does |
-|---|---|
-| **You** | Answer cards, review deliverables, set the direction. You act only through this page. |
-| **Chief of Staff** (CoS) | Triages every question before it reaches you: settles it from a standing rule, merges a duplicate, sends it back, or puts it to you as a card. Starts projects and their leads. |
-| **Lead** | One per project. Plans it, starts threads from a plan you approved, and delivers finished work to you. |
-| **Thread** | Does one piece of work and reports to its lead. |
-| **Steward** | Watches the machine (disk, memory, CPU) and runs a few allow-listed cleanups. |
-
-## How work moves
-
-- **Questions go up as cards.** A thread asks its lead; the lead settles it or forwards it to the CoS; the CoS settles
-  it or puts it to you with 2 to 4 options. Your answer goes back to the agent that asked.
-- **Finished work comes to you as a deliverable**, with its proof (screenshots, checks, a PR). Approve it, or request
-  changes and the lead revises it.
-- **You can write to a lead** from its project, or reply under any post on Home. The CoS gets a copy.
-
-For projects with multiple repositories, a lead can pass `repo` to `orch_spawn_thread` to choose the worker's
-worktree. Use an absolute path from `## Repos` in the project's `PROJECT.md` on the lead's machine.
-The worker still reports to that lead in the same orchestrator project. Pass `base_branch` to choose a branch
-in the selected repo. With `repo` omitted, the worker uses the lead's BB project.
+Set up the Orchestrator, start a project, and decide how agents bring you questions and finished work.
 
 ## Start here
 
-1. **Start the CoS:** an empty Home shows **Start here**; press **Start** on its first step.
-2. **Tell it what to build** in **Chat**. It creates the project and starts its lead.
-3. **Cards and deliverables then land on Home.**
+1. **Check bb and find the release.** Check Git, `bb --version`, a signed-in provider on the execution host, Git worktree environments, Secrets, and bb terminals. Find the latest stable `orchestrator-v` tag in the [public repository](https://github.com/alexk-17/bb-orchestrator/tags) and check the tag's bb and SDK requirements.
+2. **Install and configure.** On the server, check out that exact tag in a persistent directory. Run `npm ci --cache <absolute checkout path>/.npm-cache` in its `orchestrator/` folder, then `bb plugin install <absolute checkout path>/orchestrator --yes` and `bb plugin enable orchestrator`. Replace the path placeholder and quote paths with spaces. Confirm the version and running status with `bb plugin list`. See the [README](https://github.com/alexk-17/bb-orchestrator#install) for other install commands. Configure role providers in **Settings → Installed plugins → Orchestrator** if the release defaults need changing.
+3. **Start the standing agents and make the first project.** In **Projects → Standing agents**, start the Chief of Staff (CoS) and the Steward. You can also start both from Home's **Start here**. The CoS triages questions and the Steward watches the host. In **Chat**, give the CoS your project brief. Then select **Start lead** in Projects, or ask the CoS to start it. Each project has one lead. The lead plans and starts workers from approved plans. Workers report to their lead.
 
-## The page
+## Starter prompts
 
-Four places: **Home**, **Chat**, **Projects** and **Reviews**. On a wide window they are the column on the left, with
-**Tools** at its foot; on a phone they are the bar at the bottom, with Tools behind ⚙ at the top. "Open beside" on a
-place puts it in a second pane. A pane's Split right or Split down opens an empty pane with a list of the views to
-pick from (Esc cancels it); the view button at the left of a pane's header changes what that pane shows.
+Copy a prompt from **How it works** in bb, replace the placeholders, and send it to the Chief of Staff in **Chat**. Use a unique slug with lowercase letters, digits, and hyphens. Give the absolute path of an existing Git checkout on the bb server. If you need a repo for research, use a small local example repository.
+
+In Chat, tell the CoS to use `orch_new_project` with the slug, title, goal, repo, and mode. Choose **active** for the ordinary workflow or **scoping** to agree on scope with the lead first. After the CoS confirms the project appears in **Projects**, select **Start lead** when you're ready.
+
+## Verify setup
+
+- Check that Orchestrator is running, the CoS and Steward appear in **Standing agents**, and the first project appears in **Projects**.
+- In Chat, ask the CoS to send the Steward an actionable test message with a unique marker and `needs_reply: true`. Ask the Steward to reply with the marker and the original message ID as `ref`, and the CoS to acknowledge the reply by its message ID with outcome `done`.
+- Check both threads for delivery. Verify the reply and its acknowledgement in the CoS's thread. In batched mode, also verify that both agents acknowledged their inbox cursors after handling the mail. Report the message IDs and omit the cursor values.
+
+## Where to work
+
+On desktop, the sidebar lists **Home**, **Chat**, **Projects**, **Reviews**, and **Tools**. On a phone, use the bottom
+bar. Open **More** for Feed, Alerts, Reviews, and Tools. On desktop, **Open beside** shows a view in a second pane.
 
 - **Home** is where the page opens: one stream of what your agents ask, deliver and report.
   - **All**: everything. Answer a card or approve a deliverable right in it, or open a post to see its conversation.
@@ -49,9 +36,11 @@ pick from (Esc cancels it); the view button at the left of a pane's header chang
 - **Chat**: the CoS's own chat.
 - **Projects**: each project's lead chat, goal, what needs you, what blocks it, its threads, PRs and record. Its page
   shows the Timeline, the Flow and the Dependencies on one scroll.
+  - **Repositories**: list absolute local repo paths in backticks under `## Repos` in `PROJECT.md`. A lead can choose a listed repo and a base branch for a worker's worktree.
   - **Scoping**: a project or task being scoped with its lead sits under its project's row (the chevron shows or hides
     it; open while something waits there). Click one to open its cards and the lead's chat.
   - **Pathways**: a project's dependency and what's-next map, built locally from its plan, threads, PRs and cards (or from Linear once `linearApiKey` and `linearProjectId` are set).
+  - **Archive** and **Bring back** are in Projects. The plugin checks for work in flight before archiving and keeps worktrees that have work to preserve.
 - **Reviews**: your open PRs and the review ask to paste (once `githubLogin` is set), then your team boards and the
   CodeRabbit queue once each is in use. A board's card opens it.
 - **Tools**: **Rules** (standing answers), **Activity** (mail, dead letters, agents, decisions) and this page.
@@ -64,6 +53,63 @@ pick from (Esc cancels it); the view button at the left of a pane's header chang
 - **Game Boy** and **Cloud** are off until you turn on **Tools: Game Boy** or **Tools: Cloud** in the settings.
 - Each still opens from its link. To add a first board or set CodeRabbit up, open **Tools** and pick **Set up
   Multiplayer** or **Set up CodeRabbit**.
+
+## Scoping mode
+
+- **When to use it.** Choose scoping when the owner and lead need to agree on the goal, constraints, or first plan before implementation.
+- **Review scope.** Expand **Scoping** in Projects to open the project's Scope pane. Review the lead's questions and deliverables there. The CoS gets read-only copies. When the plan is ready, the lead files **Scoping done?** with a summary and the updated project plan. **Yes, scoping is done** makes the project active. **Not yet** keeps it in scoping and sends your note to the lead.
+- **Switch modes.** Use the project's **⋯ → Start scoping** or **End scoping**, or ask the CoS to switch the project's mode in Chat. When the project becomes active, pending work in its project-level Scope pane returns to the ordinary workflow.
+- **Scope one task.** Ask the lead to open a scoping task with `orch_scope_task`, or use **⋯ → Scope this thread…** on a worker's row. Open that task under Projects → Scoping. Yes on its **Scoping done?** card closes that task's scoping while the project keeps its current mode.
+
+## Tuning deliverables
+
+- **Ask for what you need.** Message the lead from Projects. Try “Put the screenshots first, use one line per finding, and attach the checks as proof.” For more detail, name the evidence or part of the work you want expanded.
+- **Approve.** Open the deliverable under **Home → Delivered**, inspect the proof, and select **Done, nothing more**.
+- **Request changes.** Say what should change and send it back. The lead submits a revision to the same deliverable with updated proof for review.
+- **Approve with a next step.** In the opened deliverable, fill in **Next move? (optional)** and choose **Send to lead**. This approves the current work and asks the lead to do the next step and report back.
+
+## Tuning Needs you cards
+
+- **CoS triage.** Workers ask their lead, and the lead forwards questions that need a decision from the CoS or owner. The CoS can settle a card by citing a matching standing rule, combine duplicate questions, or ask the owner. Merge cards always require the owner's decision.
+- **Standing rules and rule offers.** Open **Tools → Rules** to see standing answers. If the owner repeatedly answers alike, the CoS can offer a rule through **Make this a rule?**. Approve a rule to reuse its answer on matching cards. For a new standing instruction, tell the CoS when it should apply. A standing practice guides agents' work. A standing rule can settle decisions.
+- **Clearer cards.** Ask for one plain-language question, two to four options with the recommendation first, and one short detail per option explaining what happens next. Put background and evidence in **More**. Ask for structured blocks such as steps, checks, or links when those help you decide.
+- **Owner actions.** In **Home → Needs you → My actions**, choose **I'll do it** to accept an action. Read the steps, open its link, or review the staged terminal command and press Enter to run it. Mark it **Done** after completing it. When an action needs a value, fill it in through bb's **Secrets** form. The agent opens the form with `bb secret request` and puts only the request name on the card.
+
+Change these under **Settings → Installed plugins → Orchestrator**, or with `bb plugin config orchestrator set <key> <value>`.
+
+- **`escalateMinutes`** (5 minutes) sends a card to the owner if the CoS has yet to triage it.
+- **`batchInbox`** (true) groups unread mail into a debounced wake per recipient. False delivers messages individually. Before switching off batching, have agents handle unread mail and acknowledge their cursors.
+- **`inboxDebounceMs`** (2,000 ms) groups mail arriving in a burst.
+- **`inboxGapMs`** (120,000 ms) spaces wakes for the same lead. Owner and overdue items can skip the gap. Zero disables the gap.
+- **`inboxSteerAfterMs`** (180,000 ms) allows one nudge during a long turn for actionable mail from the lead, CoS, or owner. Zero disables nudges.
+- **`resendMinutes`** (10 minutes) sets the retry interval for an unacknowledged wake in batched mode or unacknowledged mail in per-message mode.
+
+## Recommended companion plugins
+
+Run the commands on the bb you're setting up. Check what's already enabled with `bb plugin list`.
+
+- **Git worktree environments** (built in) give workers separate checkouts for parallel changes. Enable with `bb plugin enable environment-git-worktree`.
+- **Secrets** (built in) lets the owner fill in a credential or sign-in code through a secure form. Enable with `bb plugin enable secrets`.
+- **Git** (built in) shows a worker's branch, changed files, and diff. Enable with `bb plugin enable bb--git`.
+- **GitHub PR status** (built in) shows each check and review state in bb. Enable with `bb plugin enable bb--github-pr-status`.
+- **Account Pooler** (built in) routes supported providers across signed-in accounts when capacity is limited. Enable with `bb plugin enable account-pool`.
+- **Terminals** adds a sidebar page for shells on connected hosts, handy for setup and verification. bb's built-in terminals also support My actions. Install the optional sidebar plugin with:
+
+  ```sh
+  bb plugin install 'git:github.com/gpambrozio/bb-plugins@>=0.1.0' --plugin terminals --tag-prefix terminals/
+  ```
+
+- **Usage Meter** shows Claude subscription limits and where usage goes so you can plan long runs. Install with:
+
+  ```sh
+  bb plugin install 'git:https://github.com/alexk-17/bb-orchestrator.git@^0.5.0' --subdirectory usage-meter --tag-prefix usage-meter-
+  ```
+
+- **CodeRabbit** is an optional Orchestrator integration for requesting reviews from the queue. Install the [CodeRabbit GitHub app](https://github.com/apps/coderabbitai) on the repo and use **Tools → Set up CodeRabbit** with a signed-in `gh` on the selected host. Try a dry run first. To allow live review requests, run:
+
+  ```sh
+  bb plugin config orchestrator set reviewQueueDryRun false
+  ```
 
 ## Dead letters
 
@@ -110,7 +156,7 @@ Press **?** on the page for the full list.
 | `pushNeedsYou` | on | A desktop or web push when a card enters Needs you. |
 | `threadPermissionMode` | empty | The starting mode of threads the orchestrator spawns, for the listed providers. Later turns inherit it until it is changed on the thread. Messages already queued keep the mode they were queued at. Choose Accept Edits (`accept-edits`), Approve for me (`auto`), or Full Access (`full`). |
 | `threadPermissionProviders` | empty | Comma-separated provider IDs that use the starting permission mode. Empty applies it to all providers. |
-| `hiddenTabs` | empty | Tabs to hide, by id or label, comma-separated. |
+| `hiddenTabs` | empty | Tabs to hide, by id or label, comma-separated. The four main pages and How it works stay available. |
 | `showGameBoy`, `showCloud` | off | Turn on Game Boy or Cloud (Tools). |
 | `linearApiKey`, `linearWorkspace` | empty | Optional Linear maps in Pathways, and Linear ids that link. |
 | `githubLogin`, `reviewChannel` | empty | Open PRs and its review ask. |

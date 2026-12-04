@@ -22,7 +22,7 @@ Each plugin installs and updates on its own.
 
 - bb 0.49 or newer for the Orchestrator and codex-lb, 0.39 or newer for Usage Meter.
 - `git` on the machine running the bb server (bb clones and builds the plugin on install).
-- The Orchestrator's agents run on bb's Claude Code provider, so you need a Claude account signed in to bb.
+- A signed-in agent provider on the execution host. The Orchestrator defaults to Claude Code and lets you configure a provider for each role.
 
 ## Install
 
@@ -61,14 +61,13 @@ never retagged: a fix ships as a new version.
 
 ## Getting started
 
-1. Run `bb orchestrator setup sidebar` once. It turns on bb's thread-row metadata, orders the sidebar sections as
-   pinned, projects, threads, and pins the CoS and Steward threads once they exist. It is safe to run again and prints
-   what it changed.
-2. Open **Orchestrator** in bb's navigation, go to the **Projects** tab and start the CoS and the Steward from the
-   "Standing agents" row.
-3. Add a project: make a folder in the projects folder (setting `projectsDir`) with a `PROJECT.md` and a project record
-   (`project.json`, which can be `{}`). Put the absolute path of the project's repo in backticks under a `## Repos`
-   heading in `PROJECT.md`. The project then shows in the Projects tab with a **Start lead** button.
+1. Open **Orchestrator** in bb's navigation. Start the Chief of Staff (CoS) and the Steward from Home's **Start here**
+   or **Projects → Standing agents**. Run `bb orchestrator setup sidebar` to show role metadata and pin both agents.
+2. In **Chat**, ask the CoS to create a project with a slug, title, goal, Git repo path on the bb server, and mode. Use
+   **How it works → Starter prompts** for examples. Choose **active** for the ordinary workflow or **scoping** to
+   work out the plan with the lead first. The CoS creates the project record and `PROJECT.md`.
+3. Check that the project appears in **Projects**, then select **Start lead** when ready. Follow **How it works →
+   Verify setup** to check the CoS and Steward can exchange messages.
 
 For day-to-day use (answering cards, reviewing deliverables, messaging a lead, standing rules and the settings that
 matter), see the usage guide: [orchestrator/USAGE.md](orchestrator/USAGE.md).
@@ -100,7 +99,7 @@ The Orchestrator's main settings:
 | `memoryConfigEnv` | `MEMORY_CONFIG` | The environment variable through which the memory tools receive the config's path. Empty: the path is not passed. |
 | `memoryUnits`, `memoryTimers` | empty | The daily memory check: systemd user units to watch for failures, and `<unit>.timer=<minutes>` pairs that count as stale when they haven't run for that long. |
 | `dreamsEnabled` | off | The nightly dream batch and the daily memory check. Needs a memory config with `memory.dreamDir`. |
-| `hiddenTabs` | empty | Tabs to hide from the page, comma-separated, by id or label. Empty: every tab shows. Scope still shows while something waits in it or you're on it. |
+| `hiddenTabs` | empty | Tabs to hide from the page, comma-separated, by id or label. The four main pages and How it works stay available. |
 | `pageBackground` | empty | What fills the page behind its cards. Empty: see-through, so bb's Ambient background shows. `theme`: bb's own background colour. Anything else: one CSS colour (`#1f2937`, `slategray`, `oklch(0.95 0.02 250)`, a `color-mix()` of colours). Anything that is not one colour is ignored, and so are `inherit`, `initial`, `unset`, `revert` and `var()`, `env()` or `attr()`. |
 | `contentWidth` | empty | How wide the page's centred columns may grow (the reading column most pages use, Home's feed, Projects, Scope and Deliverables in a narrow pane, and the chat column). Empty: each keeps its own cap (768 px; Projects 1000, Scope 800, chat 760). `full` (or `100%`): the whole pane. A percentage from 10% to 100%, such as `80%`: that share of the pane. A width in px from 320 to 10000, such as `1400` or `1400px`: at most that wide. Anything else is ignored. A phone keeps the default. |
 | `retentionDays` | 0 | Delete finished mail, settled cards, closed PR waits, old Board rows and Steward alarms after this many days, once a day. Open items, and anything they point at, always stay. 0: keep forever. |

@@ -1,12 +1,9 @@
-// The cheat sheet (?), the bottom-of-page note, and the selection's look. All drawn fixed or as outlines, so no card moves.
-// 2026-11-17: the cheat sheet is shadcn's Dialog with a Table of Kbd keys, and every colour is bb's own token. The Dialog
-// renders outside the panel, so app.tsx's key handler also takes keys while the focus is in it ([data-key-help]).
-import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
 import { rpcContract } from "../contract.ts";
 import { styleHref } from "./style-href.ts";
-import { PANEL_PATH } from "./open-proof.ts";
 import { Button } from "./ui/button.tsx";
 import { KEYMAP } from "./keys.ts";
+import { HOW_IT_WORKS } from "./guide.ts";
 import { keyState, emitKeys, useKeys } from "./key-state.ts";
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "./ui/dialog.tsx";
 import { Kbd } from "./ui/kbd.tsx";
@@ -18,9 +15,8 @@ export const keysCss = `
 [data-orch] [data-key]::after { content: attr(data-key); position: absolute; top: -8px; left: -6px; min-width: 16px; height: 16px; padding: 0 4px; border-radius: 8px; font-size: 12px; font-weight: 500; line-height: 16px; text-align: center; background: var(--primary); color: var(--primary-foreground); pointer-events: none; }
 `;
 
-export function ShortcutUi() {
+export function ShortcutUi({ onGo }: { onGo: (view: string) => void }) {
   useKeys();
-  const navigate = useBbNavigate();
   const config = experimental_useRpcQuery({ contract: rpcContract, method: "config", input: null });
   const inUse = new Set(config.data?.shown ?? []);
   return (
@@ -62,8 +58,7 @@ export function ShortcutUi() {
           </Table>
           <div className="flex flex-wrap gap-x-4 gap-y-1">
             {[
-              { sub: "how-it-works", label: "How it works", show: true },
-              // until step 2's Tools: the way in to a tab that is hidden until used
+              { sub: HOW_IT_WORKS.id, label: HOW_IT_WORKS.label, show: true },
               { sub: "multiplayer", label: "Set up Multiplayer", show: !inUse.has("multiplayer") },
               { sub: "coderabbit", label: "Set up CodeRabbit", show: !inUse.has("coderabbit") },
             ]
@@ -77,7 +72,7 @@ export function ShortcutUi() {
                   onClick={() => {
                     keyState.help = false;
                     emitKeys();
-                    navigate.toPluginPanel(PANEL_PATH, { subPath: l.sub });
+                    onGo(l.sub);
                   }}
                 >
                   {l.label}

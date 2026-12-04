@@ -1,5 +1,6 @@
 // The page's navigation as data (Home first, step 2, 2026-11-20): the Sidebar on web, the bottom bar and ⚙ Tools on a phone.
 import type { FeedFilter } from "./feed.tsx";
+import { HOW_IT_WORKS } from "./guide.ts";
 import { UNTIL_USED } from "./hidden-tabs.ts";
 
 export type NavLink = { id: string; label: string };
@@ -18,7 +19,6 @@ export const SUBS: Readonly<Record<string, readonly string[]>> = {};
 /** Pages drawn as a section of a place (step 3): its own page stays, for links and Set up, but the nav doesn't list it. */
 export const SECTIONS: Readonly<Record<string, string>> = { multiplayer: "open-prs", coderabbit: "open-prs" };
 export const TOOLS: readonly string[] = ["rules", "board", "cloud", "gameboy"];
-export const HOW_IT_WORKS: NavLink = { id: "how-it-works", label: "How it works" };
 export const SET_UP: Readonly<Record<string, string>> = { multiplayer: "Set up Multiplayer", coderabbit: "Set up CodeRabbit" };
 
 /** The nav the page draws, from the views it may show (shownTabs) and which hidden-until-used ones are in use. */

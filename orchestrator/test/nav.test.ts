@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { FOLDED, MAIN, SECTIONS, navOf, placeOf } from "../app/nav.ts";
-import { startSteps } from "../app/start-steps.ts";
+import { setupLanding, startSteps } from "../app/start-steps.ts";
 
 const src = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
 const app = src("app.tsx");
@@ -52,13 +52,40 @@ test("the active place: a sub-page lights its place on the phone's bar; a Tool l
   assert.equal(placeOf("chat"), "chat");
 });
 
-test("Start here marks a step done from the agents read: a live CoS, then a lead", () => {
-  assert.deepEqual(startSteps(undefined), { cos: false, project: false });
-  const a = (address: string, status = "idle") => ({ address, status }) as never;
-  assert.deepEqual(startSteps([a("cos")]), { cos: true, project: false });
-  assert.deepEqual(startSteps([a("cos", "archived"), a("lead:kite")]), { cos: false, project: true }, "an archived CoS is not running");
-  assert.match(src("app/feed.tsx"), /filter === "all" \? \(\s*<StartHere /, "only the empty All view is Start here; a filter's empty view says it is empty");
-  assert.match(src("app/start-here.tsx"), /<EmptyHeader className="max-w-none items-start self-stretch text-left">/, "the title lines up with the steps, as start-here-1440 and -390");
+test("Start here follows setup order and gates actions on the relevant read", () => {
+  const byId = (steps: ReturnType<typeof startSteps>) => Object.fromEntries(steps.map((step) => [step.id, step]));
+  const empty = startSteps(undefined, undefined);
+  assert.deepEqual(empty.map((step) => step.id), ["agents", "project", "lead", "verify", "home"]);
+  assert.deepEqual(empty.map((step) => step.done), [false, false, false, false, false]);
+  assert.deepEqual(byId(empty).agents?.actions, ["start-cos", "start-steward"]);
+  assert.deepEqual(byId(empty).project?.actions, [false, "prompts"]);
+  assert.deepEqual(byId(empty).lead?.actions, [false]);
+
+  const cos = { address: "cos", status: "idle" };
+  const steward = { address: "steward", status: "active" };
+  const oneAgent = byId(startSteps([cos], []));
+  assert.equal(oneAgent.agents?.done, false);
+  assert.deepEqual(oneAgent.agents?.actions, [false, "start-steward"]);
+  assert.deepEqual(oneAgent.project?.actions, ["chat", "prompts"]);
+
+  const project = { archivedAt: null, lead: null };
+  const created = byId(startSteps([cos, steward], [project]));
+  assert.equal(created.agents?.done, true);
+  assert.equal(created.project?.done, true);
+  assert.equal(created.lead?.done, false);
+  assert.deepEqual(created.lead?.actions, ["projects"]);
+
+  const lead = { address: "lead:example", status: "idle", threadId: "lead", mon: null };
+  assert.equal(byId(startSteps([cos, steward], [{ ...project, lead }])).lead?.done, true);
+  assert.equal(byId(startSteps([cos, steward], [{ ...project, lead: { ...lead, status: "archived" } }])).lead?.done, false);
+  const archived = byId(startSteps([{ ...cos, status: "archived" }], [{ ...project, lead, archivedAt: 1 }]));
+  assert.equal(archived.agents?.done, false);
+  assert.equal(archived.project?.done, false);
+  assert.equal(archived.lead?.done, false);
+  assert.match(src("app/feed.tsx"), /filter === "all" \? \(\s*<StartHere /);
+  assert.match(app, /const readProjects = shown\.has\("projects"\) \|\| setupVisible;/);
+  assert.match(app, /method: "projects", input: null, enabled: readProjects/);
+  assert.match(app, /if \(l\.readProjects && touches\(n, "projects"\)\) void l\.projects\.refetch\(\);/);
 });
 
 test("the mic sits in Home's header, and draws nothing while voice mode is off", () => {
@@ -82,8 +109,13 @@ test("on a phone a place's pages sit in a row atop its page (the lead's call)", 
   assert.match(src("app/page-nav.tsx"), /if \(!place \|\| !place\.subs\.length\) return null;/, "a place with no pages draws no row");
 });
 
-test("a phone opens on Needs you; a link names its own place", () => {
-  assert.match(app, /if \(landed\.current \|\| !compact\) return;/, "phones only, once");
-  assert.match(app, /if \(hereRef\.current !== ""\) return;/, "a link keeps its own place");
-  assert.match(app, /act\(p\.id, filterRoute\("needs"\), "replace"\)/);
+test("an empty phone feed opens the walkthrough; a populated feed opens Needs you", () => {
+  assert.equal(setupLanding(undefined), null);
+  assert.equal(setupLanding({ posts: [] }), "all");
+  assert.equal(setupLanding({ posts: [{} as never] }), "needs");
+  assert.match(app, /if \(landed\.current \|\| !compact\) return;/);
+  assert.match(app, /if \(hereRef\.current !== ""\) \{\s*landed\.current = true;\s*return;/);
+  assert.match(app, /const route = filterRoute\(landing\);\s*if \(p && !samePlace\(p\.route, route, VIEWS\)\) act\(p\.id, route, "replace"\);/);
+  assert.match(app, /const focusPane = \(id: string\) => \{\s*if \([^\n]+\) return;\s*landed\.current = true;/);
+  assert.match(app, /if \(!from\) return;\s*landed\.current = true;\s*commit\(setRoute/);
 });

@@ -246,7 +246,7 @@ test("every field is a boxed ReplyField, never a controlled textarea, and there 
   assert.match(code(src("app/scope.tsx")), /label: event\.target\.value\.replace\(\/\\s\*\\n\\s\*\/g, " "\)/);
 });
 
-test("one shared CompactBar: the box to a lead, Other, the feed's reply and request changes draw it, and nothing else lays the bar out", () => {
+test("CompactBar users share one layout", () => {
   for (const b of BOXES) {
     const s = b.s();
     assert.ok(s.length > 200, `${b.name}: the slice holds its code`);
@@ -265,7 +265,7 @@ test("one shared CompactBar: the box to a lead, Other, the feed's reply and requ
   const grids = appFiles().filter((f) => /grid-cols-\[minmax\(0,1fr\)_auto\]|grid-template-columns: minmax\(0, 1fr\) auto/.test(code(src(f))));
   assert.deepEqual(grids, ["app/reply-composer.tsx"]);
   const users = Object.fromEntries(appFiles().map((f) => [f, code(src(f)).match(/<CompactBar\b/g)?.length ?? 0]).filter(([, n]) => n));
-  assert.deepEqual(users, { "app/answer-ui.tsx": 1, "app/deliverables.tsx": 1, "app/direct-line.tsx": 1, "app/feed.tsx": 1, "app/scope.tsx": 2 });
+  assert.deepEqual(users, { "app/answer-ui.tsx": 1, "app/deliverables.tsx": 1, "app/direct-line.tsx": 1, "app/feed.tsx": 1, "app/how-it-works.tsx": 1, "app/scope.tsx": 2 });
   // Other is drawn by OtherBox only: the two Needs you cards and a question card use it
   assert.equal(code(src("app/needs-you.tsx")).match(/<OtherBox\b/g)?.length, 2);
   assert.equal(code(src("app/question-card.tsx")).match(/<OtherBox\b/g)?.length, 1);

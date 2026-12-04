@@ -45,6 +45,8 @@ import { decide, where, type TargetLike } from "./app/keys.ts";
 import { dropPane, emitKeys, handlerFor, keyState, say } from "./app/key-state.ts";
 import { ShortcutUi } from "./app/shortcut-help.tsx";
 import { HowItWorks } from "./app/how-it-works.tsx";
+import { HOW_IT_WORKS } from "./app/guide.ts";
+import { setupLanding } from "./app/start-steps.ts";
 import { TooltipProvider } from "./app/ui/tooltip.tsx";
 import { PANEL_PATH } from "./app/open-proof.ts";
 import { shownTabs } from "./app/hidden-tabs.ts";
@@ -79,7 +81,7 @@ const VIEWS = [
   { id: "gameboy", subPath: "gameboy", label: "Game Boy" },
   { id: "rules", subPath: "rules", label: "Rules" },
   { id: "board", subPath: "board", label: "Activity" },
-  { id: "how-it-works", subPath: "how-it-works", label: "How it works" },
+  { ...HOW_IT_WORKS, subPath: HOW_IT_WORKS.id },
 ] as const;
 /** The four places (app/nav.ts): hiddenTabs never hides them */
 const PLACES = new Set(MAIN.map((m) => m.id));
@@ -225,6 +227,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     draw();
   }, []);
   const layout = lay.current;
+  const landed = useRef(false);
   // feel spec 1.5: the pending pane lives here beside the layout; storage, the URL and Back see the layout alone
   const [picking, setPicking] = useState<Picking | null>(null);
   const pickRef = useRef(picking);
@@ -255,6 +258,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const act = (paneId: string, route: Route, how: "push" | "replace") => {
     const from = findPane(lay.current!, paneId)?.route;
     if (!from) return;
+    landed.current = true;
     commit(setRoute(lay.current!, paneId, route));
     const url = toPath(route, VIEWS);
     if (how === "push" && url !== hereRef.current && !samePlace(from, route, VIEWS)) {
@@ -264,6 +268,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   };
   const focusPane = (id: string) => {
     if (lay.current!.focus === id || !findPane(lay.current!, id)) return;
+    landed.current = true;
     commit({ ...lay.current!, focus: id });
     followFocus();
   };
@@ -338,8 +343,10 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   }, []);
   const board = experimental_useRpcQuery({ contract: rpcContract, method: "board", input: null });
   const config = experimental_useRpcQuery({ contract: rpcContract, method: "config", input: null });
-  // the Scope tab's chat reads its project's direct line from the projects read
-  const projects = experimental_useRpcQuery({ contract: rpcContract, method: "projects", input: null, enabled: shown.has("projects") });
+  const feed = experimental_useRpcQuery({ contract: rpcContract, method: "feed", input: { cursor: null, filter: "all" } });
+  const setupVisible = shown.has("home") && feed.data?.posts.length === 0;
+  const readProjects = shown.has("projects") || setupVisible;
+  const projects = experimental_useRpcQuery({ contract: rpcContract, method: "projects", input: null, enabled: readProjects });
   // the Projects tab's lanes read the agents too
   const agents = experimental_useRpcQuery({ contract: rpcContract, method: "agents", input: null, enabled: shown.has("projects") });
   const deliverables = useDeliverables();
@@ -363,7 +370,6 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     return f;
   };
   // the feed's first page: its own debounced refetch, paused while the page is in the background
-  const feed = experimental_useRpcQuery({ contract: rpcContract, method: "feed", input: { cursor: null, filter: "all" } });
   const feedNow = useRef(feed);
   feedNow.current = feed;
   const [feedReads] = useState(() => freshRead(() => feedNow.current.refetch(), undefined, () => feedNow.current.data === undefined && feedNow.current.isFetching));
@@ -392,8 +398,8 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const reviewCount = owner.delivered;
   // what waits in the Scope tab, as it lists it: its open cards and its projects' scoping deliverables to review
   const scopeWaiting = owner.scope;
-  const latest = useRef({ needs, board, projects, agents, shown, deliverables, config, scope });
-  latest.current = { needs, board, projects, agents, shown, deliverables, config, scope };
+  const latest = useRef({ needs, board, projects, agents, shown, readProjects, deliverables, config, scope });
+  latest.current = { needs, board, projects, agents, shown, readProjects, deliverables, config, scope };
   // a change notice refetches the reads it touches (change-notice.ts); a write's own refresh (refetchAll) all of them
   // the badge's reads (ownerCounts: Needs you, Delivered, Scope) stay live while the page is hidden, the rest wait for it
   const refetchBadge = useCallback((n: unknown) => {
@@ -406,10 +412,8 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     const l = latest.current;
     if (touches(n, "config")) void l.config.refetch();
     if (touches(n, "board")) void l.board.refetch();
-    if (l.shown.has("projects")) {
-      if (touches(n, "projects")) void l.projects.refetch();
-      if (touches(n, "agents")) void l.agents.refetch();
-    }
+    if (l.readProjects && touches(n, "projects")) void l.projects.refetch();
+    if (l.shown.has("projects") && touches(n, "agents")) void l.agents.refetch();
   }, []);
   const refetchAll = useCallback(() => {
     refetchBadge(null);
@@ -612,16 +616,20 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     const p = findPane(lay.current!, lay.current!.focus)!;
     act(p.id, { view: "home", path: [], params: f === "all" ? {} : { filter: f } }, p.route.view === "home" ? "replace" : "push");
   };
-  // a phone opens on Needs you; a link names its own place, and the web keeps its saved layout
-  const landed = useRef(false);
+  const landing = setupLanding(feed.data);
   useEffect(() => {
     if (landed.current || !compact) return;
+    if (hereRef.current !== "") {
+      landed.current = true;
+      return;
+    }
+    if (!landing) return;
     landed.current = true;
-    if (hereRef.current !== "") return;
     const p = findPane(lay.current!, lay.current!.focus);
-    if (p && !(p.route.view === "home" && p.route.params.filter === "needs")) act(p.id, filterRoute("needs"), "replace");
+    const route = filterRoute(landing);
+    if (p && !samePlace(p.route, route, VIEWS)) act(p.id, route, "replace");
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [compact]);
+  }, [compact, landing]);
 
   // The view picker (feel spec part 1). Its rows are the Sidebar's: nav.main with its icons, then Tools without "Set up"
   const pickerRows = pickerRowsOf(nav, ICONS, HOME_FILTERS);
@@ -754,12 +762,15 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
             onItemOpen={onItemOpen(id)}
             width={width}
             agents={board.data?.agents}
+            projects={projects.data}
             needs={needs.data}
             deliverables={deliverablesAll}
             refetch={() => void feed.refetch()}
             refetchAll={refetchAll}
             onOpenProject={(slug) => to({ view: "projects", path: [slug], params: {} })}
             onChat={() => to(rootOf("chat"))}
+            onProjects={() => to(rootOf("projects"))}
+            onGuide={(section) => to({ ...rootOf(HOW_IT_WORKS.id), path: section ? [section] : [] })}
           />
         );
       }
@@ -780,8 +791,8 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
         return <BoardView q={board} refetchAll={refetchAll} />;
       case "rules":
         return <RulesView q={board} refetchAll={refetchAll} />;
-      case "how-it-works":
-        return <HowItWorks />;
+      case HOW_IT_WORKS.id:
+        return <HowItWorks section={route.path[0]} />;
       case "gameboy":
         return <GameView />;
       case "cloud":
@@ -811,7 +822,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
         {paneCss}
       </style>
       <VisualBlocksStyle />
-      <ShortcutUi />
+      <ShortcutUi onGo={go} />
       <DeliverablePrefetch />
       <div className="flex min-h-0 flex-1">
         {!compact ? <PageSidebar nav={nav} view={picking?.mode === "split" ? "" : focusedView} filter={focusedFilter ?? "all"} filterCounts={filterCounts} counts={counts} rail={rail} onToggle={() => {
