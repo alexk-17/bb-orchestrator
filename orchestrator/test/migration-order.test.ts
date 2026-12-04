@@ -1,7 +1,3 @@
-// The migration list is append-only and its index is the version recorded in _migrations. A database only ever
-// runs the indexes it hasn't recorded, so an entry that changes place is skipped on every database that already
-// recorded that index: its table never appears and every query on it fails. These tests pin the order, and upgrade
-// databases from each earlier shape to the current one.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -25,8 +21,29 @@ const columns = (db: DatabaseSync, table: string) => (db.prepare(`PRAGMA table_i
 const tables = (db: DatabaseSync) => (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as { name: string }[]).map((t) => t.name);
 const versions = (db: DatabaseSync) => (db.prepare(`SELECT id FROM _migrations ORDER BY id`).all() as { id: number }[]).map((r) => r.id);
 
-// every version a database ends at: whatever is appended after 22 (later migrations) runs too, so the count isn't pinned
 const ALL = [...Array(MIGRATIONS.length).keys()];
+
+test("a legacy resolve for a reused worker ID never authorizes closure after upgrading", () => {
+  const n = MIGRATIONS.findIndex((m) => m.includes("ADD COLUMN retirement_kind"));
+  const db = dbAt(n);
+  const agent = db.prepare(`INSERT INTO agents (thread_id, address, role, project, created_at, retired_at)
+    VALUES (?, ?, 'thread', 'demo', 1, 2)`);
+  const board = db.prepare(`INSERT INTO board (id, kind, title, body, ref, at) VALUES (?, ?, ?, '', ?, 2)`);
+  agent.run("T-reused", "thread:demo:2");
+  board.run("b-resolved", "resolved", "thread:demo:1 resolved", "T-reused");
+  board.run("b-missing", "archived", "thread:demo:2 retired: bb no longer has its thread", "T-reused");
+  db.exec(`INSERT INTO items (id, sender, recipient, kind, body, needs_ack, state, attempts, created_at)
+    VALUES ('i-old-dead', 'lead:demo', 'thread:demo:2', 'message', 'Earlier mail', 1, 'dead', 0, 1),
+      ('i-old-pending', 'lead:demo', 'thread:demo:2', 'message', 'Waiting mail', 1, 'pending', 0, 1)`);
+  migrate(db);
+  assert.equal(db.prepare("SELECT retirement_kind FROM agents WHERE thread_id = 'T-reused'").get()!.retirement_kind, null);
+  assert.equal(db.prepare("SELECT state FROM items WHERE id = 'i-old-pending'").get()!.state, "pending");
+  const e = new Engine(db as never, ports);
+  const lead = e.register("T-lead", "lead", "demo");
+  e.tick();
+  assert.throws(() => e.send(lead, "thread:demo:2", "Late follow-up", null), /no agent at/);
+  assert.deepEqual(new Set(e.deadLetters().map((it) => it.id)), new Set(["i-old-dead", "i-old-pending"]));
+});
 
 test("21 is the Pokémon columns and 22 is external_mail: the two lines of the plugin share one numbering", () => {
   assert.ok(MIGRATIONS.length >= 23);

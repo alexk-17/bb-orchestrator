@@ -1,5 +1,3 @@
-// Keeping the CoS in sync (2026-11-15, the owner via the CoS): ack notes reach the sender, the CoS hears the owner's answers,
-// sees the owner's Needs you and deliverables, can mark a card moot, and manages the dead letters.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -344,16 +342,88 @@ test("the deliverables view filters by state and by since", () => {
   assert.match(recent.text, /"New"/);
 });
 
-// ---------------------------------------------------------------- part 5: the CoS manages the dead letters
-
-/** Mail from `from` to a lead that then retires with nobody taking its address: a dead letter at once. */
 function deadTo(s: S, text: string) {
   const extra = s.e.register(`T-x${s.e.items().length}`, "lead", `gone${s.e.items().length}`);
   const m = s.e.send(s.cos, extra.address, text, null);
   s.e.retire(extra.threadId);
   return s.e.items().find((i) => i.id === m.id)!;
 }
-const wakes = (s: S) => s.e.items().filter((i) => i.recipient === "cos" && i.sender === "orchestrator" && i.body.includes("new dead letter")).reverse(); // oldest first
+const wakes = (s: S) => s.e.items().filter((i) => i.recipient === "cos" && i.sender === "orchestrator" && i.body.includes("new dead letter")).reverse();
+
+test("filtered close previews and closes only matching dead letters, with one notice per sender", () => {
+  const s = setup();
+  const seed = (id: string, recipient: string, sender: string, kind = "message", retired = true, state = "dead") => {
+    s.db.prepare(`INSERT INTO items (id, recipient, sender, kind, body, needs_ack, state, attempts, created_at, note)
+      VALUES (?, ?, ?, ?, ?, 1, ?, 0, ?, ?)`).run(id, recipient, sender, kind, `Title for ${id}`, state, s.now(),
+      retired ? `${recipient} has no live agent (its holder retired)` : "unacked after 2 deliveries");
+  };
+  seed("i-one", "thread:a:1", s.leadA.address);
+  seed("i-second", "thread:a:1", s.leadA.address);
+  seed("i-ten", "thread:a:10", s.leadB.address);
+  seed("i-other", "thread:b:1", s.leadA.address);
+  seed("i-unacked", "thread:a:1", s.leadA.address, "message", false);
+  seed("i-literal-near", "thread:a:1", s.leadA.address, "message", false);
+  s.db.prepare("UPDATE items SET note = note || ' (different attempt)' WHERE id = 'i-literal-near'").run();
+  seed("i-near-reason", "thread:a:1", s.leadA.address);
+  s.db.prepare("UPDATE items SET note = note || ' (unverified)' WHERE id = 'i-near-reason'").run();
+  seed("i-owner", "thread:a:1", "person", "owner.message");
+  seed("i-pending", "thread:a:1", s.leadA.address, "message", true, "pending");
+  s.e.escalateDead(s.cos, "i-ten", "Check with the lead");
+  const before = s.e.items();
+  const changes = s.db.prepare("SELECT total_changes() AS n").get();
+  const filter = { reason: "holder_retired", recipient: "thread:a:" };
+  const preview = s.e.closeDeadFiltered(s.cos, filter, "superseded", "Work finished", true);
+  assert.equal(preview.count, 3);
+  assert.equal(preview.skipped, 1);
+  assert.deepEqual(new Set(preview.sample), new Set(["i-one", "i-second", "i-ten"]));
+  assert.deepEqual(s.e.items(), before);
+  assert.deepEqual(s.db.prepare("SELECT total_changes() AS n").get(), changes);
+  const exact = s.e.closeDeadFiltered(s.cos, { ...filter, recipient: "thread:a:1" }, "superseded", null, true);
+  assert.deepEqual(new Set(exact.sample), new Set(["i-one", "i-second"]));
+  assert.equal(s.e.closeDeadFiltered(s.cos, { reason: "unacked after 2 deliveries" }, "done", null, true).count, 1);
+  assert.equal(s.e.closeDeadFiltered(s.cos, { reason: " unacked after 2 deliveries" }, "done", null, true).count, 0);
+  assert.throws(() => s.e.closeDeadFiltered(s.cos, {}, "done", null), /needs an id, reason or recipient/);
+  assert.deepEqual(s.e.closeDeadFiltered(s.cos, filter, "superseded", "Work finished"), preview);
+  assert.deepEqual(new Set(s.e.deadLetters().map((it) => it.id)), new Set(["i-other", "i-unacked", "i-literal-near", "i-near-reason", "i-owner"]));
+  const items = s.e.items();
+  for (const id of preview.sample) {
+    const it = items.find((item) => item.id === id)!;
+    assert.equal(it.state, "closed");
+    assert.equal(it.outcome, "superseded");
+    assert.match(it.note!, /Work finished/);
+  }
+  assert.equal(items.find((it) => it.id === "i-pending")!.state, "pending");
+  const notices = items.filter((it) => it.kind === "notice" && it.body.includes("Work finished"));
+  assert.equal(notices.length, 2);
+  assert.match(notices.find((it) => it.recipient === s.leadA.address)!.body, /2 of your letters closed.*superseded.*Work finished/);
+  assert.match(notices.find((it) => it.recipient === s.leadB.address)!.body, /1 of your letters closed.*Work finished/);
+  assert.ok(notices.some((it) => it.body.includes("Title for i-one")));
+});
+
+test("close notices skip archived senders and are discarded if a live sender retires or its queued notice is cancelled", () => {
+  const s = setup();
+  const add = (sender: string, text: string) => {
+    const m = s.e.send(s.e.agentByAddress(sender)!, s.leadB.address, text, null);
+    s.db.prepare("UPDATE items SET state = 'dead' WHERE id = ?").run(m.id);
+    return m;
+  };
+  const keep = add(s.leadA.address, "Checklist");
+  const cancel = add(s.steward.address, "Disk report");
+  const archived = s.e.register("T-archived", "lead", "gamma");
+  const one = add(archived.address, "Archived single notice");
+  add(archived.address, "Archived bulk notice");
+  s.e.setStatus(archived.threadId, "archived");
+  s.e.closeDead(s.cos, one.id, "superseded", null);
+  s.e.closeDeadFiltered(s.cos, { recipient: s.leadB.address }, "superseded", null);
+  const notices = s.e.items().filter((it) => it.sendKey?.startsWith("acknote:dead:"));
+  assert.deepEqual(new Set(notices.map((it) => it.recipient)), new Set([keep.sender, cancel.sender]));
+  s.e.retire(s.leadA.threadId);
+  const queued = notices.find((it) => it.recipient === cancel.sender)!;
+  s.db.prepare("UPDATE items SET state = 'queued', queued_message_id = 'q-close' WHERE id = ?").run(queued.id);
+  s.e.cancelled("q-close");
+  assert.equal(s.e.deadLetters().length, 0);
+  assert.ok(s.e.items().filter((it) => notices.some((notice) => it.id === notice.id)).every((it) => it.state === "closed"));
+});
 
 test("a new dead letter goes to the CoS's list, not the owner's board", () => {
   const s = setup();

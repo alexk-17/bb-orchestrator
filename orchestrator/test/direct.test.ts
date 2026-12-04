@@ -1,8 +1,3 @@
-// The owner's direct line to a lead (2026-11-16, PLAN 3): from the Projects row the owner writes to lead:<slug>, the
-// lead answers by acking with a note, the CoS gets a read-only copy of both. Each test is one rule of PLAN 3.6 to 3.8 or
-// the address rules of 3.1. The rules that matter most are the gates: a quick "merge it" typed on a phone must never
-// become the go for a merge, a production change or a public push; those still need a card the owner answers. And
-// the CoS, which routes everything else, must not be able to send the owner's word somewhere the owner didn't.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -251,14 +246,42 @@ test("3.4: an answer to an older message is new too, and opening marks seen only
   assert.deepEqual(s.e.directLines().get("kite")!.messages.filter((m) => m.unread).map((m) => m.id), [fifth.id]);
 });
 
-test("3.4: archiving closes a message but answers nothing: no dot, and an archived project has no direct line", async () => {
+test("project archive keeps unanswered owner messages in the CoS's dead letters", async () => {
   const s = setup();
-  s.e.ownerMessage("otter", "Wrap up.");
+  const delivered = s.e.ownerMessage("otter", "Wrap up.");
   await s.e.flush();
+  const pending = s.e.ownerMessage("otter", "Keep the notes.");
+  const queued = s.e.ownerMessage("otter", "Send the report.");
+  s.db.prepare("UPDATE items SET state = 'queued', queued_message_id = 'q-report' WHERE id = ?").run(queued.id);
+  const ordinary = s.e.send(s.cos, "lead:otter", "Check the release notes", null);
   s.e.archiveProject("otter");
+  const letters = s.e.deadLetters();
+  assert.deepEqual(new Set(letters.map((item) => item.id)), new Set([delivered.id, pending.id, queued.id]));
+  assert.ok(letters.every((item) => item.outcome === null && item.closedAt === null && !item.onBoard));
+  assert.equal(s.e.items().find((item) => item.id === ordinary.id)?.outcome, "superseded");
   assert.equal(s.e.directLines().has("otter"), false);
-  s.e.register("T-other2", "lead", "otter"); // brought back: the archive's closure is still no answer
+  s.e.register("T-other2", "lead", "otter");
+  assert.equal(s.e.deadLetters().length, 0);
   assert.equal(s.e.directLines().get("otter")!.unread, false);
+});
+
+test("per-message retry resends an owner direct message instead of superseding it with newer mail", async () => {
+  const s = setup();
+  s.e.setStatus(s.lead.threadId, "idle");
+  const it = s.e.ownerMessage("kite", "Keep the format.");
+  await s.e.flush();
+  s.advance(1);
+  s.db.prepare(`INSERT INTO items (id, recipient, sender, kind, body, needs_ack, state, attempts, created_at)
+    VALUES ('i-later', ?, ?, 'message', 'A newer ordinary message', 1, 'delivered', 1, ?)`).run(it.recipient, it.sender, s.now());
+  s.advance(H);
+  s.e.tick();
+  const firstRetry = s.e.items().find((item) => item.id === it.id)!;
+  assert.equal(firstRetry.state, "pending");
+  assert.equal(firstRetry.outcome, null);
+  await s.e.flush();
+  s.advance(H);
+  s.e.tick();
+  assert.equal(s.e.deadLetters().find((item) => item.id === it.id)?.outcome, null);
 });
 
 test("3.8: a dead direct message passes to the next lead too, as a fresh delivery", async () => {

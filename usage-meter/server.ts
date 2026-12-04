@@ -1,13 +1,15 @@
 import { defineRpcContract, type BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { setTimeout as sleep } from "node:timers/promises";
+import { POOL_POLL_MS } from "./lib/limits.ts";
 import {
   usageScannerForPlugin,
   type ScanStatus,
   type UsageSummary,
-} from "./usage-scan";
-import { CLAUDE_PROVIDER_ID, poolState, readPool, usageWindow } from "./lib/pool";
+} from "./usage-scan.ts";
+import { abortable } from "./lib/abort.ts";
+import { CLAUDE_PROVIDER_ID, poolForLogin, poolState, readPool, usageWindow, type CachedPool } from "./lib/pool.ts";
 
-const POLL_MS = 5 * 60_000;
 const RETRY_MAX_MS = 30 * 60_000;
 
 const SCAN_MS = 60_000;
@@ -109,63 +111,86 @@ function toState(claude: ClaudeUsage, previous: UsageState): UsageState {
 
 export default async function plugin(bb: BbPluginApi) {
   const scanner = usageScannerForPlugin(bb);
-  bb.onDispose(() => scanner.close());
+  const lifecycle = new AbortController();
+  const { signal } = lifecycle;
+  bb.onDispose(() => {
+    lifecycle.abort();
+    scanner.close();
+  });
 
-  let current: UsageState = UNKNOWN;
+  let current = UNKNOWN;
+  let cachedPool: CachedPool | null = null;
   let complaint = "";
-  let inFlight: Promise<UsageState> | null = null;
-
+  let loginFlight: Promise<void> | null = null;
+  let poolFlight: Promise<void> | null = null;
   let accountKey: string | null = null;
+  let claudeDelay = POOL_POLL_MS;
 
-  async function refresh(signal?: AbortSignal): Promise<UsageState> {
-    if (inFlight) return inFlight;
-    inFlight = (async () => {
-      let next: UsageState;
-      let nextKey = accountKey;
-      try {
-        const usage = await bb.sdk.system.usageLimits({
-          providerId: CLAUDE_PROVIDER_ID,
-          ...(signal ? { signal } : {}),
-        });
-        const claude = claudeUsageOf(usage);
-        next = claude
-          ? toState(claude, current)
-          : { ...UNKNOWN, status: "not_installed", fetchedAt: new Date().toISOString() };
-        const key = (claude as { accountKey?: string | null } | null)?.accountKey;
-        if (key !== undefined) nextKey = key;
-        else if (next.status !== "error" || next.accountEmail !== current.accountEmail) nextKey = null;
-      } catch (error) {
-        next = {
-          ...current,
-          status: "error",
-          message: error instanceof Error ? error.message : String(error),
-          fetchedAt: new Date().toISOString(),
-        };
-      }
-      if (signal?.aborted) return current;
+  async function readLogin(): Promise<void> {
+    if (signal.aborted) return;
+    let next: UsageState;
+    let nextKey = accountKey;
+    try {
+      const usage = await abortable(bb.sdk.system.usageLimits({ providerId: CLAUDE_PROVIDER_ID, signal }), signal);
+      const claude = claudeUsageOf(usage);
+      next = claude
+        ? toState(claude, current)
+        : { ...UNKNOWN, status: "not_installed", fetchedAt: new Date().toISOString() };
+      const key = (claude as { accountKey?: string | null } | null)?.accountKey;
+      if (key !== undefined) nextKey = key;
+      else if (next.status !== "error" || next.accountEmail !== current.accountEmail) nextKey = null;
+    } catch {
+      next = {
+        ...current,
+        status: "error",
+        message: "Claude usage request failed.",
+        fetchedAt: new Date().toISOString(),
+      };
+    }
+    if (signal.aborted) return;
 
-      const loginChanged = nextKey !== accountKey || next.planLabel !== current.planLabel ||
-        next.accountEmail !== current.accountEmail;
-      if (loginChanged && next.status === "error") {
-        next.windows = [];
-        next.okAt = null;
-      }
-      next.pool = await readPool(bb.sdk.plugins, {
-        accountKey: nextKey,
-        planLabel: next.planLabel,
-      }, current.pool, loginChanged);
-      if (signal?.aborted) return current;
+    const loginChanged = nextKey !== accountKey || next.planLabel !== current.planLabel ||
+      next.accountEmail !== current.accountEmail;
+    if (loginChanged && next.status === "error") {
+      next.windows = [];
+      next.okAt = null;
+    }
+    claudeDelay = next.status === "ok" ? POOL_POLL_MS : Math.min(claudeDelay * 2, RETRY_MAX_MS);
+    const key = next.status === "ok" ? "" : next.status;
+    if (key !== complaint) {
+      complaint = key;
+      if (key) bb.log.info(`Claude usage: ${next.status}`);
+    }
+    accountKey = nextKey;
+    current = next;
+  }
 
-      const key = next.status === "ok" ? "" : `${next.status}:${next.message ?? ""}`;
-      if (key !== complaint) {
-        complaint = key;
-        if (key) bb.log.info(`claude code: ${next.status}${next.message ? ` — ${next.message}` : ""}`);
-      }
-      accountKey = nextKey;
-      current = next;
-      return current;
-    })().finally(() => { inFlight = null; });
-    return inFlight;
+  async function refreshLogin(): Promise<void> {
+    if (signal.aborted) return;
+    loginFlight ??= readLogin().finally(() => { loginFlight = null; });
+    await abortable(loginFlight, signal).catch((error) => {
+      if (!signal.aborted) throw error;
+    });
+  }
+
+  async function refreshPool(): Promise<void> {
+    if (signal.aborted) return;
+    poolFlight ??= readPool(bb.sdk.plugins, cachedPool, signal).then((pool) => {
+      if (!signal.aborted) cachedPool = pool;
+    }).finally(() => { poolFlight = null; });
+    await abortable(poolFlight, signal).catch((error) => {
+      if (!signal.aborted) throw error;
+    });
+  }
+
+  async function poll(refresh: () => Promise<void>, delay: () => number): Promise<void> {
+    while (!signal.aborted) {
+      await refresh();
+      if (signal.aborted) return;
+      await sleep(delay(), undefined, { signal }).catch((error) => {
+        if (!signal.aborted) throw error;
+      });
+    }
   }
 
   const summaries = new Map<"day" | "week", { at: number; value: UsageSummary }>();
@@ -179,7 +204,11 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   bb.rpc.register(rpcContract, {
-    state: async () => (current.fetchedAt === null ? refresh() : current),
+    state: async () => {
+      if (current.fetchedAt === null) void refreshLogin();
+      if (cachedPool === null) await refreshPool();
+      return { ...current, pool: poolForLogin(cachedPool, { accountKey, planLabel: current.planLabel }) };
+    },
     usage: ({ window }) => summaryFor(window),
     scanStatus: () => scanner.status(),
   });
@@ -189,21 +218,17 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   bb.background.service("poll", {
-    async start(signal) {
-      let delay = POLL_MS;
-      while (!signal.aborted) {
-        const next = await refresh(signal);
-        if (signal.aborted) break;
-        delay = next.status === "ok" ? POLL_MS : Math.min(delay * 2, RETRY_MAX_MS);
-        await new Promise<void>((resolve) => {
-          const done = () => {
-            clearTimeout(timer);
-            signal.removeEventListener("abort", done);
-            resolve();
-          };
-          const timer = setTimeout(done, delay);
-          signal.addEventListener("abort", done, { once: true });
-        });
+    async start(stopSignal) {
+      const stop = () => lifecycle.abort(stopSignal.reason);
+      stopSignal.addEventListener("abort", stop, { once: true });
+      if (stopSignal.aborted) stop();
+      try {
+        await Promise.all([
+          poll(refreshLogin, () => claudeDelay),
+          poll(refreshPool, () => POOL_POLL_MS),
+        ]);
+      } finally {
+        stopSignal.removeEventListener("abort", stop);
       }
     },
   });

@@ -14,6 +14,7 @@ import { newProject, type NewProjectPorts, writeAutocompactSetting } from "../co
 import { primaryRepo } from "../core/start.ts";
 import { WRITES } from "../contract.ts";
 import { checkBaseBranch } from "../host.ts";
+import { registerSettingDescriptors } from "@get-bb/plugin-sdk/internal/host-policy";
 import { z } from "zod";
 
 // Scratch space inside the worktree (git-ignored): never the system temp folder, never a real projects folder.
@@ -53,7 +54,11 @@ async function server(settings: Record<string, unknown> = {}, hasCatalogDefault 
   const spawns: Record<string, any>[] = [];
   const sends: Record<string, any>[] = [];
   const catalogTargets: unknown[] = [];
+  const permissionLookups: string[] = [];
   const projectsInBb = [{ id: "bbp-1", name: "repo", sources: [{ hostId: "host-1", path: repo }] }];
+  const hostsInBb = ["host-1"];
+  const permissions = { machine: new Map<string, string>(), provider: ["accept-edits", "auto", "full"], parent: new Map<string, string>() };
+  const environmentHosts = new Map<string, string>();
   let cli: any;
   let instructions: (c: { threadId: string }) => string | null = () => null;
   const threadRows = new Map<string, any>();
@@ -61,9 +66,13 @@ async function server(settings: Record<string, unknown> = {}, hasCatalogDefault 
   const updates: any[] = [];
   const noop: any = new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : noop), apply: () => noop });
   const sdk = {
-    environments: { get: async () => ({ hostId: "host-1", path: repo }) },
+    environments: { get: async ({ environmentId }: { environmentId: string }) => ({ hostId: environmentHosts.get(environmentId) ?? "host-1", path: repo }) },
+    system: { config: async () => {
+      permissionLookups.push("primary host");
+      return { primaryHostId: "host-1" };
+    } },
     providers: {
-      models: async (target: { providerId: string }) => {
+      models: async (target: { providerId: string; hostId?: string; environmentId?: string }) => {
         catalogTargets.push(target);
         const { providerId } = target;
         const catalogs: Record<string, string[]> = {
@@ -72,7 +81,11 @@ async function server(settings: Record<string, unknown> = {}, hasCatalogDefault 
         };
         return {
           modelLoadError: null,
-          providers: Object.keys(catalogs).map((id) => ({ id, available: true })),
+          get permissionCeiling() {
+            permissionLookups.push("machine ceiling");
+            return permissions.machine.get(target.hostId ?? environmentHosts.get(target.environmentId ?? "") ?? "host-1") ?? "full";
+          },
+          providers: Object.keys(catalogs).map((id) => ({ id, available: true, capabilities: { permissionModes: permissions.provider } })),
           models: (catalogs[providerId] ?? []).map((model, i) => ({
             id: model, model, isDefault: hasCatalogDefault && i === 0,
             defaultReasoningEffort: model === "low-only-model" ? "low" : "medium",
@@ -83,7 +96,7 @@ async function server(settings: Record<string, unknown> = {}, hasCatalogDefault 
       },
     },
     hosts: {
-      list: async () => [{ id: "host-1", status: "connected", lifecycle: { phase: "active" } }],
+      list: async () => hostsInBb.map((id) => ({ id, type: "persistent", status: "connected", lifecycle: { phase: "active" } })),
       directory: async ({ hostId, path }: { hostId: string; path: string }) => {
         assert.equal(hostId, "host-1");
         return { directory: realpathSync(path) };
@@ -96,7 +109,8 @@ async function server(settings: Record<string, unknown> = {}, hasCatalogDefault 
         projectsInBb.push(p);
         return p;
       },
-      get: noop,
+      get: async ({ projectId }: { projectId: string }) => ({ ...projectsInBb.find((p) => p.id === projectId)!, kind: "standard" }),
+      branches: async () => ({ checkout: { kind: "branch" }, defaultWorktreeBaseBranch: "main" }),
     },
     threads: {
       spawn: async (a: Record<string, any>) => {
@@ -105,6 +119,10 @@ async function server(settings: Record<string, unknown> = {}, hasCatalogDefault 
       },
       send: async (input: Record<string, any>) => { sends.push(input); return { delivery: "sent" }; },
       stop: async () => {},
+      defaultExecutionOptions: async ({ threadId }: { threadId: string }) => {
+        permissionLookups.push("thread execution options");
+        return { permissionMode: permissions.parent.get(threadId) ?? "full" };
+      },
       queuedMessages: { list: async () => [] },
       updatePluginMetadata: async (p: any) => { metadata.push(p); return {}; },
       update: async (u: any) => { updates.push(u); Object.assign(threadRows.get(u.threadId) ?? {}, { parentThreadId: u.parentThreadId, parentNotifications: u.parentNotifications }); return {}; },
@@ -120,6 +138,7 @@ async function server(settings: Record<string, unknown> = {}, hasCatalogDefault 
         if (k === "settings")
           return {
             define: (schema: Record<string, { default: unknown }>) => {
+              registerSettingDescriptors({}, schema);
               const v: any = Object.fromEntries(Object.entries(schema).map(([key, d]) => [key, d.default]));
               Object.assign(v, { batchInbox: false, stateDir: join(root, "state"), projectsDir: projects, projectRecord: RECORD, memoryConfig: "", diskPath: root, ownerName: "", ...settings });
               return { get: async () => v, onChange: () => {} };
@@ -158,7 +177,7 @@ async function server(settings: Record<string, unknown> = {}, hasCatalogDefault 
     const r = await t.execute(t.parameters.parse(raw), { threadId });
     return { ok: !r.isError, text: r.content[0]!.text };
   };
-  return { root, projects, repo, engine, tools, spawns, sends, db, button, call, post, catalogTargets, projectsInBb, instructions: (threadId: string) => instructions({ threadId }), threadRows, metadata, updates, cli: (args: string[], threadId: string | null = null) => cli(args, { threadId, cwd: root }) };
+  return { root, projects, repo, engine, tools, spawns, sends, db, button, call, post, catalogTargets, permissionLookups, projectsInBb, hostsInBb, permissions, environmentHosts, instructions: (threadId: string) => instructions({ threadId }), threadRows, metadata, updates, cli: (args: string[], threadId: string | null = null) => cli(args, { threadId, cwd: root }) };
 }
 
 const cosStarted = (e: Engine, address: string) => e.board().find((b) => b.title === `cos started ${address}`);
@@ -581,13 +600,15 @@ function workerRepo(path: string) {
 }
 
 test("empty thread settings preserve the default spawn even without a catalog default", async () => {
-  const { spawn, spawns } = await workerSpawn({}, false);
+  const { spawn, spawns, permissionLookups } = await workerSpawn({}, false);
   const result = await spawn();
   assert.ok(result.ok, result.text);
   assert.equal(spawns[0]!.providerId, "claude-code");
   assert.equal(spawns[0]!.model, undefined);
   assert.equal(spawns[0]!.reasoningLevel, undefined);
   assert.equal(spawns[0]!.projectId, "bbp-1");
+  assert.equal("permissionMode" in spawns[0]!, false);
+  assert.deepEqual(permissionLookups, []);
 });
 
 test("a listed repo selects the matching BB project and keeps the worker under its orchestrator lead", async () => {
@@ -743,7 +764,10 @@ test("CLI spawn applies thread settings only to workers", async () => {
     assert.equal(result.exitCode ?? 0, 0, result.stderr);
     const { providerId, model, reasoningLevel } = s.spawns.at(-1)!;
     assert.deepEqual([providerId, model, reasoningLevel], expected);
+    assert.deepEqual(s.spawns.at(-1)!.environment, { type: "project-default" });
+    assert.equal("permissionMode" in s.spawns.at(-1)!, false);
   }
+  assert.deepEqual(s.permissionLookups, []);
 });
 
 test("handoff fills missing fields only for its matching explicit provider", async () => {
@@ -760,8 +784,120 @@ test("handoff fills missing fields only for its matching explicit provider", asy
     assert.ok(result.ok, result.text);
     const { providerId, model, reasoningLevel } = s.spawns[0]!;
     assert.deepEqual([providerId, model, reasoningLevel], expected);
+    assert.equal("permissionMode" in s.spawns[0]!, false);
+    assert.deepEqual(s.permissionLookups, []);
   }
 });
+
+test("an unlisted explicit provider inherits BB's mode even with a configured worker mode", async () => {
+  const s = await workerSpawn({ threadProvider: "codex", threadPermissionMode: "full", threadPermissionProviders: " codex , other-provider " });
+  s.permissions.machine.set("host-1", "auto");
+  const result = await s.spawn({ provider: "claude-code" });
+  assert.ok(result.ok, result.text);
+  assert.equal(s.spawns[0]!.providerId, "claude-code");
+  assert.equal("permissionMode" in s.spawns[0]!, false);
+  assert.deepEqual(s.permissionLookups, []);
+});
+
+test("a configured starting mode is checked before a listed repo creates a BB project", async () => {
+  const s = await workerSpawn({ threadPermissionMode: "full" });
+  const repo = join(s.root, "secondary");
+  mkdirSync(repo);
+  projectFolder(s.projects, "alpha", repo);
+  s.permissions.parent.set("T-lead", "auto");
+  s.permissions.machine.set("host-1", "accept-edits");
+  assert.match((await s.spawn({ repo })).text, /full exceeds the machine's permission limit \(accept-edits\)/);
+  s.permissions.machine.set("host-1", "full");
+  s.permissions.provider = ["auto"];
+  assert.match((await s.spawn({ repo })).text, /provider claude-code does not support threadPermissionMode full/);
+  assert.equal(s.projectsInBb.length, 1);
+  assert.equal(s.spawns.length, 0);
+  s.permissions.provider.push("full");
+  const result = await s.spawn({ repo });
+  assert.ok(result.ok, result.text);
+  assert.equal(s.spawns[0]!.permissionMode, "full");
+  assert.equal(s.spawns[0]!.projectId, "bbp-2");
+  assert.ok(!s.permissionLookups.includes("thread execution options"));
+});
+
+test("handoff validates the listed provider's starting mode on the reused environment", async () => {
+  const s = await server({ threadPermissionMode: "full", threadPermissionProviders: "codex" });
+  const lead = s.engine.register("T-lead", "lead", "alpha");
+  const old = s.engine.register("T-worker", "thread", "alpha", lead.threadId);
+  const file = "handoff-test.md";
+  writeFileSync(join(s.repo, file), "Test");
+  s.threadRows.set(old.threadId, { id: old.threadId, projectId: "bbp-1", environmentId: "env-worker", status: "idle" });
+  s.environmentHosts.set("env-worker", "host-2");
+  s.permissions.machine.set("host-2", "auto");
+  const args = { to: old.address, file, provider: "codex" };
+  assert.match((await s.call("orch_handoff", args, lead.threadId)).text, /full exceeds the machine's permission limit \(auto\)/);
+  assert.equal(s.spawns.length, 0);
+  s.permissions.machine.set("host-2", "full");
+  const result = await s.call("orch_handoff", args, lead.threadId);
+  assert.ok(result.ok, result.text);
+  assert.equal(s.spawns[0]!.permissionMode, "full");
+  assert.deepEqual(s.spawns[0]!.environment, { type: "reuse", environmentId: "env-worker" });
+  assert.ok(!s.permissionLookups.includes("thread execution options"));
+});
+
+test("CLI checks and pins the worker destination machine with and without a parent", async () => {
+  const s = await server({ threadProvider: "codex", threadPermissionMode: "full", threadPermissionProviders: "codex" });
+  const file = join(s.root, "prompt.md");
+  writeFileSync(file, "Test");
+  s.hostsInBb.push("host-2");
+  s.projectsInBb[0]!.sources.push({ hostId: "host-2", path: s.repo });
+  s.projectsInBb.push({ id: "bbp-2", name: "other", sources: [{ hostId: "host-2", path: s.repo }] });
+  s.environmentHosts.set("env-lead", "host-2");
+  s.permissions.machine.set("host-2", "auto");
+  const withParent = ["spawn", "thread", "alpha", "--project-id", "bbp-1", "--prompt-file", file, "--parent", "T-lead"];
+  const withoutParent = ["spawn", "thread", "beta", "--project-id", "bbp-2", "--prompt-file", file];
+  for (const args of [withParent, withoutParent]) {
+    const refused = await s.cli(args);
+    assert.equal(refused.exitCode, 1);
+    assert.match(refused.stderr, /full exceeds the machine's permission limit \(auto\)/);
+  }
+  assert.equal(s.spawns.length, 0);
+  s.permissions.machine.set("host-2", "full");
+  for (const args of [withParent, withoutParent]) {
+    const result = await s.cli(args);
+    assert.equal(result.exitCode, 0, result.stderr);
+    assert.equal(s.spawns.at(-1)!.permissionMode, "full");
+    assert.equal(s.spawns.at(-1)!.environment.hostId, "host-2");
+  }
+  const before = s.permissionLookups.length;
+  for (const [role, provider] of [["lead", "codex"], ["cos", "codex"], ["steward", "codex"], ["thread", "claude-code"]]) {
+    const other = await s.cli(["spawn", role!, "gamma", "--project-id", "bbp-1", "--prompt-file", file, "--provider", provider!]);
+    assert.equal(other.exitCode, 0, other.stderr);
+    assert.equal("permissionMode" in s.spawns.at(-1)!, false);
+    assert.deepEqual(s.spawns.at(-1)!.environment, { type: "project-default" });
+  }
+  assert.equal(s.permissionLookups.length, before);
+  assert.ok(!s.permissionLookups.includes("thread execution options"));
+});
+
+for (const batchInbox of [false, true]) {
+  test(`a worker's starting mode is absent from ${batchInbox ? "inbox wake" : "immediate"} sends`, async () => {
+    const s = await workerSpawn({ threadProvider: "codex", threadPermissionMode: "full", threadPermissionProviders: "other-provider, codex ", batchInbox });
+    const start = await s.spawn();
+    assert.ok(start.ok, start.text);
+    assert.equal(s.spawns[0]!.permissionMode, "full");
+    const worker = s.engine.agentByThread("T-1")!;
+    s.threadRows.set(worker.threadId, { id: worker.threadId, status: "idle", originPluginId: "orchestrator", parentThreadId: "T-lead", environmentId: "env-1" });
+    s.engine.setStatus(worker.threadId, "idle");
+
+    assert.ok((await s.call("orch_send", { to: worker.address, text: "Worker mail", severity: "ACTION" }, "T-lead")).ok);
+    if (batchInbox) {
+      await new Promise((resolve) => setImmediate(resolve));
+      s.db.prepare("UPDATE inbox_wakes SET due_at=0").run();
+      await s.call("orch_inbox", {}, worker.threadId);
+    }
+    await new Promise((resolve) => setImmediate(resolve));
+    const delivery = s.sends.find((message) => message.threadId === worker.threadId);
+    assert.ok(delivery);
+    assert.equal(delivery.mode, batchInbox ? "queue-if-active" : "steer-if-active");
+    assert.equal("permissionMode" in delivery, false);
+  });
+}
 
 test("integration CLI is opt-in, rejects agent callers and preserves idempotent receipts", async () => {
   const s = await server({ integrationRoutes: '{"fleet":["cos"]}' });

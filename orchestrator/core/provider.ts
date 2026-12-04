@@ -7,6 +7,20 @@ type Choice = { provider?: string | null; model?: string | null; reasoning?: str
 
 export const DEFAULT_PROVIDER = "claude-code";
 export const THREAD_REASONING = ["low", "medium", "high", "xhigh", "max"] as const;
+export const THREAD_PERMISSION_MODES = ["accept-edits", "auto", "full"] as const;
+type PermissionMode = (typeof THREAD_PERMISSION_MODES)[number];
+
+const workerProvider = (choice: Choice, settings: Choice) => choice.provider ?? (settings.provider || undefined);
+
+export function threadPermissionMode(value: string, providerList: string, choice: Choice, settings: Choice): PermissionMode | undefined {
+  if (!value) return;
+  const providers = providerList.split(",").map((id) => id.trim()).filter(Boolean);
+  const providerId = norm({ provider: workerProvider(choice, settings) }).provider;
+  if (providers.length && !providers.includes(providerId)) return;
+  const mode = THREAD_PERMISSION_MODES.find((m) => m === value);
+  if (!mode) throw new EngineError("invalid", `threadPermissionMode must be one of ${THREAD_PERMISSION_MODES.join(", ")}`);
+  return mode;
+}
 
 export const START_DEFAULTS = {
   lead: { provider: DEFAULT_PROVIDER, model: "claude-opus-5-5", reasoning: "high" },
@@ -16,10 +30,10 @@ export const START_DEFAULTS = {
 
 const norm = (c: Choice) => ({ provider: c.provider == null ? DEFAULT_PROVIDER : c.provider.trim(), model: c.model?.trim() || undefined, reasoning: c.reasoning?.trim() || undefined });
 
-type SelectionOptions = { defaults?: Choice; warn?: (m: string) => void; configuredReasoning?: string; modelDefaultReasoning?: boolean };
+type SelectionOptions = { defaults?: Choice; warn?: (m: string) => void; configuredReasoning?: string; modelDefaultReasoning?: boolean; permissionMode?: PermissionMode };
 
 export function threadSelection(providers: Providers, target: Target, choice: Choice, settings: Choice, opts: SelectionOptions = {}) {
-  const provider = choice.provider ?? (settings.provider || undefined);
+  const provider = workerProvider(choice, settings);
   const usesConfiguredProvider = norm({ provider }).provider === norm({ provider: settings.provider || undefined }).provider;
   const model = choice.model ?? (usesConfiguredProvider ? settings.model || undefined : undefined);
   const configuredModel = settings.model?.trim();
@@ -28,7 +42,7 @@ export function threadSelection(providers: Providers, target: Target, choice: Ch
   const usesSettings = provider !== (choice.provider ?? undefined) || model !== (choice.model ?? undefined) || !!configuredReasoning;
   const hasThreadSettings = !!(settings.provider?.trim() || configuredModel || settings.reasoning?.trim());
   const modelDefaultReasoning = hasThreadSettings && !!choice.model?.trim() && choice.reasoning == null && !(usesConfiguredProvider && usesConfiguredModel);
-  return spawnSelection(providers, target, { provider, model, reasoning: choice.reasoning }, { ...opts, defaults: usesSettings ? undefined : opts.defaults, configuredReasoning, modelDefaultReasoning });
+  return spawnSelection(providers, target, { provider, model, reasoning: choice.reasoning }, { ...opts, defaults: usesSettings || opts.permissionMode ? undefined : opts.defaults, configuredReasoning, modelDefaultReasoning });
 }
 
 export async function spawnSelection(providers: Providers, target: Target, choice: Choice, opts: SelectionOptions = {}) {
@@ -45,16 +59,25 @@ export async function spawnSelection(providers: Providers, target: Target, choic
   }
 }
 
-async function checked(providers: Providers, target: Target, c: ReturnType<typeof norm>, { configuredReasoning, modelDefaultReasoning }: SelectionOptions) {
+async function checked(providers: Providers, target: Target, c: ReturnType<typeof norm>, { configuredReasoning, modelDefaultReasoning, permissionMode }: SelectionOptions) {
   const { provider: providerId, model, reasoning: reasoningLevel } = c;
   const options = await providers.models({ ...target, providerId, preferCached: false });
   if (options.modelLoadError) throw new EngineError("bad_state", `cannot load ${providerId} models: ${options.modelLoadError.code}`);
-  if (!options.providers.some((p) => p.id === providerId && p.available)) throw new EngineError("bad_state", `provider ${providerId} is unavailable on the destination`);
+  const provider = options.providers.find((p) => p.id === providerId && p.available);
+  if (!provider) throw new EngineError("bad_state", `provider ${providerId} is unavailable on the destination`);
+  if (permissionMode) {
+    if (!provider.capabilities?.permissionModes?.includes(permissionMode)) throw new EngineError("bad_state", `provider ${providerId} does not support threadPermissionMode ${permissionMode}`);
+    const ceiling = options.permissionCeiling;
+    if (!ceiling) throw new EngineError("bad_state", `cannot set threadPermissionMode ${permissionMode}: cannot determine the machine's permission limit`);
+    if (THREAD_PERMISSION_MODES.indexOf(permissionMode) > THREAD_PERMISSION_MODES.indexOf(ceiling)) {
+      throw new EngineError("bad_state", `threadPermissionMode ${permissionMode} exceeds the machine's permission limit (${ceiling})`);
+    }
+  }
   const selected = model ? options.models.find((m) => (m.id === model || m.model === model) && (!m.routeProviderId || m.routeProviderId === providerId)) : options.models.find((m) => m.isDefault && (!m.routeProviderId || m.routeProviderId === providerId));
   if (!selected) throw new EngineError("bad_state", model ? `model ${model} is unavailable for ${providerId}` : `no default model for ${providerId}; select one explicitly`);
   const supportsReasoning = (level: string) => selected.supportedReasoningEfforts.some((r) => r.reasoningEffort === level);
   if (reasoningLevel && selected.reasoningDiscovery === "known" && !supportsReasoning(reasoningLevel)) throw new EngineError("invalid", `reasoning ${reasoningLevel} is unsupported by ${providerId}/${model ?? selected.model}`);
   const preferred = configuredReasoning && selected.reasoningDiscovery === "known" && THREAD_REASONING.some((level) => level === configuredReasoning) && supportsReasoning(configuredReasoning) ? configuredReasoning : undefined;
   const effectiveReasoning = reasoningLevel ?? preferred ?? (configuredReasoning || modelDefaultReasoning ? selected.defaultReasoningEffort : undefined);
-  return { providerId, model: model ?? selected.model, ...(effectiveReasoning ? { reasoningLevel: effectiveReasoning } : {}) };
+  return { providerId, model: model ?? selected.model, ...(effectiveReasoning ? { reasoningLevel: effectiveReasoning } : {}), ...(permissionMode ? { permissionMode } : {}) };
 }

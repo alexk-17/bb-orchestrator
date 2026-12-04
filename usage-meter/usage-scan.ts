@@ -20,11 +20,13 @@
 // 3. ATTRIBUTION. Usage is worth looking at in slices, not as one heap: main
 //    session against subagents, project, bb thread, model, workflow run,
 //    background /go run, skill.
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { setTimeout as sleep, setImmediate as yieldToLoop } from "node:timers/promises";
+import { abortable } from "./lib/abort.ts";
 
 // ───────────────────────────────── constants ─────────────────────────────────
 
@@ -34,7 +36,13 @@ export const DEFAULT_TRANSCRIPTS_DIR = path.join(os.homedir(), ".claude", "proje
 export const DEFAULT_GO_RUNS_DIR = path.join(os.homedir(), ".claude", "go-runs");
 
 /** Cache format version. Change it and the cache is rebuilt from scratch. */
-const CACHE_VERSION = 2;
+const CACHE_VERSION = 3;
+
+interface CacheFiles {
+  generation: string;
+  eventsBytes: number;
+  marksBytes: number;
+}
 /**
  * Read chunk size. Smaller is not an option: single transcript lines weigh
  * megabytes, and one-megabyte chunks make the whole pass three times slower.
@@ -688,14 +696,19 @@ function classifyPath(rel: string): PathInfo | null {
 async function readLinesFrom(
   file: string,
   startOffset: number,
-  onLine: (line: string) => void,
+  onLine: ((line: string) => void) | null,
   onProgress: ((bytes: number) => void) | null,
-  signal: AbortSignal | undefined,
+  signal: AbortSignal,
+  endOffset = Infinity,
+  strict = false,
 ): Promise<number> {
+  signal.throwIfAborted();
   let handle: fsp.FileHandle;
   try {
     handle = await fsp.open(file, "r");
-  } catch {
+  } catch (error) {
+    signal.throwIfAborted();
+    if (strict) throw error;
     return startOffset;
   }
   let position = startOffset;
@@ -706,16 +719,21 @@ async function readLinesFrom(
   let carryLength = 0;
   let chunks = 0;
   try {
-    const size = (await handle.stat()).size;
+    const size = Math.min((await handle.stat()).size, endOffset);
     while (position < size) {
-      if (signal?.aborted) break;
+      signal.throwIfAborted();
       const want = Math.min(CHUNK_BYTES, size - position);
       const buffer = Buffer.allocUnsafe(want);
       const { bytesRead } = await handle.read(buffer, 0, want, position);
+      signal.throwIfAborted();
       if (bytesRead <= 0) break;
       position += bytesRead;
       const fresh = buffer.subarray(0, bytesRead);
       onProgress?.(bytesRead);
+      if (!onLine) {
+        consumed = position;
+        continue;
+      }
       if (fresh.lastIndexOf(10) < 0) {
         carry.push(fresh);
         carryLength += bytesRead;
@@ -751,16 +769,18 @@ async function readLinesFrom(
       // locking the server up for tens of seconds.
       if (chunks % YIELD_EVERY_CHUNKS === 0) await yieldToLoop();
     }
-  } catch {
-    /* the file vanished or broke mid-read — answer with what was read */
+  } catch (error) {
+    if (strict) throw error;
   } finally {
     await handle.close();
   }
+  signal.throwIfAborted();
   return consumed;
 }
 
 /** The time of a file's first line — the sort key of the global deduplication. */
-async function readFirstTimestamp(file: string): Promise<number> {
+async function readFirstTimestamp(file: string, signal: AbortSignal): Promise<number> {
+  signal.throwIfAborted();
   let handle: fsp.FileHandle;
   try {
     handle = await fsp.open(file, "r");
@@ -774,6 +794,7 @@ async function readFirstTimestamp(file: string): Promise<number> {
     const text = buffer.toString("utf8", 0, bytesRead);
     // The very first line sometimes carries no time — take the first that does.
     for (const line of text.split("\n")) {
+      signal.throwIfAborted();
       const match = /"timestamp"\s*:\s*"([^"]+)"/.exec(line);
       if (!match) continue;
       const parsed = Date.parse(match[1]);
@@ -784,13 +805,15 @@ async function readFirstTimestamp(file: string): Promise<number> {
     return 0;
   } finally {
     await handle.close();
+    signal.throwIfAborted();
   }
 }
 
 /** Walks the transcripts directory. */
-async function listTranscripts(root: string): Promise<Map<string, fs.Stats>> {
+async function listTranscripts(root: string, signal: AbortSignal): Promise<Map<string, fs.Stats>> {
   const out = new Map<string, fs.Stats>();
   async function walk(dir: string): Promise<void> {
+    signal.throwIfAborted();
     let entries: fs.Dirent[];
     try {
       entries = await fsp.readdir(dir, { withFileTypes: true });
@@ -798,6 +821,7 @@ async function listTranscripts(root: string): Promise<Map<string, fs.Stats>> {
       return;
     }
     for (const entry of entries) {
+      signal.throwIfAborted();
       const full = path.join(dir, entry.name);
       if (entry.isDirectory()) {
         await walk(full);
@@ -841,11 +865,12 @@ async function readWorkflowMeta(
   projectDir: string,
   sessionId: string,
   runId: string,
+  signal: AbortSignal,
 ): Promise<WorkflowMeta | null> {
   const file = path.join(transcriptsDir, projectDir, sessionId, "workflows", `${runId}.json`);
   let raw: string;
   try {
-    raw = await fsp.readFile(file, "utf8");
+    raw = await fsp.readFile(file, { encoding: "utf8", signal });
   } catch {
     return null;
   }
@@ -886,7 +911,7 @@ interface GoRunMeta {
 }
 
 /** Background /go runs: an exact mapping from a session to its run. */
-async function readGoRuns(dir: string): Promise<Map<string, GoRunMeta>> {
+async function readGoRuns(dir: string, signal: AbortSignal): Promise<Map<string, GoRunMeta>> {
   const out = new Map<string, GoRunMeta>();
   let entries: fs.Dirent[];
   try {
@@ -895,10 +920,11 @@ async function readGoRuns(dir: string): Promise<Map<string, GoRunMeta>> {
     return out;
   }
   for (const entry of entries) {
+    signal.throwIfAborted();
     if (!entry.isDirectory()) continue;
     let raw: string;
     try {
-      raw = await fsp.readFile(path.join(dir, entry.name, "meta.env"), "utf8");
+      raw = await fsp.readFile(path.join(dir, entry.name, "meta.env"), { encoding: "utf8", signal });
     } catch {
       continue;
     }
@@ -989,7 +1015,7 @@ class BbThreadsReader {
   private snapshot = emptyThreadsSnapshot();
   private loadedAt: number | null = null;
   private cursors: Map<string, ThreadCursor> | null = null;
-  private complaint = "";
+  private threadReadFailed = false;
   private readonly api: BbThreadsApi | null;
   private readonly cacheDir: string | null;
   private readonly log: (level: "debug" | "info" | "warn", message: string) => void;
@@ -1004,14 +1030,20 @@ class BbThreadsReader {
     this.log = log;
   }
 
-  async load(now: number, signal?: AbortSignal): Promise<BbThreadsSnapshot> {
+  async load(now: number, signal: AbortSignal, phase: (name: string) => void): Promise<BbThreadsSnapshot> {
     if (!this.api) return this.snapshot;
     if (this.loadedAt !== null && now - this.loadedAt < THREADS_TTL_MS) return this.snapshot;
+    signal.throwIfAborted();
     this.loadedAt = now;
     try {
-      const cursors = await this.readCursors();
+      phase("reading thread cursors");
+      const cursors = await this.readCursors(signal);
+      signal.throwIfAborted();
       const listed: Array<ThreadRow & { providerId: string; createdAt: number; updatedAt: number }> = [];
-      for (const raw of await this.api.list({ includeHidden: true, ...(signal ? { signal } : {}) })) {
+      phase("listing threads");
+      const rows = await abortable(this.api.list({ includeHidden: true, signal }), signal);
+      for (const raw of rows) {
+        signal.throwIfAborted();
         const row = asObject(raw);
         const id = asString(row?.id);
         if (!row || !id) continue;
@@ -1037,6 +1069,7 @@ class BbThreadsReader {
           changed = true;
         }
       }
+      let readingEvents = false;
       for (const thread of [...listed].sort((a, b) => b.updatedAt - a.updatedAt)) {
         if (failures >= MAX_EVENT_FAILURES || signal?.aborted) break;
         if (PROVIDERS_WITHOUT_TRANSCRIPTS.has(thread.providerId)) continue;
@@ -1049,25 +1082,32 @@ class BbThreadsReader {
           continue;
         }
         try {
+          if (!readingEvents) {
+            readingEvents = true;
+            phase("reading thread event pages");
+          }
           cursors.set(thread.id, await this.readSessions(thread.id, thread.updatedAt, cursor, signal));
           changed = true;
           failures = 0;
           if (++unsaved >= CURSOR_SAVE_EVERY) {
             unsaved = 0;
-            await this.writeCursors(cursors);
+            await this.writeCursors(cursors, signal);
           }
-        } catch (error) {
-          if (signal?.aborted) break;
+        } catch {
+          if (signal.aborted) break;
           failures += 1;
-          this.log("debug", `thread events of ${thread.id} unreadable: ${String(error)}`);
+          if (failures === 1) this.log("debug", "Could not read a BB thread event page.");
         }
-        await sleep(EVENT_READ_PAUSE_MS, undefined, signal ? { signal } : {}).catch(() => {});
+        await sleep(EVENT_READ_PAUSE_MS, undefined, { signal }).catch(() => {});
       }
 
+      if (changed) await this.writeCursors(cursors, signal.aborted ? AbortSignal.timeout(250) : signal);
+      signal.throwIfAborted();
       const threads = new Map<string, ThreadRow>();
       const perEnvironment = new Map<string, string[]>();
       const bySession = new Map<string, string>();
       for (const { providerId: _providerId, createdAt: _createdAt, updatedAt: _updatedAt, ...row } of listed) {
+        signal.throwIfAborted();
         threads.set(row.id, row);
         if (row.environmentId) {
           const list = perEnvironment.get(row.environmentId) ?? [];
@@ -1085,14 +1125,11 @@ class BbThreadsReader {
         if (ids.length === 1) byEnvironment.set(environmentId, ids[0]);
       }
       this.snapshot = { bySession, byEnvironment, threads };
-      if (changed) await this.writeCursors(cursors);
-      this.complaint = "";
-    } catch (error) {
-      const message = String(error);
-      if (message !== this.complaint) {
-        this.complaint = message;
-        this.log("warn", `bb threads unreadable: ${message}`);
-      }
+      this.threadReadFailed = false;
+    } catch {
+      signal.throwIfAborted();
+      if (!this.threadReadFailed) this.log("warn", "Could not list BB threads.");
+      this.threadReadFailed = true;
     }
     return this.snapshot;
   }
@@ -1105,20 +1142,22 @@ class BbThreadsReader {
     threadId: string,
     updatedAt: number,
     previous: ThreadCursor | undefined,
-    signal: AbortSignal | undefined,
+    signal: AbortSignal,
   ): Promise<ThreadCursor> {
     const api = this.api as BbThreadsApi;
     let afterSeq = previous?.afterSeq ?? 0;
     const sessions = new Set(previous?.sessions ?? []);
     for (;;) {
-      const rows = await api.events.list({
+      signal.throwIfAborted();
+      const previousSeq = afterSeq;
+      const rows = await abortable(api.events.list({
         threadId,
         types: SESSION_EVENT_TYPES,
         order: "asc",
         limit: String(EVENTS_PAGE),
         ...(afterSeq > 0 ? { afterSeq: String(afterSeq) } : {}),
-        ...(signal ? { signal } : {}),
-      });
+        signal,
+      }), signal);
       for (const raw of rows) {
         const row = asObject(raw);
         if (!row) continue;
@@ -1127,20 +1166,25 @@ class BbThreadsReader {
         afterSeq = Math.max(afterSeq, asNumber(row.seq));
       }
       if (rows.length < EVENTS_PAGE) break;
+      if (afterSeq <= previousSeq) throw new Error("Thread event pagination did not advance");
     }
     return { updatedAt, afterSeq, sessions: [...sessions] };
   }
 
-  private async readCursors(): Promise<Map<string, ThreadCursor>> {
+  private async readCursors(signal: AbortSignal): Promise<Map<string, ThreadCursor>> {
     if (this.cursors) return this.cursors;
     this.cursors = new Map();
     if (!this.cacheDir) return this.cursors;
     try {
       const parsed = asObject(
-        JSON.parse(await fsp.readFile(path.join(this.cacheDir, THREADS_CACHE_FILE), "utf8")),
+        JSON.parse(await abortable(
+          fsp.readFile(path.join(this.cacheDir, THREADS_CACHE_FILE), { encoding: "utf8", signal }),
+          signal,
+        )),
       );
       if (parsed?.version !== THREADS_CACHE_VERSION) return this.cursors;
       for (const [id, raw] of Object.entries(asObject(parsed.threads) ?? {})) {
+        signal.throwIfAborted();
         const cursor = asObject(raw);
         if (!cursor) continue;
         this.cursors.set(id, {
@@ -1155,16 +1199,17 @@ class BbThreadsReader {
     return this.cursors;
   }
 
-  private async writeCursors(cursors: Map<string, ThreadCursor>): Promise<void> {
+  private async writeCursors(cursors: Map<string, ThreadCursor>, signal: AbortSignal): Promise<void> {
     if (!this.cacheDir) return;
     try {
       await fsp.mkdir(this.cacheDir, { recursive: true });
       await writeAtomic(
         path.join(this.cacheDir, THREADS_CACHE_FILE),
         JSON.stringify({ version: THREADS_CACHE_VERSION, threads: Object.fromEntries(cursors) }),
+        signal,
       );
-    } catch (error) {
-      this.log("debug", `thread cursors not saved: ${String(error)}`);
+    } catch {
+      if (!signal.aborted) this.log("debug", "Could not save thread cursors.");
     }
   }
 }
@@ -1593,7 +1638,7 @@ function parsePrompt(record: JsonObject, time: number, sink: ParseSink): void {
 // ──────────────────────────── the scanner itself ─────────────────────────────
 
 class Scanner implements UsageScanner {
-  private readonly store = new UsageStore();
+  private store = new UsageStore();
   private readonly bbThreads: BbThreadsReader;
   private readonly log: (level: "debug" | "info" | "warn", message: string) => void;
   private readonly now: () => number;
@@ -1602,7 +1647,8 @@ class Scanner implements UsageScanner {
   private readonly cacheDir: string | null;
 
   private loaded = false;
-  private running: Promise<ScanStatus> | null = null;
+  private running: { controller: AbortController; promise: Promise<ScanStatus> } | null = null;
+  private cacheFiles: CacheFiles | null = null;
   private workflowCache = new Map<string, WorkflowMeta | null>();
   private goRuns = new Map<string, GoRunMeta>();
   private threads = emptyThreadsSnapshot();
@@ -1636,43 +1682,54 @@ class Scanner implements UsageScanner {
   }
 
   close(): void {
+    this.running?.controller.abort();
     this.bbThreads.close();
   }
 
-  async scan(options: { signal?: AbortSignal; full?: boolean } = {}): Promise<ScanStatus> {
-    if (this.running) return this.running;
-    this.running = this.runScan(options).finally(() => {
-      this.running = null;
-    });
-    return this.running;
+  async scan({ signal, full = false }: { signal?: AbortSignal; full?: boolean } = {}): Promise<ScanStatus> {
+    if (signal?.aborted) return this.status();
+    if (!this.running) {
+      const controller = new AbortController();
+      const promise = this.runScan(controller.signal, full).finally(() => {
+        this.running = null;
+      });
+      this.running = { controller, promise };
+    }
+    const { controller, promise } = this.running;
+    const abort = () => controller.abort(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
+    try {
+      return await promise;
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
   }
 
   async runForever(signal: AbortSignal, intervalMs = 60_000): Promise<void> {
     while (!signal.aborted) {
-      try {
-        await this.scan({ signal });
-      } catch (error) {
-        this.log("warn", `usage scan failed: ${String(error)}`);
-      }
+      await this.scan({ signal });
       if (signal.aborted) return;
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, intervalMs);
-        signal.addEventListener(
-          "abort",
-          () => {
-            clearTimeout(timer);
-            resolve();
-          },
-          { once: true },
-        );
-      });
+      try {
+        await sleep(intervalMs, undefined, { signal });
+      } catch (error) {
+        if (!signal.aborted) throw error;
+      }
     }
   }
 
-  // ────────────────────────────── the pass ───────────────────────────────
-
-  private async runScan(options: { signal?: AbortSignal; full?: boolean }): Promise<ScanStatus> {
+  private async runScan(signal: AbortSignal, full: boolean): Promise<ScanStatus> {
     const started = this.now();
+    let stage = "starting";
+    let diagnostic: ReturnType<typeof setTimeout> | undefined;
+    const phase = (name: string) => {
+      clearTimeout(diagnostic);
+      stage = name;
+      diagnostic = setTimeout(() => this.log("debug", `Usage scan still ${name} after 30 seconds.`), 30_000);
+      diagnostic.unref();
+    };
+    const stopping = () => this.log("debug", `Usage scan stopped during: ${stage}.`);
+    signal.addEventListener("abort", stopping, { once: true });
     this.state = {
       ...this.state,
       phase: "scanning",
@@ -1686,20 +1743,19 @@ class Scanner implements UsageScanner {
     };
     try {
       if (!this.loaded) {
-        await this.loadCache();
+        phase("loading cache");
+        await this.loadCache(signal);
+        signal.throwIfAborted();
         this.loaded = true;
       }
-      const present = await listTranscripts(this.transcriptsDir);
-      let rewrite = options.full === true;
+      phase("listing transcripts");
+      const present = await listTranscripts(this.transcriptsDir, signal);
+      signal.throwIfAborted();
+      let rewrite = full;
 
-      // Files that are gone: the thirty-day sweep took them.
       const gone = [...this.store.files.values()].filter((file) => !present.has(file.rel));
       if (gone.length) {
         rewrite = true;
-        // If the calls of a vanished file also lived in other files, simply
-        // dropping it would make part of the usage invisible: the winner of the
-        // deduplication is gone, and nobody will read the copy again. This is
-        // rare, and rebuilding everything from scratch is the honest answer.
         const shared = gone.some((file) => this.store.hasSharedEvents(file));
         for (const file of gone) this.store.dropFile(file);
         if (shared) this.store.resetParsed();
@@ -1711,17 +1767,19 @@ class Scanner implements UsageScanner {
         record: FileRecord;
         fromStart: boolean;
       }
-      // First round: decide the fate of every file without touching anything.
-      // Parsing starts once it is clear whether a full rebuild is due.
       type Action = "skip" | "tail" | "full";
       const plan: { rel: string; stats: fs.Stats; info: PathInfo; action: Action }[] = [];
       const rewritten: FileRecord[] = [];
+      phase("planning transcript reads");
+      let planned = 0;
       for (const [rel, stats] of present) {
+        if (++planned % 1000 === 0) await yieldToLoop();
+        signal.throwIfAborted();
         const info = classifyPath(rel);
         if (!info) continue;
         const record = this.store.files.get(rel);
         const known = record !== undefined && (record.size > 0 || record.offset > 0);
-        let action: Action = options.full === true || !known ? "full" : "tail";
+        let action: Action = full || !known ? "full" : "tail";
         if (record && known && action === "tail") {
           if (stats.size < record.offset || stats.size < record.size) action = "full";
           else if (stats.size === record.size && stats.mtimeMs !== record.mtimeMs) action = "full";
@@ -1734,8 +1792,6 @@ class Scanner implements UsageScanner {
         rewrite = true;
         const shared = rewritten.some((file) => this.store.hasSharedEvents(file));
         for (const file of rewritten) this.store.dropFile(file);
-        // After a full rebuild everyone has to be read again, including the
-        // files that have not changed since last time.
         if (shared) {
           this.store.resetParsed();
           for (const item of plan) item.action = "full";
@@ -1744,27 +1800,18 @@ class Scanner implements UsageScanner {
 
       const pending: Pending[] = [];
       for (const item of plan) {
+        if (++planned % 1000 === 0) await yieldToLoop();
+        signal.throwIfAborted();
         if (item.action === "skip") continue;
         const record = this.store.fileFor(item.rel, item.info);
         if (item.action === "full") record.offset = 0;
         if (!record.firstTs) {
-          record.firstTs = await readFirstTimestamp(path.join(this.transcriptsDir, item.rel));
+          record.firstTs = await readFirstTimestamp(path.join(this.transcriptsDir, item.rel), signal);
         }
         pending.push({ rel: item.rel, stats: item.stats, record, fromStart: item.action === "full" });
       }
 
-      // The order of the walk decides which file keeps a duplicated message.id.
-      // Paths are compared strictly byte by byte: a locale-aware sort would move
-      // the winner of the deduplication, and whole projects along with it.
-      //
-      // The first key, firstTs, is the first line of the file that carries a
-      // timestamp, not the first line as such: in 92 transcripts the first line
-      // is a summary record with no time at all, and reading it as zero would
-      // hand those sessions the win. Which rule is right the data cannot say —
-      // a forked copy REWRITES the sessionId, so the original session is not in
-      // the record any more, and Claude Code itself breaks the same tie by
-      // readdir order. The choice is worth up to ~4 percentage points on the
-      // "8+ hours" and "subagent-heavy" statements; see README.
+      // The first transcript containing an event owns its attribution.
       pending.sort(
         (a, b) => a.record.firstTs - b.record.firstTs || (a.rel < b.rel ? -1 : a.rel > b.rel ? 1 : 0),
       );
@@ -1781,10 +1828,11 @@ class Scanner implements UsageScanner {
         filesDone: 0,
       };
 
+      phase("reading transcript data");
       const newEvents: CallEvent[] = [];
       const newMarks: Mark[] = [];
       for (const item of pending) {
-        if (options.signal?.aborted) break;
+        signal.throwIfAborted();
         const sink: ParseSink = {
           file: item.record,
           store: this.store,
@@ -1808,25 +1856,27 @@ class Scanner implements UsageScanner {
                 ? Math.min(99, Math.round((this.state.bytesDone / this.state.bytesTotal) * 100))
                 : 100;
           },
-          options.signal,
+          signal,
         );
         item.record.offset = consumed;
         item.record.size = item.stats.size;
         item.record.mtimeMs = item.stats.mtimeMs;
         this.state.filesDone += 1;
         this.state.calls = this.store.events.size;
-        // Drop the sorted view after every file, not once at the end: during
-        // the first pass the page asks for a summary every couple of seconds,
-        // and it should show what has been read by then rather than zeros.
-        // Nothing is sorted here — the next summary() call pays for that.
         this.store.touch();
       }
       this.store.touch();
 
-      await this.loadWorkflowMeta();
-      this.goRuns = await readGoRuns(this.goRunsDir);
-      this.threads = await this.bbThreads.load(this.now(), options.signal);
-      await this.persist(rewrite, newEvents, newMarks);
+      signal.throwIfAborted();
+      phase("reading workflow and background run metadata");
+      await this.loadWorkflowMeta(signal);
+      signal.throwIfAborted();
+      this.goRuns = await readGoRuns(this.goRunsDir, signal);
+      signal.throwIfAborted();
+      this.threads = await this.bbThreads.load(this.now(), signal, phase);
+      signal.throwIfAborted();
+      phase("committing cache");
+      await this.persist(rewrite, newEvents, newMarks, signal);
 
       const finished = this.now();
       this.state = {
@@ -1842,30 +1892,36 @@ class Scanner implements UsageScanner {
       return this.status();
     } catch (error) {
       const finished = this.now();
+      this.loaded = false;
+      this.store = new UsageStore();
       this.state = {
         ...this.state,
-        phase: "error",
-        error: error instanceof Error ? error.message : String(error),
+        phase: signal.aborted ? "idle" : "error",
+        cold: true,
+        percent: 0,
+        calls: 0,
+        files: 0,
+        error: signal.aborted ? null : error instanceof Error ? error.message : String(error),
         finishedAt: new Date(finished).toISOString(),
         durationMs: finished - started,
       };
       return this.status();
+    } finally {
+      clearTimeout(diagnostic);
+      signal.removeEventListener("abort", stopping);
     }
   }
 
-  /**
-   * The metadata of the workflow runs. There are dozens of them and they read
-   * instantly, so they are pulled in on every pass — the summary has to be ready
-   * the moment it is asked for.
-   */
-  private async loadWorkflowMeta(): Promise<void> {
+  private async loadWorkflowMeta(signal: AbortSignal): Promise<void> {
     const seen = new Map<string, FileRecord>();
     for (const file of this.store.files.values()) {
+      signal.throwIfAborted();
       if (!file.workflowRunId) continue;
       seen.set(`${file.sessionId}/${file.workflowRunId}`, file);
     }
     const fresh = new Map<string, WorkflowMeta | null>();
     for (const [key, file] of seen) {
+      signal.throwIfAborted();
       const known = this.workflowCache.get(key);
       if (known) {
         fresh.set(key, known);
@@ -1878,6 +1934,7 @@ class Scanner implements UsageScanner {
           file.projectDir,
           file.sessionId,
           file.workflowRunId as string,
+          signal,
         ),
       );
     }
@@ -1890,13 +1947,15 @@ class Scanner implements UsageScanner {
     return this.cacheDir ? path.join(this.cacheDir, name) : null;
   }
 
-  private async loadCache(): Promise<void> {
+  private async loadCache(signal: AbortSignal): Promise<void> {
+    this.cacheFiles = null;
     const statePath = this.cachePath("state.json");
     if (!statePath) return;
     let raw: string;
     try {
-      raw = await fsp.readFile(statePath, "utf8");
-    } catch {
+      raw = await fsp.readFile(statePath, { encoding: "utf8", signal });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       return;
     }
     let parsed: unknown;
@@ -1907,10 +1966,29 @@ class Scanner implements UsageScanner {
     }
     const state = asObject(parsed);
     if (!state) return;
-    if (asNumber(state.version) !== CACHE_VERSION) return;
     if (asString(state.transcriptsDir) !== this.transcriptsDir) return;
+    const version = asNumber(state.version);
+    if (version === 2) {
+      // V2 has no committed lengths; only a fresh scan can separate valid rows from abandoned appends.
+      for (const kind of ["events", "marks"] as const) {
+        await readLinesFrom(this.rowsPath(kind), 0, null, null, signal, Infinity, true).catch((error) => {
+          if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+        });
+      }
+      return;
+    }
+    if (version !== CACHE_VERSION) return;
+    const generation = asString(state.generation);
+    const { eventsBytes: committedEvents, marksBytes: committedMarks } = state;
+    if (!generation || !/^[a-f0-9-]{36}$/.test(generation) ||
+      typeof committedEvents !== "number" || !Number.isSafeInteger(committedEvents) || committedEvents < 0 ||
+      typeof committedMarks !== "number" || !Number.isSafeInteger(committedMarks) || committedMarks < 0) return;
+    this.cacheFiles = { generation, eventsBytes: committedEvents, marksBytes: committedMarks };
     let maxId = 0;
+    let loaded = 0;
     for (const raw of asArray(state.files)) {
+      if (++loaded % 1000 === 0) await yieldToLoop();
+      signal.throwIfAborted();
       const row = asObject(raw);
       if (!row) continue;
       const rel = asString(row.rel);
@@ -1941,31 +2019,32 @@ class Scanner implements UsageScanner {
       if (value) this.store.sharedIds.add(value);
     }
 
-    const eventsPath = this.cachePath("events.jsonl");
-    if (eventsPath) {
-      await readLinesFrom(
-        eventsPath,
-        0,
-        (line) => {
-          const event = decodeEvent(line, this.store);
-          if (event) this.store.events.set(event.id, event);
-        },
-        null,
-        undefined,
-      );
-    }
-    const marksPath = this.cachePath("marks.jsonl");
-    if (marksPath) {
-      await readLinesFrom(
-        marksPath,
-        0,
-        (line) => {
-          const mark = decodeMark(line, this.store);
-          if (mark) this.store.marks.push(mark);
-        },
-        null,
-        undefined,
-      );
+    const files = this.cacheFiles;
+    const eventsBytes = await readLinesFrom(
+      this.rowsPath("events", files?.generation),
+      0,
+      (line) => {
+        const event = decodeEvent(line, this.store);
+        if (event) this.store.events.set(event.id, event);
+      },
+      null,
+      signal,
+      files?.eventsBytes,
+    );
+    const marksBytes = await readLinesFrom(
+      this.rowsPath("marks", files?.generation),
+      0,
+      (line) => {
+        const mark = decodeMark(line, this.store);
+        if (mark) this.store.marks.push(mark);
+      },
+      null,
+      signal,
+      files?.marksBytes,
+    );
+    if (files && (eventsBytes !== files.eventsBytes || marksBytes !== files.marksBytes)) {
+      this.cacheFiles = null;
+      this.store = new UsageStore();
     }
     this.store.touch();
     this.state = {
@@ -1977,33 +2056,60 @@ class Scanner implements UsageScanner {
     this.log("debug", `usage cache loaded: ${this.store.events.size} calls`);
   }
 
-  private async persist(rewrite: boolean, events: CallEvent[], marks: Mark[]): Promise<void> {
+  private rowsPath(kind: "events" | "marks", generation?: string): string {
+    return path.join(this.cacheDir!, generation ? `${kind}-${generation}.jsonl` : `${kind}.jsonl`);
+  }
+
+  private async persist(rewrite: boolean, events: CallEvent[], marks: Mark[], signal: AbortSignal): Promise<void> {
     if (!this.cacheDir) return;
     await fsp.mkdir(this.cacheDir, { recursive: true });
-    const eventsPath = path.join(this.cacheDir, "events.jsonl");
-    const marksPath = path.join(this.cacheDir, "marks.jsonl");
-    if (rewrite) {
-      await writeRows(eventsPath, [...this.store.events.values()], encodeEvent, false);
-      await writeRows(marksPath, this.store.marks, encodeMark, false);
-    } else {
-      await writeRows(eventsPath, events, encodeEvent, true);
-      await writeRows(marksPath, marks, encodeMark, true);
+    signal.throwIfAborted();
+
+    const previous = this.cacheFiles;
+    const replacing = rewrite || previous === null;
+    const generation = replacing ? randomUUID() : previous.generation;
+    const eventsPath = this.rowsPath("events", generation);
+    const marksPath = this.rowsPath("marks", generation);
+    try {
+      const eventsBytes = await writeRows(
+        eventsPath, replacing ? this.store.events.values() : events, encodeEvent,
+        replacing ? null : previous.eventsBytes, signal,
+      );
+      const marksBytes = await writeRows(
+        marksPath, replacing ? this.store.marks : marks, encodeMark,
+        replacing ? null : previous.marksBytes, signal,
+      );
+      const files = { generation, eventsBytes, marksBytes };
+      // Only the atomic state record makes row bytes and transcript offsets visible together.
+      const state = {
+        version: CACHE_VERSION,
+        transcriptsDir: this.transcriptsDir,
+        updatedAt: new Date(this.now()).toISOString(),
+        ...files,
+        sharedIds: [...this.store.sharedIds],
+        files: [...this.store.files.values()].map((file) => ({
+          id: file.id,
+          rel: file.rel,
+          size: file.size,
+          mtimeMs: file.mtimeMs,
+          offset: file.offset,
+          firstTs: file.firstTs,
+        })),
+      };
+      await writeAtomic(path.join(this.cacheDir, "state.json"), JSON.stringify(state), signal);
+      this.cacheFiles = files;
+    } catch (error) {
+      if (replacing) await this.removeRows(generation);
+      throw error;
     }
-    const state = {
-      version: CACHE_VERSION,
-      transcriptsDir: this.transcriptsDir,
-      updatedAt: new Date(this.now()).toISOString(),
-      sharedIds: [...this.store.sharedIds],
-      files: [...this.store.files.values()].map((file) => ({
-        id: file.id,
-        rel: file.rel,
-        size: file.size,
-        mtimeMs: file.mtimeMs,
-        offset: file.offset,
-        firstTs: file.firstTs,
-      })),
-    };
-    await writeAtomic(path.join(this.cacheDir, "state.json"), JSON.stringify(state));
+    if (replacing) await this.removeRows(previous?.generation);
+  }
+
+  private async removeRows(generation?: string): Promise<void> {
+    await Promise.all([
+      fsp.rm(this.rowsPath("events", generation), { force: true }).catch(() => {}),
+      fsp.rm(this.rowsPath("marks", generation), { force: true }).catch(() => {}),
+    ]);
   }
 
   // ───────────────────────────── the summary ─────────────────────────────
@@ -2829,38 +2935,51 @@ function lowerBound(events: CallEvent[], value: number): number {
   return low;
 }
 
-/**
- * Writes the cache in batches. Forty thousand rows joined into one eight-megabyte
- * string freeze the server for half a second; in batches, for milliseconds.
- */
 async function writeRows<T>(
   file: string,
-  rows: readonly T[],
+  rows: Iterable<T>,
   encode: (row: T) => string,
-  append: boolean,
-): Promise<void> {
-  if (append && !rows.length) return;
-  const target = append ? file : `${file}.tmp`;
-  const handle = await fsp.open(target, append ? "a" : "w");
+  committedBytes: number | null,
+  signal: AbortSignal,
+): Promise<number> {
+  signal.throwIfAborted();
+  const handle = await fsp.open(file, committedBytes === null ? "wx" : "a");
   try {
-    const batch = 2000;
-    for (let index = 0; index < rows.length; index += batch) {
-      let text = "";
-      for (let inner = index; inner < Math.min(index + batch, rows.length); inner += 1) {
-        text += encode(rows[inner]) + "\n";
+    let bytes = committedBytes ?? 0;
+    if (committedBytes !== null) await handle.truncate(committedBytes);
+    let text = "";
+    let count = 0;
+    for (const row of rows) {
+      signal.throwIfAborted();
+      text += encode(row) + "\n";
+      if (++count % 2000 === 0) {
+        await handle.writeFile(text);
+        bytes += Buffer.byteLength(text);
+        text = "";
       }
-      await handle.write(text);
     }
+    signal.throwIfAborted();
+    if (text) {
+      await handle.writeFile(text);
+      bytes += Buffer.byteLength(text);
+    }
+    return bytes;
   } finally {
     await handle.close();
   }
-  if (!append) await fsp.rename(target, file);
 }
 
-async function writeAtomic(file: string, content: string): Promise<void> {
-  const temporary = `${file}.tmp`;
-  await fsp.writeFile(temporary, content);
-  await fsp.rename(temporary, file);
+async function writeAtomic(file: string, content: string, signal?: AbortSignal): Promise<void> {
+  signal?.throwIfAborted();
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await fsp.writeFile(temporary, content, { signal });
+    signal?.throwIfAborted();
+    await fsp.rename(temporary, file);
+  } catch (error) {
+    await fsp.rm(temporary, { force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 // ─────────────────────────────── entry points ────────────────────────────────

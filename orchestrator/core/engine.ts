@@ -41,6 +41,12 @@ import { type RuleMatch, type Shape, allowFrom, matchRule, offerFor, ownerPick, 
 /** orch_needs_you's answered and moot lists by default: the last day, newest 20. */
 export const RECENT_DEFAULT = { ms: 24 * 3_600_000, limit: 20, maxLimit: 200 } as const;
 export const DLQ_WAKE_MS = 60 * 60_000;
+const RETIRED_THREAD_CLOSE = "its recipient thread retired";
+const DEAD_CLOSE_NOTICE = "acknote:dead:";
+const retiredReason = (recipient: string) => `${recipient} has no live agent (its holder retired)`;
+const missingReason = (recipient: string) => `${recipient} has no live agent (its thread could not be found in bb)`;
+const clearedReason = (recipient: string) => `${recipient} has no live agent (its role was cleared)`;
+type RetirementKind = "explicit" | "cleared" | "missing" | "observed_archive" | null;
 /** How long a PR-bound answer waits before its owner is reminded, and then between reminders. */
 export const WAIT_NUDGE_MS = 24 * 3_600_000;
 /** What a PR-bound answer waits for. Merged satisfies every one; a PR closed unmerged ends the wait unmet. */
@@ -1097,6 +1103,14 @@ export class Engine {
     return (this.db.prepare(`SELECT * FROM agents WHERE retired_at IS NULL ORDER BY created_at`).all() as AgentRow[]).map((r) => this.toAgent(r));
   }
 
+  agentsToCheck(): Agent[] {
+    return (this.db.prepare(`SELECT * FROM agents a WHERE a.retired_at IS NULL OR (
+      a.role = 'thread' AND a.retirement_kind IN ('missing','observed_archive')
+      AND NOT EXISTS (SELECT 1 FROM agents b WHERE b.address = a.address AND b.rowid > a.rowid)
+      AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.slug = a.project AND p.archived_at IS NOT NULL)
+    ) ORDER BY a.created_at`).all() as AgentRow[]).map((r) => this.toAgent(r));
+  }
+
   /**
    * Give a thread a role. Leads and threads need a project; one CoS, one Steward and one lead per project. `startedBy`:
    * who pressed Start (registerStarted), kept on the spawn event.
@@ -1285,39 +1299,44 @@ export class Engine {
     this.boardAdd("notice", by, a.project, by === "cos" ? `cos started ${a.address}` : `Started ${a.address}`, body, threadId);
   }
 
-  /** Retire a thread's role. Its unacked mail becomes dead letters (the CoS resends them), never the next holder's mail. */
   retire(threadId: string, keepMail = false, at = this.now()): void {
+    this.releaseRole(threadId, keepMail ? null : "explicit", at);
+  }
+
+  clearRole(threadId: string): void {
+    this.releaseRole(threadId, "cleared");
+  }
+
+  private releaseRole(threadId: string, kind: RetirementKind, at = this.now()): void {
     tx(this.db, () => {
       const a = this.agentByThread(threadId);
-      this.db.prepare(`UPDATE agents SET retired_at = ? WHERE thread_id = ? AND retired_at IS NULL`).run(at, threadId);
-      if (a) this.event({ at, kind: "retire", project: a.project, address: a.address, threadId });
-      if (a) this.batch.handoff(a.address); // its wake can't wake the next holder, and a dead or queued one would block that holder's wakes
-      if (a) this.dropRoleToolsNotices(a);
-      if (!keepMail) this.deadLetterOrphans();
+      if (a) {
+        this.recordRetirement(a, at, kind);
+        this.batch.handoff(a.address);
+        this.dropRoleToolsNotices(a);
+        if (kind === "explicit" && a.role === "thread") this.closeRetiredMail(a.threadId);
+      }
+      if (kind !== null) this.deadLetterOrphans();
     });
     this.ports.changed();
   }
 
-  /**
-   * Mail no live agent can take is a dead letter: else it would wait forever, or reach whoever takes the address next.
-   * A stopped agent still holds its address, so its mail waits for it; a new agent under an old address takes the mail.
-   * This covers every address with no live agent, delivered mail too, in both modes. Mail to a retired holder dies at
-   * once. An address with no agent row at all may just not be registered yet (a new project's lead, the first CoS), so
-   * its mail waits UNHELD_GRACE_MS for one, its wake with it, and is a dead letter only after that. (A thread that takes
-   * a new role drops its retired row: that address waits too.) An ack receipt is only news, so it closes instead.
-   * The owner's direct message to a lead is the exception: it is to the project's lead, whoever that is, so it waits
-   * for the next one (register re-sends it). So is the engine's own "orchestrator" address: a dream card's answer goes
-   * there and the card's ack closes it (orchestratorAck). Nothing reads that inbox, so its unread is dropped instead.
-   */
+  private recordRetirement(a: Agent, at: number, kind: RetirementKind): void {
+    this.db.prepare(`UPDATE agents SET retired_at = ?, retirement_kind = ? WHERE thread_id = ? AND retired_at IS NULL`)
+      .run(at, kind, a.threadId);
+    this.event({ at, kind: "retire", project: a.project, address: a.address, threadId: a.threadId });
+  }
+
   private deadLetterOrphans(): void {
     const rows = this.db
       .prepare(
-        `SELECT i.*, EXISTS (SELECT 1 FROM agents r WHERE r.address = i.recipient) AS retired FROM items i
+        `SELECT i.*, r.role AS retired_role, r.retirement_kind FROM items i
+         LEFT JOIN agents r ON r.thread_id = (SELECT thread_id FROM agents WHERE address = i.recipient ORDER BY rowid DESC LIMIT 1)
          WHERE i.state IN ('pending','delivered') AND i.kind <> 'owner.message' AND i.recipient <> 'orchestrator'
            AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.address = i.recipient AND a.retired_at IS NULL)
-           AND (EXISTS (SELECT 1 FROM agents r WHERE r.address = i.recipient) OR i.created_at <= ?)`,
+           AND (r.thread_id IS NOT NULL OR i.created_at <= ?)`,
       )
-      .all(this.now() - UNHELD_GRACE_MS) as (ItemRow & { retired: number })[];
+      .all(this.now() - UNHELD_GRACE_MS) as (ItemRow & { retired_role: Role | null; retirement_kind: string | null })[];
     for (const r of rows) {
       if (r.kind === "notice" && r.needs_ack === 0 && r.send_key?.startsWith("acknote:")) {
         tx(this.db, () => {
@@ -1326,16 +1345,16 @@ export class Engine {
         });
         continue;
       }
-      this.dead(toItem(r), `${r.recipient} has no live agent (${r.retired ? "its holder retired" : `no agent took that address within ${ago(UNHELD_GRACE_MS)}`})`);
+      const reason = r.retirement_kind === "missing" ? missingReason(r.recipient)
+        : r.retirement_kind === "cleared" ? clearedReason(r.recipient)
+        : r.retirement_kind === "observed_archive" ? `${r.recipient} has no live agent (its thread appeared archived in bb)`
+        : r.retired_role ? retiredReason(r.recipient)
+        : `${r.recipient} has no live agent (no agent took that address within ${ago(UNHELD_GRACE_MS)})`;
+      this.dead(toItem(r), reason);
     }
     this.batch.droppedFor("orchestrator"); // batched: no wake waits on it; flush clears the wake
   }
 
-  /**
-   * A thread's runtime state. "stopped" (set by the orchestrator's stop) sticks until the thread runs again. A worker
-   * thread bb archived is retired at once. `gone`: bb no longer has the thread at all (threadNotFound), which is retired
-   * the same way.
-   */
   setStatus(threadId: string, status: string, gone = false): void {
     const cur = this.agentByThread(threadId);
     if (!cur) return;
@@ -1357,9 +1376,9 @@ export class Engine {
     if ((cur.status === "archived") !== (status === "archived")) this.ports.changed([LIVE]);
     if (status === "archived" && cur.role === "thread") {
       tx(this.db, () => {
-        this.retire(threadId);
-        // an "archived" row: the thread is gone already, so the Board offers no Archive button for it
-        this.boardAdd("archived", "orchestrator", cur.project, `${cur.address} retired: ${gone ? "bb no longer has its thread" : "its thread was archived in bb"}`, "Its role is retired; mail still waiting for it is a dead letter.", threadId);
+        this.releaseRole(threadId, gone ? "missing" : "observed_archive");
+        this.boardAdd("archived", "orchestrator", cur.project, `${cur.address} retired: ${gone ? "bb no longer has its thread" : "its thread was archived in bb"}`,
+          "Waiting mail is recoverable in the CoS's dead letters.", threadId);
       });
     }
   }
@@ -1383,9 +1402,19 @@ export class Engine {
     return true;
   }
 
-  /** bb has the thread after all: an earlier not-found no longer counts. */
-  threadFound(threadId: string): void {
+  threadFound(threadId: string, status?: string): void {
     this.notFoundAt.delete(threadId);
+    if (!status || status === "archived") return;
+    if (!this.db.prepare(`SELECT 1 FROM agents WHERE thread_id = ? AND retirement_kind IN ('missing','observed_archive')`).get(threadId)) return;
+    const now = this.now();
+    const restored = this.db.prepare(`UPDATE agents AS a SET retired_at = NULL, retirement_kind = NULL,
+      status = ?, idle_at = CASE WHEN ? = 'idle' THEN ? ELSE NULL END
+      WHERE a.thread_id = ? AND a.role = 'thread' AND a.retirement_kind IN ('missing','observed_archive')
+      AND NOT EXISTS (SELECT 1 FROM agents b WHERE b.address = a.address AND (b.rowid > a.rowid OR b.retired_at IS NULL))
+      AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.slug = a.project AND p.archived_at IS NOT NULL)
+      RETURNING address, project`).get(status, status, now, threadId) as { address: string; project: string } | undefined;
+    if (restored) this.boardAdd("notice", "orchestrator", restored.project, `${restored.address} is reachable again`,
+      "The CoS can resend its dead letters.", threadId);
   }
 
   /** Who supervises an address: a thread's lead, a lead's CoS. */
@@ -1409,10 +1438,19 @@ export class Engine {
     return mode === "auto" || (mode === "stuck" && outcome === "failure");
   }
 
-  /** The route table. Returns the extra recipients that get a read-only copy. */
-  route(from: Agent, to: string): { copies: string[] } {
+  route(from: Agent, to: string): { copies: string[]; retired?: { thread_id: string; retirement_kind: "explicit" | "cleared" } } {
     const target = this.agentByAddress(to);
-    if (!target) throw new EngineError("not_found", `no agent at ${to}`);
+    if (!target) {
+      if (from.role === "lead") {
+        const retired = this.db.prepare(
+          `SELECT thread_id, retirement_kind FROM (
+             SELECT thread_id, role, project, retired_at, retirement_kind FROM agents WHERE address = ? ORDER BY rowid DESC LIMIT 1
+           ) WHERE role = 'thread' AND project = ? AND retired_at IS NOT NULL AND retirement_kind IN ('explicit','cleared')`,
+        ).get(to, from.project) as { thread_id: string; retirement_kind: "explicit" | "cleared" } | undefined;
+        if (retired) return { copies: [], retired };
+      }
+      throw new EngineError("not_found", `no agent at ${to}`);
+    }
     if (target.address === from.address) throw new EngineError("invalid", "that is you");
     switch (from.role) {
       case "thread":
@@ -1481,7 +1519,7 @@ export class Engine {
   }
 
   /** Write an item. With a key, writing it again returns the first one (a safe resend). `about: OWN_POST` keys it to itself. */
-  private put(p: { recipient: string; sender: string; kind: ItemKind; ref?: string | null; body: string; key?: string | null; needsAck: boolean; about?: string | null }): Item {
+  private put(p: { recipient: string; sender: string; kind: ItemKind; ref?: string | null; body: string; key?: string | null; needsAck: boolean; about?: string | null; policy?: MailPolicy }): Item {
     if (p.key) {
       const r = this.db.prepare(`SELECT * FROM items WHERE sender = ? AND send_key = ?`).get(p.sender, p.key) as ItemRow | undefined;
       if (r) return toItem(r);
@@ -1493,7 +1531,7 @@ export class Engine {
       )
       .run(id, p.recipient, p.sender, p.kind, p.ref ?? null, p.body, p.key ?? null, p.needsAck ? 1 : 0, this.now(), p.about === OWN_POST ? `msg:${id}` : (p.about ?? null));
     const item = this.item(id)!;
-    if (this.settings.batchInbox) this.batch.record(item);
+    if (this.settings.batchInbox) this.batch.record(item, p.policy);
     return item;
   }
 
@@ -1656,8 +1694,8 @@ export class Engine {
     this.ports.changed();
   }
 
-  /** A newer message from the same sender to the same recipient that was delivered or closed: its id, else null. */
   private newerMail(it: Item): string | null {
+    if (it.kind !== "message" || it.sender === "orchestrator") return null;
     const r = this.db
       .prepare(`SELECT id FROM items WHERE recipient = ? AND sender = ? AND kind = 'message' AND id != ? AND created_at > ? AND state IN ('delivered','closed') ORDER BY created_at DESC LIMIT 1`)
       .get(it.recipient, it.sender, it.id, it.createdAt) as { id: string } | undefined;
@@ -1700,14 +1738,36 @@ export class Engine {
     return (this.db.prepare(`SELECT * FROM items WHERE state = 'queued'`).all() as ItemRow[]).map(toItem);
   }
 
-  /**
-   * A dead letter goes to the CoS's dead letters, not the owner's board: the CoS resends, re-routes, closes
-   * or escalates it (orch_dead_letters), and the hourly wake tells it about new ones. The supervisor still hears.
-   */
+  private nextDeadSeq(): number {
+    const last = (this.db.prepare(`SELECT COALESCE(MAX(dead_seq), 0) AS n FROM items`).get() as { n: number }).n;
+    return Math.max(last, this.cursor("dlq.seq") ?? 0, this.cursor("dlq.retired_seq") ?? 0) + 1;
+  }
+
+  private closeRetiredMail(holder: string, itemId: string | null = null): void {
+    const rows = this.db.prepare(`SELECT i.id FROM agents a JOIN items i ON i.recipient = a.address
+      WHERE a.thread_id = ? AND a.role = 'thread' AND a.retired_at IS NOT NULL AND a.retirement_kind = 'explicit'
+        AND NOT EXISTS (SELECT 1 FROM agents b WHERE b.address = a.address AND (b.retired_at IS NULL OR b.rowid > a.rowid))
+        AND i.state IN ('pending','delivered') AND i.kind <> 'owner.message'
+        AND NOT (i.kind = 'notice' AND i.needs_ack = 0 AND substr(COALESCE(i.send_key, ''), 1, 8) = 'acknote:')
+        AND (? IS NULL OR i.id = ?)`).all(holder, itemId, itemId) as { id: string }[];
+    const now = this.now();
+    const close = this.db.prepare(`UPDATE items SET state = 'closed', note = ?, dead_seq = ?, dead_at = ?, closed_at = ?,
+      outcome = 'superseded', on_board = 0 WHERE id = ?`);
+    for (const { id } of rows) {
+      close.run(RETIRED_THREAD_CLOSE, this.nextDeadSeq(), now, now, id);
+      this.batch.dropped(id);
+    }
+  }
+
   private dead(it: Item, why: string): void {
     tx(this.db, () => {
-      const seq = (this.db.prepare(`SELECT COALESCE(MAX(dead_seq), 0) + 1 AS n FROM items`).get() as { n: number }).n;
-      this.db.prepare(`UPDATE items SET state = 'dead', note = ?, dead_seq = ?, dead_at = ?, on_board = 0 WHERE id = ?`).run(why, seq, this.now(), it.id);
+      if (it.kind === "notice" && !it.needsAck && it.sendKey?.startsWith(DEAD_CLOSE_NOTICE)) {
+        this.closeItems(`id = ?`, [it.id], null, why);
+        this.batch.dropped(it.id);
+        return;
+      }
+      this.db.prepare(`UPDATE items SET state = 'dead', note = ?, dead_seq = ?, dead_at = ?, on_board = 0 WHERE id = ?`)
+        .run(why, this.nextDeadSeq(), this.now(), it.id);
       this.batch.dropped(it.id);
       const to = this.agentByAddress(it.recipient);
       const sup = to ? this.supervisorOf(to) : null;
@@ -1983,7 +2043,7 @@ export class Engine {
     const rows = (this.db.prepare(`SELECT * FROM items WHERE state = 'dead' ORDER BY COALESCE(dead_seq, 0), created_at`).all() as ItemRow[]).map(toItem);
     const lines = [rows.length ? `Dead letters (${rows.length}):` : "No dead letters."];
     for (const it of rows) lines.push(this.deadLine(it, t));
-    if (rows.length) lines.push("Act on each with orch_dead_letters(action=resend|reroute|close|escalate, id, …).");
+    if (rows.length) lines.push("Use orch_dead_letters with an id to resend, reroute, close or escalate. Close also takes reason and/or recipient filters and supports dry_run.");
     return { text: lines.join("\n"), count: rows.length };
   }
 
@@ -2023,29 +2083,90 @@ export class Engine {
     });
   }
 
-  /** The CoS closes a dead letter on its recipient's behalf. The sender hears the outcome. */
-  closeDead(by: Agent, itemId: string, outcome: Outcome, note: string | null): Item {
+  closeDead(by: Agent, itemId: string, outcome: Outcome, note: string | null, dryRun = false): Item {
     this.cosOnly(by);
     if (!OUTCOMES.includes(outcome)) throw new EngineError("invalid", `outcome is one of ${OUTCOMES.join(", ")}`);
-    return tx(this.db, () => {
+    const close = () => {
       const it = this.mustDead(itemId);
-      // only its lead answers a direct message: the CoS closing it would put words in the lead's mouth
       if (it.kind === "owner.message") throw new EngineError("forbidden", `${itemId} is ${this.owner.name}'s direct message to ${it.recipient}: only that lead closes it. Resend it, or escalate it to ${this.owner.name}'s board`);
+      if (dryRun) return it;
       const words = note?.trim() ? note.trim().slice(0, 2000) : null;
-      this.closeItems(`id = ?`, [itemId], outcome, `closed by ${by.address} for ${it.recipient}${words ? `: ${words}` : ""} (it died: ${it.note ?? "?"})`);
-      if (it.sender !== by.address && this.agentByAddress(it.sender))
+      this.closeDeadItem(by, it, outcome, words);
+      if (it.sender !== by.address && this.liveAt(it.sender))
         this.put({
           recipient: it.sender,
           sender: by.address,
           kind: "notice",
           ref: it.id,
           body: `${it.recipient} never took your ${it.kind} ${it.id} (${it.note ?? "a dead letter"}); ${by.address} closed it for them: ${outcome}${words ? `, note: ${JSON.stringify(words)}` : ""}.`,
-          key: `acknote:dead:${it.id}`,
+          key: `${DEAD_CLOSE_NOTICE}${it.id}`,
           needsAck: false,
         });
       this.ports.changed();
       return this.item(itemId)!;
+    };
+    return dryRun ? close() : tx(this.db, close);
+  }
+
+  private closeDeadItem(by: Agent, it: Item, outcome: Outcome, words: string | null): void {
+    this.closeItems(`id = ? AND kind <> 'owner.message'`, [it.id], outcome, `closed by ${by.address} for ${it.recipient}${words ? `: ${words}` : ""} (it died: ${it.note ?? "?"})`);
+  }
+
+  closeDeadFiltered(by: Agent, filter: { reason?: string; recipient?: string }, outcome: Outcome, note: string | null, dryRun = false) {
+    this.cosOnly(by);
+    if (!OUTCOMES.includes(outcome)) throw new EngineError("invalid", `outcome is one of ${OUTCOMES.join(", ")}`);
+    const reason = filter.reason;
+    const recipient = filter.recipient?.trim();
+    if (reason !== undefined && !reason.trim()) throw new EngineError("invalid", "reason cannot be blank");
+    if (!reason && !recipient) throw new EngineError("invalid", "close needs an id, reason or recipient");
+    const select = () => {
+      const matches = this.deadLetters().filter((it) => {
+        if (recipient && !(recipient.endsWith(":") ? it.recipient.startsWith(recipient) : it.recipient === recipient)) return false;
+        if (!reason || it.note === reason) return true;
+        const retired = retiredReason(it.recipient);
+        return reason === "holder_retired" && (it.note === retired || (!!it.note?.startsWith("CoS: ") && it.note.endsWith(`(it died: ${retired})`)));
+      });
+      const letters = matches.filter((it) => it.kind !== "owner.message");
+      return { letters, count: letters.length, sample: letters.slice(0, 5).map((it) => it.id), skipped: matches.length - letters.length };
+    };
+    if (dryRun) {
+      const { count, sample, skipped } = select();
+      return { count, sample, skipped };
+    }
+    return tx(this.db, () => {
+      const { letters, count, sample, skipped } = select();
+      const words = note?.trim().slice(0, 2000) || null;
+      for (const it of letters) this.closeDeadItem(by, it, outcome, words);
+      this.deadCloseNotices(letters, by.address, `the CoS closed them as ${outcome}${words ? ` (${words})` : ""}`);
+      if (count) this.ports.changed();
+      return { count, sample, skipped };
     });
+  }
+
+  private deadCloseNotices(letters: Item[], by: string, reason: string, hourly = false): void {
+    const groups = new Map<string, Item[]>();
+    for (const it of letters) {
+      const group = groups.get(it.sender);
+      if (group) group.push(it);
+      else groups.set(it.sender, [it]);
+    }
+    for (const [recipient, group] of groups) {
+      if (!this.liveAt(recipient)) continue;
+      const titles = group.slice(0, 3).map((it) => {
+        const title = this.importPreview(it.id, 100) ?? it.body.replace(/\s+/g, " ").trim().slice(0, 100);
+        return `- ${it.id} to ${it.recipient}: ${JSON.stringify(title || it.kind)}`;
+      });
+      const actionable = hourly && group.some((it) => {
+        const entry = this.db.prepare(`SELECT severity, needs_reply FROM inbox_entries WHERE item_id = ?`).get(it.id) as
+          { severity: string; needs_reply: number } | undefined;
+        return entry ? entry.severity === "ACTION" || entry.needs_reply === 1
+          : it.needsAck || it.kind === "alarm" || it.kind === "decision.new";
+      });
+      this.put({
+        recipient, sender: by, kind: "notice", body: `${group.length} of your letters closed: ${reason}.\n${titles.join("\n")}`,
+        key: `${DEAD_CLOSE_NOTICE}batch:${hex(6)}`, needsAck: false, policy: { severity: actionable ? "ACTION" : "INFO" },
+      });
+    }
   }
 
   /** The CoS puts a dead letter on the owner's board with its note: the only way a new one reaches the board. */
@@ -2070,17 +2191,19 @@ export class Engine {
     this.db.prepare(`INSERT INTO cursors (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`).run(name, value);
   }
 
-  /**
-   * The dead-letter wake (from tick): at most once per DLQ_WAKE_MS, one info item to the CoS listing the
-   * dead letters new since the last wake, only when there are some. Without a live CoS the cursor stays, so the next
-   * CoS hears them. Returns the item it sent, if any.
-   */
   dlqWake(): Item | null {
     const t = this.now();
     const checked = this.cursor("dlq.checked_at");
     if (checked !== null && t - checked < DLQ_WAKE_MS) return null;
     return tx(this.db, () => {
       this.setCursor("dlq.checked_at", t);
+      const retired = this.db.prepare(`SELECT * FROM items WHERE state = 'closed' AND outcome = 'superseded' AND note = ?
+        AND dead_seq > ? ORDER BY dead_seq`).all(RETIRED_THREAD_CLOSE, this.cursor("dlq.retired_seq") ?? 0) as ItemRow[];
+      if (retired.length) {
+        this.deadCloseNotices(retired.map(toItem), "orchestrator", "their recipient threads retired", true);
+        this.setCursor("dlq.retired_seq", retired.at(-1)!.dead_seq!);
+        this.ports.changed();
+      }
       if (!this.agentByAddress("cos")) return null;
       const seen = this.cursor("dlq.seq") ?? 0;
       const rows = (this.db.prepare(`SELECT * FROM items WHERE state = 'dead' AND on_board = 0 AND dead_seq > ? ORDER BY dead_seq`).all(seen) as ItemRow[]);
@@ -2093,7 +2216,7 @@ export class Engine {
         sender: "orchestrator",
         kind: "notice",
         ref: null,
-        body: `${rows.length} new dead letter${rows.length === 1 ? "" : "s"} since the last check:\n${[...shown, ...more].join("\n")}\nFor each: orch_dead_letters(action=resend | reroute (to) | close (outcome) | escalate (note, puts it on ${this.owner.name}'s board)).`,
+        body: `${rows.length} new dead letter${rows.length === 1 ? "" : "s"} since the last check:\n${[...shown, ...more].join("\n")}\nUse orch_dead_letters to resend, re-route, close or escalate. Close takes an id or filters (reason and/or recipient), with dry_run to preview.`,
         key: `dlq-wake:${last}`,
         needsAck: false,
       });
@@ -2108,11 +2231,20 @@ export class Engine {
     const body = text.trim();
     if (!body) throw new EngineError("invalid", "empty message");
     if (body.length > 4000) throw new EngineError("invalid", "a message is at most 4000 characters");
-    const { copies } = this.route(from, to);
     return tx(this.db, () => {
+      const { copies, retired } = this.route(from, to);
       const retry = key ? this.db.prepare(`SELECT 1 FROM items WHERE sender = ? AND send_key = ?`).get(from.address, key) : null;
       const it = this.put({ recipient: to, sender: from.address, kind: "message", ref, body, key, needsAck: true });
       if (!retry && this.settings.batchInbox) this.batch.policy(it.id, policy);
+      if (retired) {
+        if (retry) return it;
+        if (retired.retirement_kind === "cleared") this.dead(it, clearedReason(to));
+        else {
+          this.closeRetiredMail(retired.thread_id, it.id);
+          this.ports.changed();
+        }
+        return this.item(it.id)!;
+      }
       if (!retry && from.role === "cos" && to.startsWith("lead:") && ref && this.item(ref)?.kind === "owner.cos") {
         const prior = this.db.prepare("SELECT message FROM cos_followups WHERE owner_ref=? AND lead=?").get(ref, to) as { message: string } | undefined;
         if (prior) this.db.prepare("UPDATE cos_followups SET message=?, result=NULL, remind_at=? WHERE message=?").run(it.id, this.now() + WAIT_NUDGE_MS, prior.message);
@@ -5109,12 +5241,6 @@ export class Engine {
     this.boardAdd("notice", "person", slug, `${slug} ${held ? "on hold" : "resumed"}`, held ? "Its mail waits and its lead can't start threads until you resume it." : "", null);
   }
 
-  /**
-   * Archive a project (the owner, or the CoS on the owner's word): the work is done and handed off. Its lead and threads
-   * are retired, the mail still waiting for them is closed (not dead letters: nobody should resend it), its PR waits are
-   * closed and its cards still waiting for an answer are withdrawn. Deliverables and outputs stay. Returns the retired
-   * threads; the server's bb step decides which of them bb may archive. Starting its lead again brings the project back.
-   */
   archiveProject(slug: string, by: "person" | "cos" = "person"): { threadIds: string[] } {
     return tx(this.db, () => {
       const p = this.project(slug);
@@ -5126,12 +5252,16 @@ export class Engine {
       for (const w of waits) this.db.prepare(`UPDATE waits SET closed_at = ?, outcome = 'dropped' WHERE id = ?`).run(this.now(), w.id);
       for (const a of agents) {
         this.dropRoleToolsNotices(a);
-        this.closeItems(`recipient = ?`, [a.address], "superseded", note);
-        this.db.prepare(`UPDATE agents SET retired_at = ? WHERE thread_id = ? AND retired_at IS NULL`).run(this.now(), a.threadId);
-        this.event({ kind: "retire", project: a.project, address: a.address, threadId: a.threadId });
+        this.recordRetirement(a, this.now(), "explicit");
+        if (a.role === "thread") this.closeRetiredMail(a.threadId);
+        this.closeItems(`recipient = ? AND kind <> 'owner.message'`, [a.address], "superseded", note);
       }
-      // the cards its own agents asked; a card the CoS asked about the project is the CoS's to settle
-      const ours = (addr: string) => addr === `lead:${slug}` || addr.startsWith(`thread:${slug}:`);
+      const lead = `lead:${slug}`;
+      const worker = `thread:${slug}:`;
+      const direct = this.db.prepare(`SELECT * FROM items WHERE kind = 'owner.message' AND state IN ('pending','queued','delivered')
+        AND (recipient = ? OR substr(recipient, 1, ?) = ?)`).all(lead, worker.length, worker) as ItemRow[];
+      for (const row of direct) this.dead(toItem(row), "project archived before its lead answered the owner's direct message");
+      const ours = (addr: string) => addr === lead || addr.startsWith(worker);
       const open = (this.db.prepare(`SELECT id, asker, origin FROM decisions WHERE state IN ('open','asked')`).all() as { id: string; asker: string; origin: string }[]).filter(
         (r) => ours(r.asker) || ours(r.origin),
       );
@@ -5575,9 +5705,11 @@ export class Engine {
    * for the project page), or the owner has read the thread since its last report. The role is retired; the caller then archives the thread
    * and its handoff predecessors.
    */
-  resolve(lead: Agent, to: string, facts: { prMerged: boolean; prClosed?: boolean; lastReadAt: number | null; worktree?: Verdict; handedOff?: HandedOffIn | null }): string {
+  resolve(lead: Agent, to: string, facts: { holder: string | null; prMerged: boolean; prClosed?: boolean; lastReadAt: number | null; worktree?: Verdict; handedOff?: HandedOffIn | null }): string {
     if (lead.role !== "lead") throw new EngineError("forbidden", "only a lead resolves threads");
+    const holderChanged = () => new EngineError("conflict", `${to}'s holder changed while resolving it. Check the current thread before trying again.`);
     const t = this.agentByAddress(to);
+    if ((t?.threadId ?? null) !== facts.holder) throw holderChanged();
     if (!t) {
       // a retired address isn't "someone else's thread": say what happened to it
       const old = this.db.prepare(`SELECT thread_id, project, retired_at FROM agents WHERE address = ? AND retired_at IS NOT NULL ORDER BY retired_at DESC LIMIT 1`).get(to) as
@@ -5614,6 +5746,7 @@ export class Engine {
       why = `${this.owner.name} has read its final report`;
     }
     tx(this.db, () => {
+      if (this.agentByAddress(to)?.threadId !== facts.holder) throw holderChanged();
       this.retire(t.threadId);
       this.event({ kind: "resolve", project: t.project, address: t.address, threadId: t.threadId, value: why, ...(off ? { ref: off.pr, note: off.owner } : {}) });
       if (off)
@@ -6573,10 +6706,7 @@ export class Engine {
       if (it.kind === "owner.cos") continue;
       const since = Math.max(a.idleAt, it.deliveredAt ?? 0);
       if (t - since < this.settings.resendMs) continue;
-      // a message whose sender has since sent this recipient newer mail that went out is that sender's old word: close it,
-      // don't resend it. The orchestrator's own messages (PR-bound answers coming back) are each their own work, never an
-      // older word
-      const newer = it.kind === "message" && it.sender !== "orchestrator" ? this.newerMail(it) : null;
+      const newer = this.newerMail(it);
       if (newer) {
         this.closeItems(`id = ?`, [it.id], "superseded", `Not resent: ${it.sender} sent ${it.recipient} newer mail since (${newer}), which went out`);
         continue;

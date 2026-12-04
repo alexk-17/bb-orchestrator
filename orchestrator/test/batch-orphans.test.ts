@@ -1,8 +1,3 @@
-// Mail no live agent can take (2026-11-17). Just after the batched inbox was switched on, nine wakes sat pending for
-// good: their recipients were retired, or addresses no agent ever held, and flush only wakes a live idle agent. Such
-// mail must become a dead letter for the CoS, leave the unread and take its wake with it. A retired holder's mail dies
-// at once; an address nobody holds yet may be a lead or CoS about to register, so its mail waits a day for one first.
-// A stopped agent still holds its address, so its mail and wake wait for it; a live agent's wake is unchanged.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -28,18 +23,15 @@ function world(batchInbox: boolean) {
   const alpha = e.register("T-a", "lead", "alpha");
   e.register("T-b", "lead", "beta");
   for (const t of ["T-cos", "T-a", "T-b"]) e.setStatus(t, "idle");
-  /** Mail left from before this sweep, `age` old: written straight to the table, as the live install has it. */
   const legacy = (id: string, recipient: string, state: "pending" | "delivered", age = 0) =>
     db
       .prepare(`INSERT INTO items (id, recipient, sender, kind, body, needs_ack, state, attempts, created_at, delivered_at) VALUES (?, ?, 'lead:alpha', 'message', 'old', 1, ?, ?, ?, ?)`)
       .run(id, recipient, state, state === "delivered" ? 1 : 0, clock.t - age, state === "delivered" ? clock.t - age : null);
-  /** A retirement from before this sweep: the role is retired, its delivered mail left as it was. */
   const retiredBefore = (threadId: string) => db.prepare(`UPDATE agents SET retired_at = ? WHERE thread_id = ?`).run(clock.t, threadId);
   const state = (id: string) => e.items(500).find((i) => i.id === id)!.state;
   const entry = (id: string) => (db.prepare(`SELECT acked_at FROM inbox_entries WHERE item_id = ?`).get(id) as { acked_at: number | null } | undefined)?.acked_at;
   const wake = (recipient: string) => (db.prepare(`SELECT state FROM inbox_wakes WHERE recipient = ?`).get(recipient) as { state: string } | undefined)?.state ?? null;
   const woke = (threadId: string) => sent.filter((x) => x.threadId === threadId && x.item.id.startsWith("wake:")).length;
-  /** The server's pass: tick, then flush. */
   const pass = async (n = 1) => {
     for (let i = 0; i < n; i++) {
       clock.t += 3000;
@@ -53,9 +45,9 @@ function world(batchInbox: boolean) {
 test("batched: mail to a never-held address past the grace, and fresh mail to a retired one, is a dead letter for the CoS, its entry closes, no wake stays", async () => {
   const w = world(true);
   w.legacy("i-nobody", "thread:gamma:1", "pending", 2 * UNHELD_GRACE_MS);
-  w.legacy("i-retired", "lead:beta", "delivered"); // just sent: a retired holder's mail doesn't wait
+  w.legacy("i-retired", "lead:beta", "delivered");
   w.retiredBefore("T-b");
-  await w.e.flush(); // the backfill indexes them and each gets a wake, as on the live install
+  await w.e.flush();
   assert.equal(w.wake("thread:gamma:1"), "pending", "precondition: a wake nobody can take");
   assert.equal(w.wake("lead:beta"), "pending");
   const live = w.e.send(w.cos, w.alpha.address, "status?", null);

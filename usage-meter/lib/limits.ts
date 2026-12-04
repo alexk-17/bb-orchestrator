@@ -1,5 +1,7 @@
 import type { UsageState, UsageWindow } from "../server";
 
+export const POOL_POLL_MS = 5 * 60_000;
+
 export const PLUGIN_ID = "usage-meter";
 export const PANEL_PATH = "usage";
 export const PANEL_URL = `/plugins/${PLUGIN_ID}/${PANEL_PATH}`;

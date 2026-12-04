@@ -9,7 +9,7 @@ export const SECTIONS: readonly SectionDef[] = [
   { title: "Session management", keys: ["cosContextWindow", "stewardContextWindow", "leadContextWindow", "threadContextWindow", "cosCompactTokens"] },
   {
     title: "Starting agents",
-    keys: ["leadProvider", "leadModel", "leadReasoning", "cosProvider", "cosModel", "cosReasoning", "stewardProvider", "stewardModel", "stewardReasoning", "threadProvider", "threadModel", "threadReasoning"],
+    keys: ["leadProvider", "leadModel", "leadReasoning", "cosProvider", "cosModel", "cosReasoning", "stewardProvider", "stewardModel", "stewardReasoning", "threadProvider", "threadModel", "threadReasoning", "threadPermissionMode", "threadPermissionProviders"],
   },
   { title: "Mail and inbox", keys: ["escalateMinutes", "batchInbox", "inboxDebounceMs", "inboxGapMs", "inboxSteerAfterMs", "resendMinutes", "integrationRoutes"] },
   { title: "Host alarms", keys: ["diskPct", "swapPct", "memPct", "cpuPct", "sustainSeconds", "sampleSeconds", "diskPath"] },

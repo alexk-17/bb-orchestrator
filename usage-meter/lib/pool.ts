@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import { abortable } from "./abort.ts";
 import { routingOrder } from "./limits.ts";
 
 export const usageWindow = z.object({
@@ -9,6 +10,7 @@ export const usageWindow = z.object({
 });
 
 const poolWindow = usageWindow.extend({
+  id: z.string().optional(),
   kind: z.string().optional(),
   model: z.string().nullable().optional(),
 });
@@ -22,7 +24,9 @@ const accountStatus = z.object({
   kind: z.enum(["oauth", "api-key"]),
   label: z.string(),
   email: z.string().nullish(),
+  observedAt: z.number().nullish(),
   limitWindows: z.array(z.object({
+    slot: z.string().optional(),
     windowMinutes: z.number().nullable(),
     utilization: z.number().nullable(),
     status: z.string().nullable(),
@@ -56,6 +60,7 @@ const poolList = z.object({
 });
 
 const poolUsage = z.object({
+  observedAt: z.number().nullish(),
   accountKey: z.string().nullable().default(null),
   usage: z.object({
     status: z.string(),
@@ -69,7 +74,7 @@ const poolConfig = z.object({
   switchThreshold: z.number().min(0).max(1),
 });
 
-const account = accountStatus.omit({ email: true }).extend({
+const account = accountStatus.omit({ email: true, observedAt: true }).extend({
   planLabel: z.string().nullable(),
   current: z.boolean(),
   windows: z.array(poolWindow).nullable(),
@@ -100,65 +105,93 @@ export const CLAUDE_PROVIDER_ID = "claude-code";
 type PluginReads = Pick<BbPluginApi["sdk"]["plugins"], "callRpc" | "list">;
 type Login = { accountKey: string | null; planLabel: string | null };
 
+type CachedAccount = Omit<PoolAccount, "current"> & { accountKey: string | null };
+type CachedSnapshot = Omit<PoolSnapshot, "accounts"> & { accounts: CachedAccount[] };
+export type CachedPool =
+  | { status: "off" }
+  | { status: "unavailable"; snapshot: CachedSnapshot | null }
+  | { status: "on"; snapshot: CachedSnapshot };
+
+export function poolForLogin(pool: CachedPool | null, login: Login): PoolState {
+  if (pool?.status === "off") return pool;
+  if (!pool?.snapshot) return { status: "unavailable", snapshot: null };
+  const accounts = pool.snapshot.accounts.map(({ accountKey, ...row }) => ({
+    ...row,
+    current: row.provider === "claude" && accountKey !== null &&
+      accountKey === login.accountKey && row.planLabel === login.planLabel,
+  }));
+  return { status: pool.status, snapshot: { ...pool.snapshot, accounts } };
+}
+
 export async function readPool(
   plugins: PluginReads,
-  login: Login,
-  previous: PoolState | null,
-  loginChanged: boolean,
+  previous: CachedPool | null,
+  signal: AbortSignal,
   now: () => Date = () => new Date(),
-): Promise<PoolState> {
-  const call = <T>(method: string, input: Parameters<PluginReads["callRpc"]>[0]["input"], outputSchema: z.ZodType<T>) =>
-    plugins.callRpc({ pluginId: POOL_ID, method, input, outputSchema });
+): Promise<CachedPool> {
+  const call = <T>(method: string, input: Parameters<PluginReads["callRpc"]>[0]["input"], outputSchema: z.ZodType<T>) => {
+    signal.throwIfAborted();
+    return abortable(plugins.callRpc({ pluginId: POOL_ID, method, input, outputSchema, signal }), signal);
+  };
+  const previousSnapshot = previous?.status === "off" ? null : previous?.snapshot ?? null;
 
   try {
-    const [list, status, config] = await Promise.all([
+    const [list, initial, config] = await Promise.all([
       call("provider-usage.v1.listResources", {}, poolList),
       call("status.get", null, poolStatus),
       call("config.get", null, poolConfig),
     ]);
     const resources = new Map(list.resources.map((resource) => [resource.id, resource]));
-    const previousSnapshot = previous?.status === "off" ? null : previous?.snapshot;
+    const usage = new Map(await Promise.all(initial.accounts.map(async ({ id, kind }) => {
+      const result = kind === "oauth" && resources.has(id)
+        ? await call("provider-usage.v1.getResource", { resourceId: id, refresh: false }, poolUsage).catch(() => null)
+        : null;
+      return [id, result] as const;
+    })));
+    signal.throwIfAborted();
+    const newer = initial.accounts.some(({ id, observedAt }) =>
+      (usage.get(id)?.observedAt ?? -1) > (observedAt ?? -1));
+    const status = newer ? await call("status.get", null, poolStatus) : initial;
     const lastAccounts = new Map(previousSnapshot?.accounts.map((row) => [row.id, row]));
-    const readAt = now().toISOString();
-    const accounts = await Promise.all(status.accounts.map(async ({ email, ...row }): Promise<PoolAccount> => {
+    const accounts = status.accounts.map(({ email, observedAt: _observedAt, ...row }): CachedAccount => {
       const resource = resources.get(row.id);
       const label = resource?.label ?? email ?? row.label;
       if (row.kind === "api-key") {
-        return { ...row, label, planLabel: null, current: false, windows: null, usageReadAt: null, usageStale: false };
+        return { ...row, label, planLabel: null, accountKey: null, windows: null, usageReadAt: null, usageStale: false };
       }
-      const result = resource
-        ? await call("provider-usage.v1.getResource", { resourceId: row.id, refresh: false }, poolUsage).catch(() => null)
-        : null;
+      const result = usage.get(row.id);
       if (result?.usage.status !== "ok") {
         const last = lastAccounts.get(row.id);
         return {
           ...row, label,
           planLabel: last?.planLabel ?? result?.usage.planLabel ?? null,
-          current: !loginChanged && last?.current === true,
+          accountKey: last?.accountKey ?? null,
           windows: last?.windows ?? null,
           usageReadAt: last?.usageReadAt ?? null,
           usageStale: true,
         };
       }
-      const planLabel = result.usage.planLabel ?? null;
-      // Claude logins on different plans can share an account key.
-      const current = row.provider === "claude" && login.accountKey !== null &&
-        (result.accountKey ?? resource?.accountKey) === login.accountKey && planLabel === login.planLabel;
-      return { ...row, label, planLabel, current, windows: result.usage.windows ?? [], usageReadAt: readAt, usageStale: false };
-    }));
+      const observed = result.observedAt == null ? null : new Date(result.observedAt);
+      return {
+        ...row, label,
+        planLabel: result.usage.planLabel ?? null,
+        accountKey: result.accountKey ?? resource?.accountKey ?? null,
+        windows: result.usage.windows ?? [],
+        usageReadAt: observed && Number.isFinite(observed.getTime()) ? observed.toISOString() : null,
+        usageStale: false,
+      };
+    });
     return {
       status: "on",
-      snapshot: { readAt, accounts: routingOrder(accounts), routing: status.routing, config },
+      snapshot: { readAt: now().toISOString(), accounts: routingOrder(accounts), routing: status.routing, config },
     };
   } catch {
-    const catalog = await plugins.list().catch(() => null);
+    signal.throwIfAborted();
+    const catalog = await abortable(plugins.list({ signal }), signal).catch(() => null);
+    signal.throwIfAborted();
     if (catalog && !catalog.plugins.some((plugin) => plugin.id === POOL_ID && plugin.enabled)) {
       return { status: "off" };
     }
-    const snapshot = previous && previous.status !== "off" ? previous.snapshot : null;
-    const kept = snapshot && loginChanged
-      ? { ...snapshot, accounts: snapshot.accounts.map((row) => ({ ...row, current: false })) }
-      : snapshot;
-    return { status: "unavailable", snapshot: kept };
+    return { status: "unavailable", snapshot: previousSnapshot };
   }
 }

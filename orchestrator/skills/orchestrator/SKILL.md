@@ -108,9 +108,13 @@ from the app's Needs you page, and write to a lead only from its Projects row (a
   change is logged on the board as the CoS's and the lead gets a notice. Leads hear once a day about a task whose PRs
   all merged and deliverables are approved but whose live threads have idled over a day: resolve them or mark the
   step done.
-- **The CoS manages the dead letters.** An hourly notice lists the new ones; `orch_dead_letters` lists them all and
-  resends, re-routes (`to`), closes (`outcome`, the sender is told) or escalates one (`note`) to the owner's board.
-  Only escalated ones reach the board.
+- **The CoS manages the dead letters.** An hourly notice lists new ones. Use `orch_dead_letters` to list them or
+  resend, re-route, close or escalate one by id. Close also takes `reason` (such as `holder_retired`),
+  `recipient` (an exact address or a prefix ending in a colon), or both. Use `dry_run` to preview the count and sample
+  IDs. A bulk close applies one outcome and note, sends one notice per sender, and reports skipped owner direct
+  messages, which the CoS may resend or escalate. Mail to worker threads retired by the orchestrator closes automatically.
+  The hourly summary wakes a sender when a closed letter was actionable or needed a reply. Mail to a worker bb reports
+  missing or archived stays with the CoS for resend when it returns. Escalation puts a dead letter on the owner's board.
 - **The CoS can create projects and start leads.** `orch_new_project(brief)` writes the project folder (PROJECT.md and
   the project record) and its row; the brief needs `slug`, `title`, `repo` (an existing absolute path; a URL alone is
   refused, nothing is cloned) and `goal`, with optional `repo_url`, `base`, `constraints`, `priority`. It refuses a

@@ -1,7 +1,3 @@
-// orch_resolve and orch_handoff against a fake bb host, through the real server entry. Requested 2026-11-14: resolve
-// archives a clean thread and refuses a dirty one with the reason (a branch merged locally, without a PR, counts);
-// a handoff hides its stopped predecessor at once, and resolving the successor archives both, predecessor first, so
-// the shared worktree goes only once.
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -147,6 +143,25 @@ test("a clean thread merged locally, with no PR and its report unread, is resolv
   assert.match(out, /Resolved thread:demo:1 \(its branch is in main/);
   assert.deepEqual(h.rec.archived, ["T-w"]);
   assert.equal(h.roleOf("T-w"), false);
+});
+
+test("role clear leaves a running worker's waiting mail and later sends as dead letters", async () => {
+  const h = await host();
+  const to = "thread:demo:1";
+  h.threads.get("T-w")!.status = "active";
+  h.pre.setStatus("T-w", "active");
+  const waiting = h.pre.send(h.pre.agentByThread("T-lead")!, to, "Waiting work", null, null, { severity: "INFO" });
+  const cleared = await h.cli(["role", "clear", "T-w"], null);
+  assert.match(cleared.stdout, /cleared T-w/);
+  assert.equal(h.roleOf("T-w"), false);
+  assert.equal(h.threads.get("T-w")!.status, "active");
+  assert.deepEqual(h.rec.stopped, []);
+  assert.deepEqual(h.rec.archived, []);
+  assert.match(await h.call("orch_send", { to, text: "Later work" }), /CoS's dead letters/);
+  const letters = h.pre.deadLetters().filter((item) => item.recipient === to);
+  assert.deepEqual(new Set(letters.map((item) => item.body)), new Set(["Waiting work", "Later work"]));
+  assert.ok(letters.every((item) => item.outcome === null && item.note?.endsWith("(its role was cleared)")));
+  assert.ok(letters.some((item) => item.id === waiting.id));
 });
 
 test("untracked handoff-*.md and report.md don't block resolve; archiving keeps copies of them and of outputs recorded in the worktree", async () => {

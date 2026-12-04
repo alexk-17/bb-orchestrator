@@ -235,6 +235,70 @@ async function server({ batchInbox = true, pluginHooks = true }: { batchInbox?: 
 
 const touched = (calls: { op: string; threadId: string }[], op: string) => calls.filter((c) => c.op === op).map((c) => c.threadId);
 
+test("resolve refuses to retire a successor that takes over while the predecessor is being checked", async () => {
+  const s = await server();
+  const to = "thread:demo:1";
+  const lead = s.engine.agentByThread("T-lead")!;
+  s.threads.get("T-kid1")!.environmentId = null;
+  let mailId: string | undefined;
+  s.hooks.get = (id) => {
+    if (id !== "T-kid1" || mailId) return;
+    s.engine.takeOver(id, "T-next", "test handoff");
+    mailId = s.engine.send(lead, to, "Follow up after the handoff", null, null, { severity: "INFO" }).id;
+  };
+  const result = await s.call("orch_resolve", { to, handed_off: { owner: "Morgan", pr: "https://github.com/example/demo/pull/10" } }, "T-lead");
+  assert.equal(result.ok, false);
+  assert.match(result.text, /holder changed while resolving/);
+  assert.equal(s.engine.agentByAddress(to)!.threadId, "T-next");
+  assert.equal(s.engine.items().find((i) => i.id === mailId)?.state, "pending");
+  assert.deepEqual(touched(s.calls, "archive"), []);
+});
+
+test("a stale startup archive lookup preserves work for the worker that has already returned", async () => {
+  const s = await server();
+  const role = s.engine.agentByThread("T-kid1")!;
+  const lead = s.engine.agentByThread("T-lead")!;
+  const worker = s.threads.get(role.threadId)!;
+  const mail = s.engine.send(lead, role.address, "Work to resume", null, null, { severity: "INFO" });
+  worker.archivedAt = 1;
+  s.hooks.get = (id) => {
+    if (id !== "T-kid2") return;
+    s.hooks.get = undefined;
+    worker.archivedAt = null;
+    worker.status = "active";
+    s.handlers.get("thread.active")!({ thread: worker });
+  };
+  await restart(s);
+  assert.equal(worker.status, "active");
+  assert.equal(s.engine.agentByThread(role.threadId), null);
+  assert.equal(s.engine.deadLetters().find((item) => item.id === mail.id)?.state, "dead");
+  s.handlers.get("thread.idle")!({ thread: worker });
+  assert.equal(s.engine.agentByAddress(role.address)!.threadId, role.threadId);
+  const resend = await s.call("orch_dead_letters", { action: "resend", id: mail.id }, "T-cos");
+  assert.equal(resend.ok, true, resend.text);
+  const inbox = await s.call("orch_inbox", {}, role.threadId);
+  assert.match(inbox.text, /Work to resume/);
+});
+
+test("dead-letter previews run with another writer holding the database", async () => {
+  const s = await server({ batchInbox: false });
+  const mail = s.engine.send(s.engine.agentByAddress("cos")!, "lead:demo", "Review the report", null);
+  s.db.prepare("UPDATE items SET state = 'dead' WHERE id = ?").run(mail.id);
+  const writer = new DatabaseSync(join(s.root, "data.db"));
+  writer.exec("BEGIN IMMEDIATE");
+  try {
+    for (const selector of [{ id: mail.id }, { recipient: "lead:demo" }]) {
+      const result = await s.call("orch_dead_letters", { action: "close", ...selector, dry_run: true }, "T-cos");
+      assert.equal(result.ok, true, result.text);
+      assert.match(result.text, /Would close 1/);
+    }
+    assert.equal(s.engine.deadLetters()[0]!.id, mail.id);
+    assert.deepEqual(s.sends, []);
+  } finally {
+    writer.close();
+  }
+});
+
 test("a move is refused without a fresh handoff file, while the lead is mid-turn, or on hold; nothing is started or stopped", async () => {
   const s = await server();
   let r = await s.move("T-lead");

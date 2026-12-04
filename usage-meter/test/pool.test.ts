@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readPool, type PoolAccount } from "../lib/pool.ts";
+import { poolForLogin, readPool, type PoolAccount, type CachedPool } from "../lib/pool.ts";
 import { accountState, providerState, routingAccount, rowWindows } from "../lib/pool-view.ts";
 import { barOf } from "../lib/limits.ts";
 
@@ -110,10 +110,13 @@ test("back times use the last binding account window and the first returning acc
 });
 
 const login = { accountKey: "example-key", planLabel: "Max" };
+const observedAt = now.getTime();
+const read = (plugins: Parameters<typeof readPool>[0], previous: CachedPool | null = null, clock = () => now) =>
+  readPool(plugins, previous, new AbortController().signal, clock);
 
 function mockPool(options: {
   empty?: boolean; failing?: boolean; enabled?: boolean; installed?: boolean;
-  failedResource?: "throw" | "error"; oldConfig?: boolean; emptyUsage?: boolean;
+  failedResource?: "throw" | "error"; oldConfig?: boolean; emptyUsage?: boolean; resourceObservedAt?: number;
 } = {}) {
   type Plugins = Parameters<typeof readPool>[0];
   const resources = options.empty ? [] : [
@@ -122,6 +125,7 @@ function mockPool(options: {
     { id: "other-plan", providerId: "claude-code", label: "other@example.com", accountKey: login.accountKey },
     { id: "removed", providerId: "claude-code", label: "removed@example.com", accountKey: null },
   ];
+  let statusReads = 0;
   const plugins = {
     callRpc: (async ({ pluginId, method, input, outputSchema }) => {
       assert.equal(pluginId, "account-pool");
@@ -131,14 +135,23 @@ function mockPool(options: {
           if (options.failing) throw new Error("RPC unavailable");
           result = { resources };
           break;
-        case "status.get":
+        case "status.get": {
+          const refreshed = ++statusReads > 1;
+          const staleQuota = !refreshed && (options.resourceObservedAt ?? 0) > observedAt;
           result = { routing: { claude: true, codex: false }, accounts: options.empty ? [] : [
-            row("other-plan"),
-            row("claude", { label: "Subscription", priority: 10, inFlight: 2 }),
-            row("codex", { provider: "codex", status: "exhausted", priority: 5, inFlight: 4 }),
+            { ...row("other-plan"), observedAt },
+            {
+              ...row("claude", { label: "Subscription", priority: 10, inFlight: 2 }),
+              observedAt: refreshed ? observedAt + 1 : observedAt,
+              status: staleQuota ? "exhausted" : "ready",
+              extraUsage: { status: "allowed" },
+              limitWindows: [{ ...quota(10_080, staleQuota ? 1 : 0.799, null, staleQuota ? "rejected" : null), slot: "secondary" }],
+            },
+            { ...row("codex", { provider: "codex", status: "exhausted", priority: 5, inFlight: 4 }), observedAt },
             row("api", { kind: "api-key", label: "Build key", priority: 40 }),
           ] };
           break;
+        }
         case "config.get":
           result = options.oldConfig ? { switchThreshold: priority.switchThreshold } : priority;
           break;
@@ -152,7 +165,13 @@ function mockPool(options: {
             "other-plan": [week(57)],
           };
           assert.ok(id in windowsById);
-          result = { usage: {
+          if (id === "claude" && options.resourceObservedAt !== undefined) {
+            result = { observedAt: options.resourceObservedAt, usage: { status: "ok", planLabel: "Max",
+              windows: [{ ...week(80), id: "secondary", kind: "weekly" }],
+            } };
+            break;
+          }
+          result = { observedAt, usage: {
             status: id === "claude" && options.failedResource === "error" ? "error" : "ok",
             planLabel: id === "other-plan" ? "Ultra" : "Max",
             windows: windowsById[id],
@@ -168,13 +187,14 @@ function mockPool(options: {
       plugins: options.installed === false ? [] : [{ id: "account-pool", enabled: options.enabled ?? true }],
     })) as Plugins["list"],
   };
-  return plugins;
+  return { ...plugins, statusReads: () => statusReads };
 }
 
 test("resources join status by id across Claude and Codex, and this login requires Claude and the same plan", async () => {
-  const pool = await readPool(mockPool(), login, null, false, () => now);
+  const pool = poolForLogin(await read(mockPool()), login);
   assert.equal(pool.status, "on");
   assert.deepEqual(pool.snapshot.config, priority);
+  assert.ok(pool.snapshot.accounts.every((account) => !("accountKey" in account)));
   assert.deepEqual(pool.snapshot.routing, { claude: true, codex: false });
   assert.deepEqual(pool.snapshot.accounts.map(({ provider, label, current, status, inFlight, windows }) => ({
     provider, label, current, status, inFlight, windows,
@@ -186,30 +206,28 @@ test("resources join status by id across Claude and Codex, and this login requir
   ]);
 });
 
-test("pool off clears the cached list, a failed read keeps its age, and a successful empty read replaces it", async () => {
-  const previous = await readPool(mockPool(), login, null, false, () => now);
+test("pool off clears the cache, a failed read keeps it, and a successful empty read replaces it", async () => {
+  const previous = await read(mockPool());
   assert.equal(previous.status, "on");
-  assert.deepEqual(await readPool(mockPool({ failing: true, installed: false }), login, previous, false), { status: "off" });
-  assert.deepEqual(await readPool(mockPool({ failing: true, enabled: false }), login, previous, false), { status: "off" });
-  assert.deepEqual(await readPool(mockPool({ failing: true }), login, null, false), { status: "unavailable", snapshot: null });
-  assert.deepEqual(await readPool(mockPool({ failing: true }), login, previous, false, () => at(14)), {
-    status: "unavailable", snapshot: previous.snapshot,
-  });
-  const changedLogin = await readPool(mockPool({ failing: true }), { ...login, planLabel: "Pro" }, previous, true);
+  assert.deepEqual(await read(mockPool({ failing: true, installed: false }), previous), { status: "off" });
+  assert.deepEqual(await read(mockPool({ failing: true, enabled: false }), previous), { status: "off" });
+  assert.deepEqual(await read(mockPool({ failing: true })), { status: "unavailable", snapshot: null });
+  const kept = await read(mockPool({ failing: true }), previous, () => at(14));
+  assert.deepEqual(kept, { status: "unavailable", snapshot: previous.snapshot });
+  const changedLogin = poolForLogin(kept, { ...login, planLabel: "Pro" });
   assert.equal(changedLogin.status, "unavailable");
   assert.ok(changedLogin.snapshot?.accounts.every((account) => !account.current));
-  const empty = await readPool(mockPool({ empty: true }), login, previous, false, () => at(14));
+  const empty = await read(mockPool({ empty: true }), previous, () => at(14));
   assert.equal(empty.status, "on");
   assert.equal(empty.snapshot.readAt, at(14).toISOString());
   assert.deepEqual(empty.snapshot.accounts, []);
 });
 
-
 test("a failed resource keeps only its last good usage and cannot gain routing", async () => {
-  const first = await readPool(mockPool(), login, null, false, () => now);
+  const first = await read(mockPool());
   assert.equal(first.status, "on");
   for (const failure of ["throw", "error"] as const) {
-    const next = await readPool(mockPool({ failedResource: failure }), login, first, false, () => at(14));
+    const next = poolForLogin(await read(mockPool({ failedResource: failure }), first, () => at(14)), login);
     assert.equal(next.status, "on");
     assert.equal(next.snapshot.readAt, at(14).toISOString());
     const claude = next.snapshot.accounts.find((account) => account.id === "claude");
@@ -219,23 +237,42 @@ test("a failed resource keeps only its last good usage and cannot gain routing",
     assert.equal(routingAccount(next.snapshot.accounts, true, priority, now)?.id, "other-plan");
   }
 
-  const unavailable = await readPool(mockPool({ failedResource: "throw" }), login, null, false, () => now);
+  const unavailable = poolForLogin(await read(mockPool({ failedResource: "throw" })), login);
   assert.equal(unavailable.status, "on");
   const missing = unavailable.snapshot.accounts.find((account) => account.id === "claude");
   assert.equal(missing?.windows, null);
   assert.equal(missing.usageReadAt, null);
   assert.equal(routingAccount(unavailable.snapshot.accounts, true, priority, now)?.id, "other-plan");
 
-  const empty = await readPool(mockPool({ emptyUsage: true }), login, first, false, () => at(14));
+  const empty = poolForLogin(await read(mockPool({ emptyUsage: true }), first, () => at(14)), login);
   assert.equal(empty.status, "on");
   const measured = empty.snapshot.accounts.find((account) => account.id === "claude");
   assert.deepEqual(measured?.windows, []);
-  assert.equal(measured.usageReadAt, at(14).toISOString());
+  assert.equal(measured.usageReadAt, now.toISOString());
+  assert.equal(empty.snapshot.readAt, at(14).toISOString());
   assert.equal(routingAccount(empty.snapshot.accounts, true, priority, now)?.id, "claude");
 });
 
 test("older pool config uses the sequential default", async () => {
-  const pool = await readPool(mockPool({ oldConfig: true }), login, null, false, () => now);
+  const pool = await read(mockPool({ oldConfig: true }));
   assert.equal(pool.status, "on");
   assert.deepEqual(pool.snapshot.config, { ...priority, selectionMode: "sequential" });
+});
+
+test("a newer resource triggers one status reread and the ready 79.9% account wins despite displaying 80%", async () => {
+  const plugins = mockPool({ resourceObservedAt: observedAt + 1 });
+  const pool = poolForLogin(await read(plugins, null, () => at(14)), login);
+  assert.equal(pool.status, "on");
+  assert.equal(plugins.statusReads(), 2);
+  const claude = pool.snapshot.accounts.filter((row) => row.provider === "claude");
+  const selected = routingAccount(claude, true, priority, now);
+  assert.equal(selected?.id, "claude");
+  assert.equal(selected.status, "ready");
+  assert.equal(selected.limitWindows[0]?.utilization, 0.799);
+  assert.equal(selected.windows?.[0]?.usedPercent, 80);
+  assert.equal(selected.usageReadAt, new Date(observedAt + 1).toISOString());
+  assert.equal(providerState(claude, "claude", true, now).text, "3 of 3 available");
+  const older = mockPool({ resourceObservedAt: observedAt - 1 });
+  await read(older);
+  assert.equal(older.statusReads(), 1);
 });

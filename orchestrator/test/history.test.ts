@@ -115,7 +115,7 @@ test("resolve and archive end a bar with a mark, and the bar stays on the page",
   s.e.register("T-1", "thread", "demo", "T-lead");
   s.e.report(s.e.agentByThread("T-1")!, "Done", "merged locally", null);
   s.at(15);
-  s.e.resolve(s.lead, "thread:demo:1", { prMerged: false, lastReadAt: null, worktree: { clean: true, inBase: true, why: "in main" } as never });
+  s.e.resolve(s.lead, "thread:demo:1", { holder: "T-1", prMerged: false, lastReadAt: null, worktree: { clean: true, inBase: true, why: "in main" } as never });
   const row = s.e.projectHistory("demo").rows.find((r) => r.address === "thread:demo:1")!;
   assert.equal(row.live, false);
   assert.equal((row.holders[0]!.to! - T0) / MIN, 15);

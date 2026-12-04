@@ -65,6 +65,17 @@ pick from (Esc cancels it); the view button at the left of a pane's header chang
 - Each still opens from its link. To add a first board or set CodeRabbit up, open **Tools** and pick **Set up
   Multiplayer** or **Set up CodeRabbit**.
 
+## Dead letters
+
+- The CoS can list dead letters with `orch_dead_letters` and resend, re-route, escalate or close by `id`.
+- For bulk close, pass `action: "close"`, an `outcome`, and `reason`, `recipient`, or both. Use `holder_retired`
+  to match the stored retirement reason. Match one address with `thread:example:1` or a prefix with `thread:example:`.
+- Use `dry_run: true` to preview the count, sample IDs and skipped owner direct messages. Bulk close applies one outcome
+  and optional note and sends one notice per sender. The CoS may resend or escalate owner direct messages by ID.
+- An orchestrator retirement closes the worker's waiting mail as superseded. The hourly summary wakes the sender if any
+  closed letter was actionable or needed a reply. Mail to workers with a cleared role, or that bb reports missing or
+  archived, stays recoverable through the CoS.
+
 ## Requesting an owner action
 
 Leads, the CoS and the Steward file owner actions with `orch_owner_action` using a stable key and title. Worker threads ask their lead with `orch_ask` to file them.
@@ -97,6 +108,8 @@ Press **?** on the page for the full list.
 |---|---|---|
 | `ownerName` | empty | Your name, as agents say it. Empty: "the owner". |
 | `pushNeedsYou` | on | A desktop or web push when a card enters Needs you. |
+| `threadPermissionMode` | empty | The starting mode of threads the orchestrator spawns, for the listed providers. Later turns inherit it until it is changed on the thread. Messages already queued keep the mode they were queued at. Choose Accept Edits (`accept-edits`), Approve for me (`auto`), or Full Access (`full`). |
+| `threadPermissionProviders` | empty | Comma-separated provider IDs that use the starting permission mode. Empty applies it to all providers. |
 | `hiddenTabs` | empty | Tabs to hide, by id or label, comma-separated. |
 | `showGameBoy`, `showCloud` | off | Turn on Game Boy or Cloud (Tools). |
 | `linearApiKey`, `linearWorkspace` | empty | Optional Linear maps in Pathways, and Linear ids that link. |

@@ -1,5 +1,3 @@
-// Each events read costs the bb server real time, so the reader must stay correct
-// while reading as little as it can: incrementally, persisted, and stoppable.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -133,7 +131,10 @@ test("a stop during the first fill ends the reads at once and keeps what was rea
       events: {
         async list(args) {
           read.push(args.threadId);
-          if (read.length === 2) controller.abort();
+          if (read.length === 2) {
+            controller.abort();
+            return new Promise<never>(() => {});
+          }
           return [];
         },
       },
@@ -145,7 +146,7 @@ test("a stop during the first fill ends the reads at once and keeps what was rea
 
     const second = createUsageScanner({ ...options, threads: api });
     await second.scan();
-    assert.deepEqual(read.slice(2).sort(), ids.filter((id) => !read.slice(0, 2).includes(id)).sort());
+    assert.deepEqual(read.slice(2).sort(), ids.filter((id) => id !== read[0]).sort());
     second.close();
   } finally {
     fs.rmSync(root, { recursive: true, force: true });

@@ -39,7 +39,8 @@ test("the pane hands a [data-fits-pane] tab its height and scrolls nothing itsel
   assert.match(rule(panes, "[data-orch] [data-fits-pane]"), /flex: 1 1 auto;.*min-height: 0;/);
   assert.doesNotMatch(panes, /orch-pane__scroll:has\(/, "a has-selector on the pane's scroller restyles the pane on every keystroke");
   assert.match(src("app/projects.tsx"), /usePaneFits\(wide && listShown\)/);
-  assert.match(src("app/scope.tsx"), /usePaneFits\(wide \|\| fits\)/);
+  const scope = fn(src("app/scope.tsx"), "ScopeView");
+  assert.match(scope, /usePaneFits\(entries\.length > 0 && \(wide \|\| fits\)\);[\s\S]*if \(!q\.data\)[\s\S]*if \(entries\.length === 0\)/);
 });
 
 const earlyReturns = (view: string) => [...view.matchAll(/\n {2}if \((.*)\)\s*return\b/g)].map((m) => m[1]);

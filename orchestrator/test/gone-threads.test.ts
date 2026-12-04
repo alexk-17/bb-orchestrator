@@ -1,9 +1,3 @@
-// A stopped agent whose bb thread is gone (2026-11-19). The Steward found a thread listed as `stopped` for days although
-// bb answered 404 for it, live and archived. bb sends no archive event for a thread it no longer has, and the startup
-// reconcile skipped stopped agents and read any failed lookup as "no answer", so nothing ever retired it, and its waiting
-// mail waited forever. Why the rules matter: retiring is one-way (the mail becomes a dead letter), so only bb's clear
-// not-found counts, and only when seen twice, apart. A network error, a timeout or a bb that is restarting must never
-// retire anyone, nor must a bb that comes up answering "not found" for every thread.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -16,28 +10,31 @@ const NOT_FOUND = Object.assign(new Error("Thread not found"), { code: "thread_n
 function setup() {
   let clock = Date.parse("2026-11-19T01:00:00Z");
   const db = new DatabaseSync(":memory:");
+  const delivered: string[] = [];
   const e = new Engine(db as never, {
     now: () => clock,
-    deliver: async (): Promise<DeliverResult> => ({ delivery: "sent" }),
+    deliver: async (_threadId, _text, item): Promise<DeliverResult> => {
+      delivered.push(item.id);
+      return { delivery: "sent" };
+    },
     mirror: () => {},
     changed: () => {},
     log: () => {},
-  });
+  }, { batchInbox: false });
   e.register("T-cos", "cos", null);
   const lead = e.register("T-lead", "lead", "alpha");
   const t = e.register("T-gone", "thread", "alpha", "T-lead");
   e.setStatus(t.threadId, "stopped");
   const mail = e.send(lead, t.address, "Carry on with step 3 when you are started again.", null);
-  /** bb as the plugin sees it: `answer` decides what the stopped thread's lookup does; every other thread is there. */
-  let answer: () => unknown = () => {
+  let answer: () => { id: string; status: string } = () => {
     throw NOT_FOUND;
   };
   const get = async (threadId: string) => (threadId === t.threadId ? answer() : { id: threadId, status: "idle" });
-  const pass = () => lookThreads(e, e.agents(), get);
-  return { e, db, t, mail, pass, advance: (ms: number) => (clock += ms), bb: (f: () => unknown) => (answer = f) };
+  const pass = () => lookThreads(e, e.agentsToCheck(), get);
+  return { e, db, cos: e.agentByAddress("cos")!, t, mail, pass, delivered, advance: (ms: number) => (clock += ms), bb: (f: typeof answer) => (answer = f) };
 }
 
-test("a stopped agent bb answers 404 for, twice and apart, is retired as an archived one is, and its waiting mail is a dead letter", async () => {
+test("a worker found again after two 404s can receive its dead letters when the CoS resends them", async () => {
   const s = setup();
   await s.pass();
   assert.ok(s.e.agentByThread(s.t.threadId), "one not-found is only noted");
@@ -47,7 +44,17 @@ test("a stopped agent bb answers 404 for, twice and apart, is retired as an arch
   assert.equal(s.e.agentByAddress(s.t.address), null);
   const row = s.db.prepare(`SELECT kind, title FROM board WHERE ref = ? AND kind = 'archived'`).get(s.t.threadId) as { kind: string; title: string } | undefined;
   assert.match(row?.title ?? "", /thread:alpha:1 retired: bb no longer has its thread/, "the Board says why, with no Archive button (the thread is gone)");
-  assert.equal(s.e.items(50).find((i) => i.id === s.mail.id)?.state, "dead", "the mail it never got goes to the CoS as a dead letter");
+  const dead = s.e.deadLetters().find((i) => i.id === s.mail.id)!;
+  assert.match(dead.note!, /could not be found in bb/);
+  assert.equal(s.e.closeDeadFiltered(s.cos, { reason: "holder_retired" }, "superseded", null, true).count, 0);
+  assert.throws(() => s.e.resend(s.mail.id, "cos"), /no live agent/);
+  s.bb(() => ({ id: s.t.threadId, status: "idle" }));
+  await s.pass();
+  assert.equal(s.e.agentByAddress(s.t.address)!.threadId, s.t.threadId);
+  assert.equal(s.e.deadLetters().some((item) => item.id === s.mail.id), true);
+  s.e.resend(s.mail.id, "cos");
+  await s.e.flush();
+  assert.ok(s.delivered.includes(s.mail.id));
 });
 
 test("two not-founds too close together retire nobody: the second must come at least GONE_CONFIRM_MS after the first", async () => {
@@ -60,7 +67,7 @@ test("two not-founds too close together retire nobody: the second must come at l
 
 test("a network error, a timeout, a 5xx or a restarting bb never retires anyone, however long it lasts", async () => {
   const s = setup();
-  const failures: (() => unknown)[] = [
+  const failures: (() => never)[] = [
     () => {
       throw new TypeError("fetch failed");
     },

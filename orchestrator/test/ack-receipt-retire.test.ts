@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { Engine, type DeliverResult } from "../core/engine.ts";
+import { DLQ_WAKE_MS, Engine, type DeliverResult } from "../core/engine.ts";
 import type { Item } from "../core/model.ts";
 
 function world(batchInbox: boolean) {
@@ -59,7 +59,7 @@ for (const batched of [false, true]) {
     }
   });
 
-  test(`${mode}: a message, a decision's answer and a receipt needing an ack, to the same retired thread, still dead-letter`, async () => {
+  test(`${mode}: retirement closes mail immediately and the hourly check sends one notice per sender`, async () => {
     const w = world(batched);
     const report = w.e.send(w.worker, w.lead.address, "Review posted.", null);
     await w.pass();
@@ -71,13 +71,52 @@ for (const batched of [false, true]) {
     w.db
       .prepare(`INSERT INTO items (id, recipient, sender, kind, body, send_key, needs_ack, state, attempts, created_at) VALUES ('i-owed', ?, ?, 'notice', 'owed', 'acknote:i-x', 1, 'pending', 0, ?)`)
       .run(w.worker.address, w.lead.address, w.clock.t);
+    w.db.prepare(`INSERT INTO items (id, recipient, sender, kind, body, needs_ack, state, attempts, created_at)
+      VALUES ('i-owner', ?, 'person', 'owner.message', 'Direct message', 1, 'pending', 0, ?)`).run(w.worker.address, w.clock.t);
     w.e.ack(w.lead, report.id, "done", "thanks");
     w.e.retire("T-w");
+    const late = w.e.send(w.lead, w.worker.address, "Can you recap the migration?", "recap");
+    assert.equal(late.state, "closed");
+    assert.equal(w.e.send(w.lead, w.worker.address, "Can you recap the migration?", "recap").id, late.id);
+    const closed = [msg.id, answer.id, "i-owed", late.id];
+    for (const id of closed) {
+      assert.equal(w.item(id).state, "closed");
+      assert.equal(w.item(id).outcome, "superseded");
+      assert.match(w.item(id).note!, /recipient thread retired/);
+    }
+    const notices = () => w.e.items(500).filter((i) => i.recipient === w.lead.address && /your letters closed/.test(i.body));
+    const wakes = () => w.sent.filter((entry) => entry.threadId === w.lead.threadId && entry.item.id.startsWith("wake:")).length;
+    const before = wakes();
+    assert.equal(notices().length, 0);
+    w.clock.t += DLQ_WAKE_MS;
+    w.e.tick();
+    await w.e.flush();
+    w.e.send(w.lead, w.worker.address, "Second check", null, null, { severity: "INFO" });
     await w.pass();
-    const dead = w.e.deadLetters().map((i) => i.id).sort();
-    assert.deepEqual(dead, [msg.id, answer.id, "i-owed"].sort(), "each is a dead letter for the CoS");
-    for (const id of dead) assert.match(w.item(id).note ?? "", /has no live agent \(its holder retired\)/);
-    assert.equal(w.item(w.receiptFor(report.id)!.id).state, "closed", "only the plain receipt closed");
+    assert.deepEqual(w.e.deadLetters(), []);
+    assert.equal(w.item("i-owner").state, "pending");
+    assert.equal(notices().length, 1);
+    assert.match(notices()[0]!.body, /^4 of your letters closed: their recipient threads retired/);
+    assert.equal(notices()[0]!.body.split("\n").length, 4);
+    assert.equal(w.item(w.receiptFor(report.id)!.id).state, "closed");
+    if (batched) {
+      assert.equal(wakes(), before + 1);
+      w.e.batch.ack(w.lead, w.e.batch.read(w.lead).cursor!);
+    }
+    w.clock.t += DLQ_WAKE_MS;
+    await w.pass();
+    assert.equal(notices().length, 2);
+    assert.ok(notices().some((i) => /^1 of your letters closed/.test(i.body) && i.body.includes("Second check")));
+    if (batched) {
+      await w.pass();
+      assert.equal(wakes(), before + 1);
+      w.e.send(w.lead, w.worker.address, "Please confirm", null, null, { severity: "INFO", needsReply: true });
+      w.clock.t += DLQ_WAKE_MS;
+      await w.pass();
+      await w.pass();
+      assert.equal(notices().length, 3);
+      assert.equal(wakes(), before + 2);
+    }
   });
 }
 

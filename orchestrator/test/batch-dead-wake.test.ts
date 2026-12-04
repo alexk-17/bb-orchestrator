@@ -5,12 +5,13 @@ import { Engine, type DeliverResult } from "../core/engine.ts";
 import type { Item } from "../core/model.ts";
 
 function setup() {
+  const db = new DatabaseSync(":memory:");
   const clock = { t: 100_000 };
   const sent: { threadId: string; text: string; item: Item }[] = [];
   let failFor = new Set<string>();
   let queue = false;
   const e = new Engine(
-    new DatabaseSync(":memory:") as never,
+    db as never,
     {
       now: () => clock.t,
       deliver: async (threadId: string, text: string, item: Item): Promise<DeliverResult> => {
@@ -28,7 +29,6 @@ function setup() {
   const lead = e.register("T-lead", "lead", "demo");
   e.setStatus(cos.threadId, "idle");
   e.setStatus(lead.threadId, "idle");
-  /** Run the clock past debounce and the idle retry, flushing each step, `n` times. */
   const run = async (n: number) => {
     for (let i = 0; i < n; i++) {
       clock.t += 11_000;
@@ -36,7 +36,7 @@ function setup() {
     }
   };
   const toCos = () => e.items().filter((i) => i.recipient === "cos" && i.sender === "orchestrator" && /inbox wake is dead/.test(i.body));
-  return { e, clock, sent, cos, lead, run, toCos, fail: (s: Set<string>) => (failFor = s), queued: () => (queue = true) };
+  return { db, e, clock, sent, cos, lead, run, toCos, fail: (s: Set<string>) => (failFor = s), queued: () => (queue = true) };
 }
 
 test("a wake that fails until it dies is told to the CoS once, and that notice wakes the CoS", async () => {
@@ -78,15 +78,13 @@ test("a replacement holder never inherits the old holder's dead wake: its own ma
   assert.equal(s.e.batch.read(next).count, 1);
 });
 
-test("mail to a worker archived before it read it is a dead letter for the CoS, not stranded unread", async () => {
+test("mail to a worker observed archived leaves the unread inbox and stays recoverable", async () => {
   const s = setup();
   const worker = s.e.register("T-w", "thread", "demo", "T-lead");
   const m = s.e.send(s.lead, worker.address, "do the thing", null);
   s.e.setStatus(worker.threadId, "archived");
-  assert.equal(s.e.items().find((i) => i.id === m.id)!.state, "dead");
-  assert.match(s.e.deadLettersText(s.cos).text, new RegExp(m.id));
-  s.e.reroute(s.cos, m.id, s.lead.address, "worker gone");
-  assert.equal(s.e.batch.read(s.lead).count, 1, "re-routed, it is unread again for its new recipient");
+  assert.equal(s.e.deadLetters()[0]!.id, m.id);
+  assert.equal(s.e.batch.wakes().some((wake) => wake.recipient === worker.address), false);
 });
 
 test("when the CoS's own wake dies, the owner's Needs you gets it", async () => {
@@ -106,7 +104,7 @@ test("a dead letter from before batching was switched on is not backfilled into 
   const cos = e.register("T-cos", "cos", null);
   const lead = e.register("T-lead", "lead", "demo");
   const m = e.send(cos, lead.address, "please review", null);
-  e.retire(lead.threadId); // its pending mail is a dead letter for the CoS
+  e.retire(lead.threadId);
   assert.equal(e.items().find((i) => i.id === m.id)!.state, "dead");
   e = new Engine(db as never, ports, { batchInbox: true }); // the owner switches batching on: the backfill runs
   const next = e.registerStarted("T-lead2", "lead", "demo");
@@ -119,6 +117,7 @@ test("a re-routed dead letter keeps its own policy: an INFO with a deadline does
   const s = setup();
   const worker = s.e.register("T-w", "thread", "demo", "T-lead");
   const m = s.e.send(s.lead, worker.address, "fyi, due tomorrow", null, null, { severity: "INFO", needsReply: false, dueAt: s.clock.t + 100_000 });
+  s.db.prepare("UPDATE items SET state = 'dead' WHERE id = ?").run(m.id);
   s.e.setStatus(worker.threadId, "archived");
   assert.equal(s.e.items().find((i) => i.id === m.id)!.state, "dead");
   s.e.reroute(s.cos, m.id, s.lead.address, "worker gone");

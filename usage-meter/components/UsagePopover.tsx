@@ -1,7 +1,7 @@
 import type { MouseEvent, ReactNode } from "react";
 
 import type { UsageState } from "../server";
-import { ageText, barOf, hasFigures, staleLine, statusLine, type Bar, type Line, type Tone } from "../lib/limits";
+import { POOL_POLL_MS, ageText, barOf, hasFigures, staleLine, statusLine, type Bar, type Line, type Tone } from "../lib/limits";
 import { Badge } from "./ui/badge";
 import { Progress } from "./ui/progress";
 import { Separator } from "./ui/separator";
@@ -177,6 +177,8 @@ export function UsagePopover({
   const loginHasLimits = !!state && (state.status === "ok" || hasFigures(state));
   const loginWindows = loginHasLimits && state.windows.length ? state.windows : undefined;
 
+  const oldestMeasurement = snapshot?.accounts.reduce((oldest, row) =>
+    row.windows?.length && row.usageReadAt ? Math.min(oldest, Date.parse(row.usageReadAt)) : oldest, Infinity);
   let poolNote: Line | null = null;
   if (pool?.status === "off") {
     poolNote = { text: "Account Pooler is off. Showing this login only.", title: null };
@@ -186,6 +188,9 @@ export function UsagePopover({
       text: age ? `${age} · the pool is not answering` : "Account Pooler is not answering.",
       title: snapshot ? new Date(snapshot.readAt).toLocaleString() : null,
     };
+  } else if (oldestMeasurement !== undefined && now.getTime() - oldestMeasurement > POOL_POLL_MS) {
+    const observed = new Date(oldestMeasurement);
+    poolNote = { text: ageText(observed.toISOString(), "Oldest pool figures"), title: observed.toLocaleString() };
   }
 
   return (

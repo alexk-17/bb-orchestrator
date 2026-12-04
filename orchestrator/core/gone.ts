@@ -1,8 +1,3 @@
-// Agents whose bb thread is gone (2026-11-19). A stopped agent stayed live for days after bb had deleted its thread: bb
-// sends no archive event for a thread it no longer has, and the startup reconcile skipped stopped agents and read any
-// failed lookup as "no answer". Now every live agent's thread is looked up at startup and every GONE_CHECK_MS, and bb's
-// clear not-found, seen twice and apart (Engine.threadNotFound), retires the agent as an archived thread is. Anything
-// else, such as a network error, a timeout or a restarting bb, counts for nothing.
 import type { Engine } from "./engine.ts";
 import type { Agent } from "./model.ts";
 
@@ -21,14 +16,15 @@ export function isThreadGone(e: unknown): boolean {
  * not-found. A not-found counts only in a pass where bb found at least one thread: a bb that comes up answering
  * not-found for every thread retires nobody.
  */
-export async function lookThreads<T>(engine: Engine, agents: Agent[], get: (threadId: string) => Promise<T>, signal?: AbortSignal): Promise<Map<string, T>> {
+export async function lookThreads<T extends { status?: string; archivedAt?: number | null }>(engine: Engine, agents: Agent[], get: (threadId: string) => Promise<T>, signal?: AbortSignal): Promise<Map<string, T>> {
   const found = new Map<string, T>();
   const missing: string[] = [];
   for (const a of agents) {
     if (signal?.aborted) return found;
     try {
-      found.set(a.threadId, await get(a.threadId));
-      engine.threadFound(a.threadId);
+      const thread = await get(a.threadId);
+      found.set(a.threadId, thread);
+      engine.threadFound(a.threadId, thread.archivedAt ? "archived" : thread.status);
     } catch (e) {
       if (isThreadGone(e)) missing.push(a.threadId);
     }

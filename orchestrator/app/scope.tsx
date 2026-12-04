@@ -48,27 +48,22 @@ import { gate, gone, useGate, write, type Hide, type WriteKind } from "./store.t
 import { Btn, EmptyState, ReadState } from "./ui.tsx";
 import { styleHref } from "./style-href.ts";
 
-/** Every entry's label this page has shown, by key: the one that leaves the tab (its scoping ended) is named when it goes. */
+// Keep labels after entries leave Scope so the departure notice can name them.
 const labels = new Map<string, string>();
 
 type Query = { data: Scope | undefined; error: { message: string } | null; refetch: () => Promise<void> };
 type Project = Projects[number];
 
-/** At this pane width and wider, the list sits beside the entry (the Projects tab's switch, source.ts); narrower, one column. */
 const listBeside = isWide;
-/** From this pane width the entry's chat sits beside its cards, so it stays in view while the owner answers them. */
 const CHAT_BESIDE_MIN = 1440;
 
 const scopeCss = /* css */ `
 [data-orch] .orch-scope { padding-bottom: 32px; }
 [data-orch] .orch-scope__grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
 [data-orch] .orch-scope[data-layout="list-detail"] .orch-scope__grid { grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); gap: 32px; }
-/* the list: grouped by project, each project under its name and its lead's avatar, each entry one card of one height */
 [data-orch] .orch-scope__list { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
-/* a pane too narrow for the list beside the entry: the groups sit side by side where two fit, so the entry and its chat come sooner */
 [data-orch] .orch-scope[data-layout="column"] .orch-scope__list { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 16px; align-items: start; }
 [data-orch] .orch-scope__group { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-/* the entry: its header card, then its cards, then its chat (beside the cards when the pane is wide) */
 [data-orch] .orch-scope .orch-scope__entrybox { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 [data-orch] .orch-scope .orch-scope__fixed { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
 [data-orch] .orch-scope__body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 24px; align-items: start; }
@@ -85,10 +80,8 @@ const scopeCss = /* css */ `
 [data-orch] .orch-scope__col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 `;
 
-/** The open cards first the "Scoping done?" one, then oldest first (the order the lead filed them in). */
 const ordered = (cards: Card[]) => [...cards].sort((a, b) => Number(!!b.scopingDone) - Number(!!a.scopingDone) || (a.askedAt < b.askedAt ? -1 : 1));
 
-/** What the gone-notice calls an entry: its project's name and its title. */
 const entryWord = (e: ScopeEntry) => entryTitle(e).title;
 
 function PlannerLine({ e, mon, size = 20, slug = true, ...data }: { e: ScopeEntry; mon: (address: string) => Face | null; size?: 20 | 24; slug?: boolean; [d: `data-${string}`]: string | undefined }) {
@@ -108,39 +101,37 @@ function PlannerLine({ e, mon, size = 20, slug = true, ...data }: { e: ScopeEntr
   );
 }
 
-/** What waits on the owner in a scoping entry: its open cards and its deliverables in review (the count Scope's list drew). */
 export function scopeWaitingIn(p: Scope["projects"][number], e: ScopeEntry, deliverables: Deliverables | undefined): number {
   const task = e.task?.id ?? null;
   const cards = p.cards.filter((c) => !gone.has(`${c.id}@${c.rev}`) && inScopeEntry(p, task, c.scopeTask)).length;
   return cards + scopeDeliveredIn(p, e, deliverables);
 }
 
-/** Of what waits in a scoping entry, its deliverables in review (Projects counts its cards already, kit.ts scopeExtra). */
 export function scopeDeliveredIn(p: Scope["projects"][number], e: ScopeEntry, deliverables: Deliverables | undefined): number {
   const task = e.task?.id ?? null;
   return (deliverables ?? []).filter((d) => d.project === p.slug && inScope(d) && inScopeEntry(p, task, d.scopeTask)).length;
 }
 
-/** `entryOnly`: only the focused entry, as a page of Projects, whose project rows list the entries (projects.tsx ScopeKids). */
 export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents, focus = null, entryOnly = false, fits = false }: { q: Query; projects: Projects | undefined; deliverables: Deliverables | undefined; refetchAll: () => void; mons: ReadonlyMap<string, Face>; accents?: ReadonlyMap<string, string | null>; focus?: string | null; entryOnly?: boolean; fits?: boolean }) {
   useGate();
   const { ownerName, cosTitle } = useIdentity();
   const you = ownerOnScreen(ownerName);
   const now = useMinute();
   const [width, measure] = useElementWidth();
-  // the entry asked for wins over "the first entry" below, on the first render too
   const [picked, setPicked] = useState<string | null>(focus);
   const root = useRef<HTMLDivElement | null>(null);
   const arming = useArming(root);
   useEffect(() => {
     if (focus) setPicked(focus);
   }, [focus]);
-  // the first entry, once the data is in, is the one shown: pinned, so when its scoping ends the tab says so and stays in
-  // its project, as for an entry the owner picked
-  const first = q.data ? (scopeEntries(q.data.projects)[0]?.key ?? null) : null;
+  const list = q.data?.projects ?? [];
+  const entries = scopeEntries(list);
+  const first = entries[0]?.key ?? null;
   useEffect(() => {
     if (picked === null && first) setPicked(first);
   }, [picked, first]);
+  const wide = !entryOnly && listBeside(width);
+  usePaneFits(entries.length > 0 && (wide || fits));
   const styles = (
     <>
       <style href={styleHref("orch-cc", ccCss)} precedence="default">
@@ -170,8 +161,7 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
         <ReadState q={q} what="the scoping projects" />
       </div>
     );
-  const list = q.data.projects;
-  if (list.length === 0)
+  if (entries.length === 0)
     return (
       <div ref={setRoot} data-scope-tab="" data-scope-empty="" className="orch-cc orch-scope">
         {styles}
@@ -181,16 +171,13 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
         />
       </div>
     );
-  const entries = scopeEntries(list);
   for (const e of entries) labels.set(e.key, `${projectTitle(e.slug)} › ${entryWord(e)}`);
-  // the entry picked, else (it left the tab: its scoping ended) another of its project, else the first
   const pickedSlug = picked?.split("/")[0] ?? null;
   const entry = entries.find((e) => e.key === picked) ?? entries.find((e) => e.slug === pickedSlug) ?? entries[0]!;
   const left = picked && !entries.some((e) => e.key === picked) ? labels.get(picked) ?? null : null;
   const open = list.find((p) => p.slug === entry.slug)!;
   const task = entry.task?.id ?? null;
   const project = projects?.find((p) => p.slug === open.slug);
-  // an avatar's face: a lead's from its project (as in the sidebar), a scoping thread's from the board
   const monOf = (address: string): Face | null => {
     const lead = projects?.find((x) => `lead:${x.slug}` === address)?.lead;
     return lead && (lead.mon || lead.persona) ? { mon: lead.mon, persona: lead.persona } : (mons.get(address) ?? null);
@@ -198,7 +185,7 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
   const pick = (e: ScopeEntry) => {
     setPicked(e.key);
     const p = projects?.find((x) => x.slug === e.slug);
-    if (p) markSeen(p, refetchAll); // choosing the entry shows its project's chat, so the lead's replies there are seen
+    if (p) markSeen(p, refetchAll);
   };
   const openCount = (e: ScopeEntry) => {
     const p = list.find((x) => x.slug === e.slug)!;
@@ -206,7 +193,6 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
   };
   const groups = list.map((p) => ({ p, entries: entries.filter((e) => e.slug === p.slug) })).filter((g) => g.entries.length);
 
-  // the same write as Needs you's, under the same page lock and arming
   const send = (card: Card, kind: WriteKind, hide: Hide, path: string, body: unknown) => {
     if (gate.lock) return;
     if (!arming.check(card.id, card.rev)) return;
@@ -227,9 +213,6 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
   };
   const cards = ordered(open.cards.filter((c) => !gone.has(`${c.id}@${c.rev}`) && inScopeEntry(open, task, c.scopeTask)));
   const delivered = (deliverables ?? []).filter((d) => d.project === open.slug && inScope(d) && inScopeEntry(open, task, d.scopeTask)).sort((a, b) => b.updatedAt - a.updatedAt);
-  const wide = !entryOnly && listBeside(width);
-  usePaneFits(wide || fits);
-  // nothing waits: the status card in place of the cards, beside the chat whenever the list is beside the entry
   const quiet = scopeQuiet({ cards: cards.length, delivered: delivered.length });
   const side = quiet ? wide : width >= CHAT_BESIDE_MIN;
   const planner = plannerOf(entry);
@@ -240,7 +223,6 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
     <nav className="orch-scope__list" aria-label="Scoping">
       {groups.map(({ p, entries: es }) => (
         <div key={p.slug} className="orch-scope__group" role="group" aria-label={projectTitle(p.slug)} data-scope-group={p.slug}>
-          {/* the project as the sidebar names it, beside its lead's avatar */}
           <h3 className="m-0 flex min-w-0 items-center gap-2 px-1 text-sm font-semibold" title={p.slug}>
             <AgentFace face={monOf(`lead:${p.slug}`)} address={`lead:${p.slug}`} size={24} boost={false} />
             <span className="truncate">{projectTitle(p.slug)}</span>
@@ -289,7 +271,6 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
         </CardTitle>
         {/* min-w-0: the header's grid column can't grow past the card for a long line */}
         <CardDescription className="min-w-0">
-          {/* the planner's avatar and name; the full line (and while nothing waits, the status card) say the rest */}
           <PlannerLine e={entry} mon={monOf} size={24} data-planner={planner.kind} data-scope-head-planner="" />
         </CardDescription>
         <CardAction>
@@ -314,7 +295,6 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
           {delivered.length ? `${delivered.length} to review` : ""}
         </h3>
       ) : null}
-      {/* pass 4's cards, drawn as Needs you draws them: no frame of this tab's around them */}
       {cards.length ? (
         <div className="flex flex-col gap-3" data-list="scope">
           {cards.map((c) => (
@@ -396,7 +376,6 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
 
 const pathwaysPathColor = "var(--pathways-path, teal)";
 const pathwaysColors = { ready: "var(--success)", claimed: "var(--pathways-claimed, royalblue)", blocked: "var(--muted-foreground)", unknown: "var(--pathways-unknown, blueviolet)", "needs-you": "var(--warning-text)", done: "color-mix(in srgb, var(--success) 65%, var(--muted-foreground))" } as const;
-// A ticket node shows its state as a light tint of the state colour plus the dot beside its state word (no left bar: the owner's rule).
 const pathwaysTint = (color: string) => `color-mix(in srgb, ${color} 12%, var(--card))`;
 
 function charWidth(ch: string): number {
@@ -2556,7 +2535,6 @@ function StatusCard({ entry, s, done, next, now, mon }: { entry: ScopeEntry; s: 
               <ul className="m-0 flex list-none flex-col gap-1 p-0">
                 {done.slice(0, DONE_SHOWN).map((d) => (
                   <li key={d.id} className="flex min-w-0 items-center gap-2">
-                    {/* a long title ends in an ellipsis and the pill stays in the card */}
                     <OpenRef open={panel("deliverables", `[data-deliverable="${d.id}"], [data-tree-key="d:${d.id}"]`, d.id)} title={`Open "${d.title}" on Deliverables`} data="deliverable">
                       {d.title}
                     </OpenRef>

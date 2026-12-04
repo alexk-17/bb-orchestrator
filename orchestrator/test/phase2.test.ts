@@ -164,36 +164,36 @@ test("resolve needs a clean worktree, and a merged PR, a local merge or the owne
   const s = setup();
   const pushed = { clean: true as const, inBase: false, why: "its branch is pushed (origin/w1)" };
   const w = s.e.register("T-w1", "thread", "alpha", "T-la");
-  assert.throws(() => s.e.resolve(s.lead, w.address, { prMerged: true, lastReadAt: null }), /worktree state is unknown/);
+  assert.throws(() => s.e.resolve(s.lead, w.address, { holder: w.threadId, prMerged: true, lastReadAt: null }), /worktree state is unknown/);
   assert.throws(
-    () => s.e.resolve(s.lead, w.address, { prMerged: true, lastReadAt: null, worktree: { clean: false, kind: "dirty", why: "uncommitted changes in 1 file(s): a.ts" } }),
+    () => s.e.resolve(s.lead, w.address, { holder: w.threadId, prMerged: true, lastReadAt: null, worktree: { clean: false, kind: "dirty", why: "uncommitted changes in 1 file(s): a.ts" } }),
     /isn't clean: uncommitted changes in 1 file\(s\): a\.ts/,
     "a merged PR doesn't excuse a dirty worktree",
   );
   assert.ok(s.e.agentByThread("T-w1"), "a refused resolve keeps the role");
-  assert.throws(() => s.e.resolve(s.lead, w.address, { prMerged: false, lastReadAt: null, worktree: pushed }), /no report/);
+  assert.throws(() => s.e.resolve(s.lead, w.address, { holder: w.threadId, prMerged: false, lastReadAt: null, worktree: pushed }), /no report/);
   s.e.report(w, "Done", "all of it", null);
-  assert.throws(() => s.e.resolve(s.lead, w.address, { prMerged: false, lastReadAt: s.now() - 1, worktree: pushed }), /hasn't read/);
+  assert.throws(() => s.e.resolve(s.lead, w.address, { holder: w.threadId, prMerged: false, lastReadAt: s.now() - 1, worktree: pushed }), /hasn't read/);
   assert.throws(() => s.e.archivable("T-w1"), /wasn't resolved/, "no Archive button before resolve");
-  s.e.resolve(s.lead, w.address, { prMerged: false, lastReadAt: s.now(), worktree: pushed });
+  s.e.resolve(s.lead, w.address, { holder: w.threadId, prMerged: false, lastReadAt: s.now(), worktree: pushed });
   assert.equal(s.e.agentByThread("T-w1"), null, "role retired");
   assert.ok(s.e.board().some((r) => r.kind === "resolved" && r.ref === "T-w1"));
   s.e.archivable("T-w1"); // the Board's Archive stays as the fallback when bb's archive fails
   const w2 = s.e.register("T-w2", "thread", "alpha", "T-la");
-  s.e.resolve(s.lead, w2.address, { prMerged: true, lastReadAt: null, worktree: pushed });
+  s.e.resolve(s.lead, w2.address, { holder: w2.threadId, prMerged: true, lastReadAt: null, worktree: pushed });
   // merged locally: no PR, and nobody has read it; its branch is in main. A branch with no commits reads the same,
   // so the thread must have reported.
   const w4 = s.e.register("T-w4", "thread", "alpha", "T-la");
   const inMain = { clean: true as const, inBase: true, why: "its branch is in main" };
-  assert.throws(() => s.e.resolve(s.lead, w4.address, { prMerged: false, lastReadAt: null, worktree: inMain }), /no report/);
+  assert.throws(() => s.e.resolve(s.lead, w4.address, { holder: w4.threadId, prMerged: false, lastReadAt: null, worktree: inMain }), /no report/);
   s.e.report(w4, "Done", "merged into main", null);
-  assert.match(s.e.resolve(s.lead, w4.address, { prMerged: false, lastReadAt: null, worktree: inMain }), /its branch is in main/);
+  assert.match(s.e.resolve(s.lead, w4.address, { holder: w4.threadId, prMerged: false, lastReadAt: null, worktree: inMain }), /its branch is in main/);
   const other = s.e.register("T-lb", "lead", "beta");
   const w3 = s.e.register("T-w3", "thread", "alpha", "T-la");
-  assert.throws(() => s.e.resolve(other, w3.address, { prMerged: true, lastReadAt: null, worktree: pushed }), /your own threads/);
+  assert.throws(() => s.e.resolve(other, w3.address, { holder: w3.threadId, prMerged: true, lastReadAt: null, worktree: pushed }), /your own threads/);
   // a lead that resolves again (it lost track) hears it's done, not that the thread isn't its own
-  assert.match(s.e.resolve(s.lead, w.address, { prMerged: true, lastReadAt: null }), /already resolved/);
-  assert.throws(() => s.e.resolve(other, w.address, { prMerged: true, lastReadAt: null }), /your own threads/, "another project's lead still can't");
+  assert.match(s.e.resolve(s.lead, w.address, { holder: null, prMerged: true, lastReadAt: null }), /already resolved/);
+  assert.throws(() => s.e.resolve(other, w.address, { holder: null, prMerged: true, lastReadAt: null }), /your own threads/, "another project's lead still can't");
 });
 
 test("a handoff's predecessors are found through the takeover, oldest first, and the sweep marks them", () => {

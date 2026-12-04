@@ -742,7 +742,7 @@ test("a PR handed off when its thread is resolved keeps the thread's task off Sh
   const s = setup();
   const [a] = s.publish([{ title: "Build", state: "current" }]).steps.map((x) => x.id!);
   const t = shippedThread(s, "T-1", a!, 11, "E1");
-  s.e.resolve(s.lead, t.address, { prMerged: false, lastReadAt: null, worktree: clean, handedOff: { pr: PR30, owner: "Chris" } });
+  s.e.resolve(s.lead, t.address, { holder: t.threadId, prMerged: false, lastReadAt: null, worktree: clean, handedOff: { pr: PR30, owner: "Chris" } });
   assert.deepEqual(viaOf(s, 30), [[a, "handoff"]]);
   assert.deepEqual(prsOf(s.task(a!), 30), [[null, t.address]]);
   assert.notEqual(s.task(a!).column, "shipped");
@@ -1037,7 +1037,7 @@ test("the upgrade links handed-off PRs, cards' PR blocks and deliverables' PR bl
   const s = setup();
   const [a, b, c] = s.publish([{ title: "Build", state: "current" }, { title: "Release", state: "next" }, { title: "Report", state: "next" }]).steps.map((x) => x.id!);
   const t = shippedThread(s, "T-1", a!, 11, "E1");
-  s.e.resolve(s.lead, t.address, { prMerged: false, lastReadAt: null, worktree: clean, handedOff: { pr: PR30, owner: "Chris" } });
+  s.e.resolve(s.lead, t.address, { holder: t.threadId, prMerged: false, lastReadAt: null, worktree: clean, handedOff: { pr: PR30, owner: "Chris" } });
   s.e.ask(s.lead, { title: "Merge?", question: "Merge #31?", options: opts, task: b, blocks: [{ kind: "pr", url: "https://github.com/o/r/pull/31" }] });
   s.e.deliver(s.lead, { title: "The report", summary: "Done.", proof: [{ kind: "pr", caption: "the PR", url: "https://github.com/o/r/pull/32" }], blocks: [{ kind: "pr", url: "https://github.com/o/r/pull/33" }], task: c }, place);
   rewindLinks(s);

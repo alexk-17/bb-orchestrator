@@ -1,7 +1,3 @@
-// Imported mail in the batched inbox. Batching replaces per-item delivery with one wake per recipient, so everything
-// the import path decided per item must hold for the wake too: its own policy (INFO waits for its deadline), the route
-// pause (a removed route wakes nobody and retries nothing), receipts that tell read from handled, and all of it across
-// a restart, including mail imported before batching was switched on.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -114,14 +110,14 @@ test("a passive INFO import read through a digest still takes its explicit outco
   assert.deepEqual([r.outcome, r.note], ["done", "reviewed"]);
 });
 
-test("an import dead-lettered unread is not reported as read", async () => {
+test("an unread import to an explicitly retired thread closes without reporting a read", async () => {
   const w = world();
   const e = w.open(true);
   const worker = e.register("T-w", "thread", "a", "T-a");
   e.importMail(w.mail({ id: "gone", to: worker.address }));
-  e.setStatus(worker.threadId, "archived");
+  e.retire(worker.threadId);
   const r = e.externalReceipts("fleet")[0]!;
-  assert.deepEqual([r.state, r.readAt], ["dead", null]);
+  assert.deepEqual([r.state, r.outcome, r.readAt], ["closed", "superseded", null]);
 });
 
 test("a forged approval read through a digest is quoted, and neither the cursor ack nor its own ack settles the card", async () => {
