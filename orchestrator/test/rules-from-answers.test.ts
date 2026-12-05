@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { Engine, type AskInput, type DeliverResult } from "../core/engine.ts";
 import type { Agent, Decision, Item } from "../core/model.ts";
+import { voicePorts } from "../voice/ports.ts";
+import { route } from "../voice/tools.ts";
 import { allowFrom, matchRule, ownerPick, shapeOf } from "../core/rules.ts";
 
 function setup() {
@@ -485,4 +487,93 @@ test("named, offered, and reordered evidence retries identify the same answered 
   assert.equal(s.e.proposeRule(s.cos, b.id, "Publish ready reports", { ...match, words: ["report", "ready"] }).id, named.id);
   s.db.prepare("DELETE FROM decisions WHERE id IN (?, ?)").run(a.id, b.id);
   assert.equal(s.e.proposeRule(s.cos, null, "Publish ready reports", match, [b.id, a.id]).id, named.id);
+});
+
+function replacementFixture() {
+  const s = setup();
+  const card = { title: "Publish a report?", question: "Publish the ready report?",
+    options: [{ label: "Publish ready report" }, { label: "Hold" }] };
+  const evidence = [answered(s, s.files, card, "1").id, answered(s, s.files, card, "1").id];
+  const propose = (ids: string[]) => s.e.proposeRule(s.cos, null, "Publish ready reports",
+    { from: [s.files.address], words: ["report"], option: ["publish", "ready"] }, evidence, ids);
+  const add = (text: string, project: string | null = "files", kinds = ["question"], expiresAt: number | null = null) =>
+    s.e.addRule({ text, project, kinds, expiresAt, source: "owner" });
+  return { ...s, propose, add };
+}
+
+for (const grant of [true, false]) {
+  test(`a replacement proposal retires its rules only on grant (grant=${grant})`, () => {
+    const s = replacementFixture();
+    const old = [s.add("Publish weekly reports"), s.add("Publish monthly reports")];
+    const ids = old.map((r) => r.id);
+    const before = s.e.rules();
+    const p = s.propose(ids);
+    assert.equal(s.propose([...ids].reverse()).id, p.id);
+    assert.throws(() => s.propose([ids[0]!]), /different rule/);
+    const line = p.ask!.options[0]!.detail;
+    assert.ok(old.every((r) => line.includes(r.id) && line.includes(r.text)));
+    const post = s.e.feed({ cursor: null, filter: "needs" }).posts.find((post) => post.card?.id === p.id);
+    assert.equal(post?.card?.replacement, line);
+    const { reads } = voicePorts(s.e, () => "owner");
+    const voice = route("answer_card", { card_id: p.id, option: "1" }, reads, "UTC");
+    assert.ok(voice.kind === "write" && voice.tapOnly && voice.card.includes(line));
+    assert.ok(voice.card.includes(p.orchestrator.rule_proposal!.text));
+    assert.deepEqual(voice.body.supersedes, ids);
+    assert.deepEqual(post?.card?.supersedes, ids);
+    assert.equal(s.e.liveRules("files").length, 2);
+    const answer = s.e.personAnswer(p.id, p.rev, grant ? "1" : "2", null, "desktop", grant ? [...ids].reverse() : undefined);
+    assert.throws(() => approve(s, p), /changed/);
+    assert.throws(() => approve(s, answer), /answered/);
+    if (!grant) {
+      assert.deepEqual(s.e.rules(), before);
+      return;
+    }
+    const id = answer.orchestrator.rule_proposal!.rule_id;
+    assert.deepEqual(s.e.liveRules("files").map((r) => r.id), [id]);
+    for (const r of s.e.rules().filter((r) => ids.includes(r.id))) {
+      assert.ok(r.revokedAt);
+      assert.ok(r.source.includes(`superseded by ${id} (card ${p.id})`));
+    }
+    const notices = s.db.prepare("SELECT body FROM items WHERE ref = ? AND recipient = 'cos'").all(p.id);
+    assert.equal(notices.length, 1);
+    assert.ok([...ids, id!].every((id) => String(notices[0]?.body).includes(id)));
+  });
+}
+
+test("replacement ids must be distinct live rules in exactly the same project and kinds", () => {
+  const s = replacementFixture();
+  const active = s.add("Publish weekly");
+  const revoked = s.add("Publish monthly");
+  s.e.revokeRule(revoked.id);
+  for (const ids of [[], [active.id, active.id], ["r-missing"], [revoked.id], [s.add("Expired", "files", ["question"], 1).id],
+    [s.add("Global", null).id], [s.add("Other", "other").id], [s.add("Both", "files", ["question", "plan"]).id],
+    [s.add("Practice", "files", ["practice"]).id], Array.from({ length: 11 }, (_, i) => String(i))]) {
+    assert.throws(() => s.propose(ids), /supersed/i);
+  }
+});
+
+test("a stale replacement grant preserves the other rules and the unanswered card", () => {
+  const s = replacementFixture();
+  const old = s.add("Publish weekly");
+  const stale = s.add("Publish monthly");
+  const proposal = s.propose([old.id, stale.id]);
+  s.e.revokeRule(stale.id);
+  const before = s.e.rules();
+  assert.throws(() => s.e.personAnswer(proposal.id, proposal.rev, "1", null, "desktop", [old.id, stale.id]), /supersed/i);
+  assert.deepEqual(s.e.rules(), before);
+  assert.equal(s.e.decision(proposal.id)!.state, "asked");
+});
+
+
+test("a stale grant must refresh before it can retire rules", () => {
+  const s = replacementFixture();
+  const ids = [s.add("Weekly reports").id, s.add("Monthly reports").id];
+  const proposal = s.propose(ids);
+  const before = s.e.rules();
+  for (const shown of [undefined, [], [ids[0]!], [ids[0]!, ids[0]!], [...ids, "r-extra"], [ids[0]!, "r-other"]]) {
+    assert.throws(() => s.e.personAnswer(proposal.id, proposal.rev, "1", null, "phone", shown),
+      /refresh to see which rules this replaces/);
+    assert.deepEqual(s.e.rules(), before);
+    assert.equal(s.e.decision(proposal.id)?.state, "asked");
+  }
 });

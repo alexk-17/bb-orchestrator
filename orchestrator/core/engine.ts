@@ -4177,7 +4177,7 @@ export class Engine {
   }
 
   /** The answer goes to the asker (the CoS gets a copy of the owner's answers); merged duplicates get a copy, each to its own asker. */
-  private relay(d: Decision): void {
+  private relay(d: Decision, detail = ""): void {
     const a = d.answer!;
     const what = `${a.option ? `option ${a.option} ${JSON.stringify(a.label)}` : "no option"}${a.text ? `, note: ${JSON.stringify(a.text)}` : ""}`;
     const relayHint =
@@ -4189,7 +4189,7 @@ export class Engine {
       sender: a.by === "person" ? "person" : a.by,
       kind: "decision.answer",
       ref: d.id,
-      body: `${JSON.stringify(d.ask?.title ?? d.request.title)} answered: ${what}.${relayHint} Close it with ack(id=${JSON.stringify(d.id)}, outcome) once acted on.`,
+      body: `${JSON.stringify(d.ask?.title ?? d.request.title)} answered: ${what}.${detail}${relayHint} Close it with ack(id=${JSON.stringify(d.id)}, outcome) once acted on.`,
       key: `answer:${d.id}`,
       needsAck: true,
     });
@@ -4400,7 +4400,7 @@ export class Engine {
   }
 
 
-  personAnswer(id: string, rev: number, option: string | null, text: string | null, via: "desktop" | "phone" | "voice"): Decision {
+  personAnswer(id: string, rev: number, option: string | null, text: string | null, via: "desktop" | "phone" | "voice", supersedes?: string[]): Decision {
     return tx(this.db, () => {
       const d = this.mustDecision(id);
       this.refuseMoot(d);
@@ -4416,12 +4416,22 @@ export class Engine {
       const wasDeferred = d.deferred !== null;
       d.deferred = null;
       const proposal = d.orchestrator.rule_proposal;
+      let replacement = "";
       if (proposal && opt?.id === "1") {
+        const targets = proposal.supersedes ?? [];
+        if (targets.length !== (supersedes?.length ?? 0) || !targets.every((id) => supersedes?.includes(id)))
+          throw new EngineError("conflict", "refresh to see which rules this replaces");
+        const replaced = this.replacementRules(proposal.supersedes, proposal.project);
         const r = this.addRule({ text: proposal.text, project: proposal.project, kinds: proposal.kinds ?? ["question"], expiresAt: null, source: proposal.evidence.length ? `card ${d.id}, from ${proposal.evidence.length} of ${this.owner.name}'s answers` : `card ${d.id}, from ${this.owner.name}'s words`, match: proposal.match });
         proposal.rule_id = r.id;
+        if (replaced.length) {
+          const retire = this.db.prepare("UPDATE rules SET revoked_at = ?, source = source || ' · ' || ? WHERE id = ?");
+          for (const old of replaced) retire.run(this.now(), `superseded by ${r.id} (card ${d.id})`, old.id);
+          replacement = ` Rule ${r.id} is live and replaces ${replaced.map((old) => old.id).join(", ")}.`;
+        }
       }
       this.save(d, "answer", "person", wasDeferred ? "answered while deferred" : proposal?.rule_id ? `rule ${proposal.rule_id} added` : null, rev);
-      this.relay(d);
+      this.relay(d, replacement);
       this.copyAnswerToCos(d, `option ${opt ? `${opt.id} ${JSON.stringify(opt.label)}` : "none"}${t ? `, note: ${JSON.stringify(t)}` : ""}`);
       // "Scoping done?": only option 1 is the yes; "Not yet" or a note alone keeps scoping (the note went to the lead). A
       // task's closes only that task; the project's mode and its other tasks stay as they are.
@@ -4431,7 +4441,7 @@ export class Engine {
         else this.setMode(d.project, "active", "person", d.id);
       }
       if (d.orchestrator.board_review) this.settleBoardCard(d);
-      if (proposal?.rule_id) this.put({ recipient: "cos", sender: "person", kind: "notice", ref: d.id, body: `Rule ${proposal.rule_id} is live: ${JSON.stringify(proposal.text)}. It settles the cards it matches by itself; you hear about each one.`, key: `rule-live:${d.id}`, needsAck: false });
+      if (proposal?.rule_id && !replacement) this.put({ recipient: "cos", sender: "person", kind: "notice", ref: d.id, body: `Rule ${proposal.rule_id} is live: ${JSON.stringify(proposal.text)}. It settles the cards it matches by itself; you hear about each one.`, key: `rule-live:${d.id}`, needsAck: false });
       this.offerRule(d);
       this.releaseHeld();
       if (opt?.id === "1" && this.settings.batchInbox && d.request_key?.startsWith(STUCK_KEY)) this.stuckInboxes();
@@ -4514,6 +4524,18 @@ export class Engine {
       .run(id, oneLine(p.text, 300, "rule text"), p.project, JSON.stringify(kinds), p.expiresAt, oneLine(p.source, 200, "source"), this.now(), p.match ? JSON.stringify(p.match) : null);
     this.ports.changed();
     return this.rules().find((r) => r.id === id)!;
+  }
+
+  private replacementRules(ids: string[] | undefined, project: string | null): Rule[] {
+    if (!ids?.length) return [];
+    const rules = this.allLiveRules();
+    return ids.map((id) => {
+      const rule = rules.find((r) => r.id === id);
+      if (!rule) throw new EngineError("invalid", `cannot supersede ${id}: unknown, revoked or expired rule`);
+      if (rule.project !== project || !rule.kinds.every((kind) => kind === "question") || !rule.kinds.length)
+        throw new EngineError("invalid", `cannot supersede ${id}: the project and decision kinds must match`);
+      return rule;
+    });
   }
 
   revokeRule(id: string): void {
@@ -4608,10 +4630,12 @@ export class Engine {
     });
   }
 
-  proposeRule(by: Agent, evidenceId: string | null, text: string, given: Partial<RuleMatch> | null, named?: string[]): Decision {
+  proposeRule(by: Agent, evidenceId: string | null, text: string, given: Partial<RuleMatch> | null, named?: string[], supersedes?: string[]): Decision {
     if (by.role !== "cos") throw new EngineError("forbidden", "only the CoS proposes a rule");
     const ruleText = oneLine(text ?? "", 120, "rule text (the note)");
     return tx(this.db, () => {
+      if (supersedes && (supersedes.length < 1 || supersedes.length > 10 || new Set(supersedes).size !== supersedes.length))
+        throw new EngineError("invalid", "supersedes needs 1 to 10 distinct rule ids");
       if (named && (named.length < 2 || named.length > 50 || new Set(named).size !== named.length))
         throw new EngineError("invalid", "evidence needs 2 to 50 distinct card ids");
       if (named && evidenceId !== null) throw new EngineError("invalid", "give either an offer card id or named evidence");
@@ -4636,7 +4660,8 @@ export class Engine {
         const proposed = existing.orchestrator.rule_proposal;
         const ordered = (m: RuleMatch) => JSON.stringify([[...m.from].sort(), [...m.words].sort(), [...m.without].sort(),
           m.key_prefix, [...m.option].sort()]);
-        if (proposed?.text !== ruleText || !proposed.match || ordered(proposed.match) !== ordered(inputs)) {
+        if (proposed?.text !== ruleText || !proposed.match || ordered(proposed.match) !== ordered(inputs) ||
+          JSON.stringify([...(proposed.supersedes ?? [])].sort()) !== JSON.stringify([...(supersedes ?? [])].sort())) {
           const next = existing.answer ? "Use different evidence for a new proposal." : "Moot it before proposing a replacement.";
           throw new EngineError("conflict", `${dup.id} already proposes a different rule from this evidence. ${next}`);
         }
@@ -4650,6 +4675,7 @@ export class Engine {
         throw new EngineError("invalid", "named evidence must be cards from one group the owner answered with an option and no added instruction");
       }
       const project = evidence[0]!.project;
+      const replaced = this.replacementRules(supersedes, project);
       const match: RuleMatch = { ...inputs, allow: allowFrom(evidence) };
       const past = named
         ? (this.db.prepare(`SELECT json FROM decisions WHERE state IN ('answered','acked') AND (? IS NULL OR project = ?) AND json_extract(json, '$.answer.by') = 'person'`).all(project, project) as { json: string }[]).map((r) => JSON.parse(r.json) as Decision)
@@ -4673,8 +4699,10 @@ export class Engine {
       if (fits.length < 2) throw new EngineError("invalid", `the rule fits ${fits.length} of the ${evidence.length} cards it comes from; it needs 2 (${misses.join("; ")})`);
       const t = this.now();
       const options: Opt[] = [
-        { id: "1", label: "Make it a rule", detail: "Matching cards are settled without you; revoke it on the Rules tab" },
-        { id: "2", label: "No rule", detail: "Keep sending me these cards" },
+        { id: "1", label: "Make it a rule", detail: replaced.length
+          ? `Replaces ${replaced.map((r) => `${r.id} (${r.text})`).join(", ")}.`
+          : "Matching cards are settled without you; revoke it on the Rules tab" },
+        { id: "2", label: "No rule", detail: replaced.length ? "Keep the existing rules" : "Keep sending me these cards" },
       ];
       const context =
         `It settles ${project ? `cards in ${project}` : "cards"} from ${match.from.join(" or ")} whose title and question say ${match.words.map((w) => JSON.stringify(w)).join(", ") || "anything"}` +
@@ -4723,7 +4751,7 @@ export class Engine {
           triage: { filed_at: null, due_at: null, triaged_at: iso(t), by: "cos", escalated_at: null },
           forwarded_by: null,
           plan: null,
-          rule_proposal: { text: ruleText, project, match, evidence: evidence.map((c) => c.id), rule_id: null },
+          rule_proposal: { text: ruleText, project, match, supersedes, evidence: evidence.map((c) => c.id), rule_id: null },
         },
       };
       this.save(d, "add", "cos", offer ? `rule offer ${offer.id}` : null, null);

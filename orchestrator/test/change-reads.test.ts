@@ -8,7 +8,7 @@ import plugin from "../server.ts";
 import { Engine } from "../core/engine.ts";
 import { BB, DERIVED, KNOWN_TABLES, LIVE, NEXT_MOVES, OWNER_MAIL, READS, STATUS, touches, type ChangeRead, type DerivedTable } from "../change-notice.ts";
 import { statusParams } from "../core/status.ts";
-import { FOCUS_CHANNEL, FOCUS_MAX, WRITES, type ViewPrefs, type WhatsLeft } from "../contract.ts";
+import { cardAnswer, FOCUS_CHANNEL, FOCUS_MAX, WRITES, type Feed, type NeedsYou, type ViewPrefs, type WhatsLeft } from "../contract.ts";
 import { ChangeTables, DerivedTables, recordWrites } from "../core/write-log.ts";
 import { pr, seedBusy } from "./fixtures/busy-seed.ts";
 import { withinKinds } from "./fixtures/derived-sql.ts";
@@ -197,6 +197,48 @@ const inputOf = (h: { raw: unknown }, m: ChangeRead) => {
   const { id } = (h.raw as { prepare: (q: string) => { get: (t: string) => unknown } }).prepare("SELECT id FROM deliverables WHERE title = ?").get("Made-up deliverable with a next move") as { id: string };
   return m === "deliverable" ? { id } : { about: `deliverable:${id}`, before: null };
 };
+
+test("open card views survive a strict JSON round trip", async () => {
+  const h = await host();
+  for (const method of ["feed", "needsYou", "scope", "board"] as const) {
+    const view = await h.read(method, INPUTS[method]);
+    const json = JSON.stringify(view, (key, value) => {
+      assert.notEqual(value, undefined, `${method} returned undefined at ${key}`);
+      return value;
+    });
+    assert.deepEqual(JSON.parse(json), view, method);
+  }
+  h.stop.abort();
+});
+
+test("the answer endpoint requires the superseded ids from the owner's card", async () => {
+  const h = await host();
+  const e = h.seedEngine;
+  const lead = e.register("T-reports", "lead", "reports");
+  const { cos } = h.seeded;
+  const evidence = ["weekly", "monthly"].map((period) => {
+    const question = `Publish the ${period} report?`;
+    const options = [{ label: "Publish report" }, { label: "Hold" }];
+    const d = e.ask(lead, { title: question, question, options });
+    const card = e.triageAskPerson(cos, d.id, { question, options, allowText: false });
+    return e.personAnswer(card.id, card.rev, "1", null, "desktop").id;
+  });
+  const old = e.addRule({ text: "Publish weekly reports", project: "reports", kinds: ["question"], source: "owner", expiresAt: null });
+  const proposal = e.proposeRule(cos, null, "Publish ready reports", { from: [lead.address], words: ["report"], option: ["publish"] }, evidence, [old.id]);
+  const needs = await h.read("needsYou", INPUTS.needsYou) as NeedsYou;
+  const feed = await h.read("feed", { cursor: null, filter: "needs" }) as Feed;
+  const card = needs.cards.find((c) => c.id === proposal.id)!;
+  const poll = feed.posts.find((p) => p.card?.id === proposal.id)!.card!;
+  assert.deepEqual(card.supersedes, [old.id]);
+  assert.deepEqual(poll.supersedes, card.supersedes);
+  assert.ok(poll.replacement?.includes(old.id) && poll.replacement.includes(old.text));
+  const stale = { id: poll.id, rev: poll.rev, option: "1", text: null, via: "phone" };
+  const refused = await h.post(WRITES.answer, stale, 409);
+  assert.match(refused.error.message, /refresh to see which rules this replaces/);
+  await h.post(WRITES.answer, cardAnswer(poll, "1", null, "phone"));
+  assert.ok(e.rules().find((r) => r.id === old.id)?.revokedAt);
+  h.stop.abort();
+});
 
 for (const batchInbox of [false, true])
 test(`every read reads only the tables its READS entry declares${batchInbox ? " (batched inbox on)" : ""}`, async () => {

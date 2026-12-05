@@ -8,6 +8,7 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import type { z } from "zod";
 import { reconcileNotifyOnly, serialReconcile, type ChildLevel, type Level, type NotifyPorts, type NotifySaved } from "../core/notify-only.ts";
 import plugin from "../server.ts";
 import { Engine } from "../core/engine.ts";
@@ -134,7 +135,11 @@ test("a quick on-off-on runs one reconcile at a time and ends on, with the owner
 
 // ---------------------------------------------------------------- the whole plugin, against a stubbed bb SDK
 
-type Tool = { name: string; execute: (p: unknown, ctx: { threadId: string }) => Promise<{ content: { text: string }[]; isError?: boolean }> };
+type Tool = {
+  name: string;
+  parameters: z.ZodType;
+  execute: (p: unknown, ctx: { threadId: string }) => Promise<{ content: { text: string }[]; isError?: boolean }>;
+};
 type Service = { start: (signal: AbortSignal) => Promise<void> };
 
 /** A fake bb host whose push-notifications keeps levels and, like the real one, sends without consulting them. */
@@ -244,4 +249,37 @@ test("plugin: with it on, threads are muted but a card still notifies, opening t
   assert.equal(h.rec.sent.length, 1, "the card went out once, through notifications.send, which no thread level mutes");
   assert.match(String(h.rec.sent[0].title), /^Needs you: /);
   assert.equal(h.rec.sent[0].threadId, "T-lead", "a click opens the asker's thread");
+});
+
+test("orch_triage proposes a rule from JSON-string evidence and a null key prefix", async () => {
+  const h = host({});
+  roots.push(h.root);
+  const e = new Engine(h.db as never, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} });
+  const cos = e.register("T-cos", "cos", null);
+  const lead = e.register("T-lead", "lead", "demo");
+  const evidence = ["weekly", "monthly"].map((period) => {
+    const question = `Publish the ${period} report?`;
+    const options = [{ label: "Publish ready report" }, { label: "Hold" }];
+    const asked = e.ask(lead, { title: question, question, options });
+    const card = e.triageAskPerson(cos, asked.id, { question, options, allowText: true });
+    return e.personAnswer(card.id, card.rev, "1", null, "desktop").id;
+  });
+  await plugin(h.bb);
+
+  const old = e.addRule({ text: "Publish weekly reports", project: "demo", kinds: ["question"], expiresAt: null, source: "owner" });
+  const tool = h.rec.tools.get("orch_triage")!;
+  const parsed = tool.parameters.safeParse({
+    action: "propose_rule",
+    evidence: JSON.stringify(evidence),
+    supersedes: JSON.stringify([old.id]),
+    note: "Publish ready reports",
+    rule: JSON.stringify({ from: [lead.address], words: ["report"], option: ["publish", "ready"], key_prefix: "null" }),
+  });
+  assert.ok(parsed.success, parsed.error?.message);
+  const result = await tool.execute(parsed.data, { threadId: "T-cos" });
+  assert.ok(!result.isError, result.content[0].text);
+  const proposal = e.needsYou().cards.find((d) => d.orchestrator.rule_proposal)?.orchestrator.rule_proposal;
+  assert.deepEqual(proposal?.evidence, evidence.sort());
+  assert.deepEqual(proposal?.supersedes, [old.id]);
+  assert.equal(proposal?.match?.key_prefix, null);
 });

@@ -153,7 +153,7 @@ export interface Decision {
     /** A plan card: the threads its go allows and the go option's id. */
     plan?: { threads: number; go: string } | null;
     /** A "Make this a rule?" card the CoS proposed: option 1 adds the rule (rules.ts). */
-    rule_proposal?: { text: string; project: string | null; match: RuleMatch | null; evidence: string[]; kinds?: string[]; rule_id: string | null } | null;
+    rule_proposal?: { text: string; project: string | null; match: RuleMatch | null; evidence: string[]; supersedes?: string[]; kinds?: string[]; rule_id: string | null } | null;
     /** Held off the owner's Needs you behind an earlier card from the same asker and project, until `until` at most. */
     held?: { behind: string; at: string; until: string } | null;
     /** Filed while its project was scoping, or into a scoping task: it waits in the owner's Scope pane, never in triage or Needs you. */
@@ -216,6 +216,14 @@ export interface Item {
   onBoard: boolean;
   /** The feed post the owner's message or its answer belongs to (core/feed.ts keys), else null. */
   about: string | null;
+}
+
+export function replacementFields(d: Decision): { replacement?: string; supersedes?: string[] } {
+  const ids = d.orchestrator.rule_proposal?.supersedes;
+  if (!ids?.length) return {};
+  const grant = d.request.options.find((option) => option.id === "1");
+  if (!grant?.detail) throw new EngineError("invalid", "missing replacement details");
+  return { replacement: grant.detail, supersedes: ids };
 }
 
 export interface Rule {

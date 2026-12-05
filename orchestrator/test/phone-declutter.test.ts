@@ -22,6 +22,7 @@ test("a feed post on a phone is one meta line, a clamped title and text, and a s
   assert.match(post, /text-left text-sm leading-snug font-semibold text-foreground", p\.text \? "line-clamp-1" : "line-clamp-2"\)/, "the title is one line over a text line, two alone");
   // the web's title keeps its exact classes: through cn (tailwind-merge), a font size after leading-snug drops the leading
   assert.match(post, /: "h-auto p-0 font-normal whitespace-normal mt-1 block w-full text-left text-\[15px\] leading-snug font-semibold text-foreground"\}/);
+  assert.match(post, /!p\.card\?\.replacement && clamp/, "show the entire proposed rule above a replacement grant");
   assert.match(post, /phone \? \(p\.kind === "message" \? "line-clamp-3" : p\.title \? "line-clamp-1" : "line-clamp-2"\)/, "the text under a title is one line");
   assert.match(post, /className="k-thumb h-14 shrink-0" data-thumb=\{p\.deliverable\.thumb\}>\s*<ImagePopout /, "the screenshot is a 56 px square beside the title, not a 220 px banner, and a tap pops it out (public PR #17)");
   assert.match(post, /p\.deliverable\?\.thumb && !phone \? \(\s*<div className="k-media"/, "the web keeps the full-width shot");

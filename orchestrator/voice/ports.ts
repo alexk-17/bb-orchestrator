@@ -1,7 +1,7 @@
 // The orchestrator's own state, as the voice reads it: the same engine the page's reads come from, mapped to small
 // shapes for the snapshot and the read tools. Read-only: nothing here writes.
 import type { Engine } from "../core/engine.ts";
-import type { Decision } from "../core/model.ts";
+import { replacementFields, type Decision } from "../core/model.ts";
 import { position, statusLine, stepHeadline, waitsOf } from "../core/status.ts";
 import type { BoardData, CardLite, DeliverableLite, MessageLite, ProjectLite, WaitLite } from "./snapshot.ts";
 import type { VoiceReads } from "./tools.ts";
@@ -81,7 +81,7 @@ export function voicePorts(engine: Engine, ownerName: () => string) {
       const d = engine.decision(id);
       if (!d || d.state !== "asked") return null;
       const highStakes = (d.request.blocks ?? []).some((b) => (b as { kind?: string }).kind === "login");
-      return { ...card(d), context: (d.ask?.context ?? d.request.context ?? "").slice(0, 2000), highStakes };
+      return { ...card(d), ...replacementFields(d), context: (d.ask?.context ?? d.request.context ?? "").slice(0, 2000), highStakes };
     },
     project(slug) {
       const p = project(slug);

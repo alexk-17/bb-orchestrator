@@ -13,6 +13,8 @@ export const FOCUS_CHANNEL = "focus";
 
 const opt = z.object({ id: z.string(), label: z.string(), detail: z.string(), recommended: z.boolean() });
 
+const supersedes = z.array(z.string()).optional();
+
 const prSchema = z.object({ url: z.string().nullable(), number: z.number().nullable(), state: z.string().nullable(), attention: z.string().nullable(), checks: z.string().nullable() });
 
 export const cardSchema = z.object({
@@ -34,6 +36,7 @@ export const cardSchema = z.object({
   returnedAt: z.string().nullable(),
   blocks: z.array(blockSchema),
   prs: z.array(prSchema),
+  supersedes,
   queued: z.number().optional(),
   scopingDone: z.object({ summary: z.string(), projectMd: z.string() }).nullable().optional(),
   scopeTask: z.string().nullable().optional(),
@@ -476,7 +479,7 @@ export const feedPostSchema = z.object({
   needsOwner: z.boolean(),
   isNew: z.boolean(),
   outcome: z.string().nullable(),
-  card: z.object({ id: z.string(), rev: z.number(), options: z.array(opt), allowText: z.boolean(), merge: z.boolean() }).nullable(),
+  card: z.object({ id: z.string(), rev: z.number(), options: z.array(opt), allowText: z.boolean(), merge: z.boolean(), replacement: z.string().optional(), supersedes }).nullable(),
   deliverable: z.object({ id: z.string(), rev: z.number(), state: z.string(), shots: z.number(), thumb: z.string().nullable(), thumbFile: z.object({ hostId: z.string().nullable(), path: z.string().nullable() }).nullable().optional() }).nullable(),
   status: z.object({ steps: z.array(z.object({ title: z.string(), state: z.string() })), needs: z.string().nullable() }).nullable(),
   url: z.string().nullable(),
@@ -628,7 +631,10 @@ export const rpcContract = defineRpcContract({
 });
 
 export const secretBody = z.object({ id: z.string(), rev: z.number().int(), value: z.string().min(1).max(4000), via: z.enum(["desktop", "phone"]) }).strict();
-export const answerBody = z.object({ id: z.string(), rev: z.number().int(), option: z.string().nullable(), text: z.string().max(4000).nullable(), via: z.enum(["desktop", "phone", "voice"]) }).strict();
+export const answerBody = z.object({ id: z.string(), rev: z.number().int(), option: z.string().nullable(), text: z.string().max(4000).nullable(), supersedes, via: z.enum(["desktop", "phone", "voice"]) }).strict();
+export function cardAnswer(card: Pick<Card, "id" | "rev" | "supersedes">, option: string | null, text: string | null, via: "desktop" | "phone" | "voice"): z.input<typeof answerBody> {
+  return { id: card.id, rev: card.rev, option, text, via, ...(option === "1" && card.supersedes ? { supersedes: card.supersedes } : {}) };
+}
 export const deferBody = z.object({ id: z.string(), rev: z.number().int(), preset: z.enum(["1h", "evening", "tomorrow", "manual"]), zone: z.string().max(64), via: z.enum(["desktop", "phone", "voice"]) }).strict();
 export const returnBody = z.object({ id: z.string(), rev: z.number().int() }).strict();
 export const ruleAddBody = z.object({ text: z.string().min(1).max(300), project: z.string().nullable(), kinds: z.array(z.enum(["question", "plan", "practice"])).min(1), expiresInDays: z.number().positive().nullable(), source: z.string().min(1).max(200) }).strict();

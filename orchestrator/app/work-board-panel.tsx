@@ -9,7 +9,7 @@
 import { useRef, type ReactNode } from "react";
 import type { z } from "zod";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { WRITES, type BoardTask, type Deliverables, type NeedsYou, type Projects, type Scope, type answerBody, type deferBody, type returnBody, type secretBody } from "../contract.ts";
+import { cardAnswer, WRITES, type BoardTask, type Deliverables, type NeedsYou, type Projects, type Scope, type deferBody, type returnBody, type secretBody } from "../contract.ts";
 import { CardView, ZONE, useArming, via, type Act, type List } from "./needs-you.tsx";
 import { DeliverableCard } from "./deliverables.tsx";
 import { Composer } from "./direct-line.tsx";
@@ -53,7 +53,7 @@ export function TaskPanel({ t, now, needs, scope, deliverables, projects, after,
     void write(path, body, { card: { id: card.id, rev: card.rev, hide }, kind, after });
   };
   const act: Act = {
-    answer: (c, _l, option, note) => send(c, "answer", "both", WRITES.answer, { id: c.id, rev: c.rev, option, text: note.trim() ? note : null, via: via() } satisfies z.input<typeof answerBody>),
+    answer: (c, _l, option, note) => send(c, "answer", "both", WRITES.answer, cardAnswer(c, option, note.trim() ? note : null, via())),
     defer: (c, preset) => send(c, "defer", "cards", WRITES.defer, { id: c.id, rev: c.rev, preset, zone: ZONE, via: via() } satisfies z.input<typeof deferBody>),
     secret: (c, _l, value) => send(c, "answer", "both", WRITES.secret, { id: c.id, rev: c.rev, value, via: via() } satisfies z.input<typeof secretBody>),
     bringBack: (c) => send(c, "return", "deferred", WRITES.return, { id: c.id, rev: c.rev } satisfies z.input<typeof returnBody>),

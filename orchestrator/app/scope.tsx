@@ -4,7 +4,7 @@ import { zoom, zoomIdentity, type ZoomBehavior } from "d3-zoom";
 import type { z } from "zod";
 import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Check, ChevronRight, Hourglass, Minus, Plus, UserRound } from "lucide-react";
-import { WRITES, rpcContract, type Card, type Deliverables, type Projects, type Scope, type Pathways, type PathwaysErrorKind, type answerBody, type secretBody } from "../contract.ts";
+import { cardAnswer, WRITES, rpcContract, type Card, type Deliverables, type Projects, type Scope, type Pathways, type PathwaysErrorKind, type secretBody } from "../contract.ts";
 import { capped } from "../core/content-width.ts";
 import type { PathwaysAheadRow, PathwaysDecisionDraft } from "../core/pathways.ts";
 import { layout } from "./diagram-layout.ts";
@@ -200,7 +200,7 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
   };
   const act: Act = {
     answer(card, _list, option, note) {
-      const body: z.input<typeof answerBody> = { id: card.id, rev: card.rev, option, text: note.trim() ? note : null, via: via() };
+      const body = cardAnswer(card, option, note.trim() ? note : null, via());
       send(card, "answer", "both", WRITES.answer, body);
     },
     secret(card, _list, value) {

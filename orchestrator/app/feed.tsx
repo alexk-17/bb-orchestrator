@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { z } from "zod";
 import { ArrowLeft, ArrowUp, ArrowUpRight, CheckCheck, ImageIcon, MessageCircle, X } from "lucide-react";
-import { WRITES, WRITE_BASE, rpcContract, type Board, type Card, type Deliverables, type Feed, type FeedMsg, type FeedPost, type NeedsYou, type Projects, type answerBody, type approveBody, type cosMessageBody, type directMessageBody, type directSeenBody, type feedResendBody, type feedSeenBody } from "../contract.ts";
+import { cardAnswer, WRITES, WRITE_BASE, rpcContract, type Board, type Card, type Deliverables, type Feed, type FeedMsg, type FeedPost, type NeedsYou, type Projects, type approveBody, type cosMessageBody, type directMessageBody, type directSeenBody, type feedResendBody, type feedSeenBody } from "../contract.ts";
 import { AgentFace, type Face } from "./face.tsx";
 import { CardView, ZONE, useArming, via, type Act } from "./needs-you.tsx";
 import { DeliverableCard, inReview, proofSrc } from "./deliverables.tsx";
@@ -436,7 +436,7 @@ function PostView({ p, now, faces, cosTitle, opened, armed, check, after, onOpen
   const phoneRow = p.deliverable?.state === "review" || noLive || (p.held && !!p.line);
   const answer = (option: string) => {
     if (!p.card || busy || !check()) return;
-    const body: z.input<typeof answerBody> = { id: p.card.id, rev: p.card.rev, option, text: null, via: via() };
+    const body = cardAnswer(p.card, option, null, via());
     void write(WRITES.answer, body, { card: { id: p.card.id, rev: p.card.rev, hide: "both" }, kind: "answer", after });
   };
   const approve = () => {
@@ -474,7 +474,7 @@ function PostView({ p, now, faces, cosTitle, opened, armed, check, after, onOpen
   // takes two (a message keeps three); the post opens on a tap
   const clamp = phone ? (p.kind === "message" ? "line-clamp-3" : p.title ? "line-clamp-1" : "line-clamp-2") : p.kind === "message" ? "" : "line-clamp-3";
   const text = p.text ? (
-    <p className={cx("m-0 mt-0.5", phone ? "text-sm text-muted-foreground" : "text-[15px]", "leading-snug [overflow-wrap:anywhere]", clamp)} onClick={p.kind === "message" ? undefined : onOpen}>
+    <p className={cx("m-0 mt-0.5", phone ? "text-sm text-muted-foreground" : "text-[15px]", "leading-snug [overflow-wrap:anywhere]", !p.card?.replacement && clamp)} onClick={p.kind === "message" ? undefined : onOpen}>
       {p.kind === "merge" ? <a href={p.url ?? undefined} target="_blank" rel="noreferrer" className="underline">{p.text}</a> : p.text}
     </p>
   ) : null;
@@ -557,6 +557,7 @@ function PostView({ p, now, faces, cosTitle, opened, armed, check, after, onOpen
         ) : null}
         {p.card && p.card.options.length ? (
           <div className="mt-2.5 flex flex-col gap-2" data-poll="">
+            {p.card.replacement ? <p className="text-sm [overflow-wrap:anywhere]">{p.card.replacement}</p> : null}
             {p.card.options.map((o) => (
               <Button key={o.id} type="button" variant="outline" className="k-poll h-auto font-normal whitespace-normal" data-option={o.id} data-recommended={o.recommended || undefined} data-armed={String(armed)} disabled={busy || p.card!.merge} onClick={() => answer(o.id)}>
                 <span className="text-[15px]">{o.label}</span>
@@ -856,7 +857,7 @@ function ItemPane({ p, now, faces, cosTitle, needs, deliverables, after, onClose
     void write(path, body, { card: { id: c.id, rev: c.rev, hide: kind === "defer" ? "cards" : "both" }, kind, after });
   };
   const act: Act = {
-    answer: (c, _l, option, note) => send(c, "answer", WRITES.answer, { id: c.id, rev: c.rev, option, text: note.trim() ? note : null, via: via() }),
+    answer: (c, _l, option, note) => send(c, "answer", WRITES.answer, cardAnswer(c, option, note.trim() ? note : null, via())),
     defer: (c, preset) => send(c, "defer", WRITES.defer, { id: c.id, rev: c.rev, preset, zone: ZONE, via: via() }),
     secret: (c, _l, value) => send(c, "answer", WRITES.secret, { id: c.id, rev: c.rev, value, via: via() }),
     bringBack: () => {},

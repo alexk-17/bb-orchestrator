@@ -1,6 +1,6 @@
 // The Feed tab's read (D2-D6): one paged list of posts by latest agent activity, reply counts from one grouped query.
 import { type Db, prepareHinted } from "./db.ts";
-import type { Decision, Deliverable } from "./model.ts";
+import { replacementFields, type Decision, type Deliverable } from "./model.ts";
 import type { LeadStatus } from "./status.ts";
 import { DROPPED } from "./batch-inbox.ts";
 import { DERIVED, OWNER_MAIL } from "../change-notice.ts";
@@ -42,7 +42,7 @@ export interface FeedPost {
   needsOwner: boolean;
   isNew: boolean;
   outcome: string | null;
-  card: { id: string; rev: number; options: { id: string; label: string; detail: string; recommended: boolean }[]; allowText: boolean; merge: boolean } | null;
+  card: { id: string; rev: number; options: { id: string; label: string; detail: string; recommended: boolean }[]; allowText: boolean; merge: boolean; replacement?: string; supersedes?: string[] } | null;
   deliverable: { id: string; rev: number; state: string; shots: number; thumb: string | null; thumbFile?: { hostId: string | null; path: string | null } | null } | null;
   status: { steps: { title: string; state: string }[]; needs: string | null } | null;
   url: string | null;
@@ -230,6 +230,7 @@ const cardOf = (d: Decision): FeedPost["card"] => ({
   options: (d.ask?.options ?? d.request.options).map((o) => ({ id: o.id, label: o.label, detail: o.detail ?? "", recommended: !!o.recommended })),
   allowText: d.ask?.allow_text ?? true,
   merge: d.orchestrator.action === "merge",
+  ...replacementFields(d),
 });
 const lineOfCard = (d: Decision) => (d.orchestrator.origin === "cos" ? "cos" : d.orchestrator.origin === "steward" || !d.project ? null : `lead:${d.project}`);
 const authorOfCard = (d: Decision) => (d.orchestrator.origin === "cos" || d.orchestrator.origin === "steward" ? d.orchestrator.origin : d.project ? `lead:${d.project}` : d.orchestrator.origin);

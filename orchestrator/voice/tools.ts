@@ -3,7 +3,7 @@
 // one line. Merge, production, money and secrets are the exception: those become a card only a tap sends. Anything the
 // Chief of Staff does (start work, triage, chase CI, spin up a project) is asked of the Chief, and its reply read back.
 import { z } from "zod";
-import { answerBody, approveBody, cosMessageBody, deferBody, directMessageBody, holdBody, priorityBody, requestChangesBody, startLeadBody } from "../contract.ts";
+import { answerBody, cardAnswer, approveBody, cosMessageBody, deferBody, directMessageBody, holdBody, priorityBody, requestChangesBody, startLeadBody } from "../contract.ts";
 import type { ProposalRoute } from "./contract.ts";
 import type { FunctionDeclaration } from "./gemini.ts";
 import type { CardLite, DeliverableLite, MessageLite, ProjectLite, WaitLite } from "./snapshot.ts";
@@ -11,7 +11,7 @@ import type { CardLite, DeliverableLite, MessageLite, ProjectLite, WaitLite } fr
 /** What the tools read: the orchestrator's state, behind voice/ports.ts. */
 export interface VoiceReads {
   board(): { cards: CardLite[]; deferred: CardLite[]; projects: ProjectLite[] };
-  card(id: string): (CardLite & { context: string; highStakes: boolean }) | null;
+  card(id: string): (CardLite & { context: string; highStakes: boolean; replacement?: string; supersedes?: string[] }) | null;
   project(slug: string): { project: ProjectLite; decided: { title: string; answer: string }[]; done: string[] } | null;
   waits(project: string | null): WaitLite[];
   deliverables(project: string | null): DeliverableLite[];
@@ -54,7 +54,7 @@ export type ToolOutcome =
   | { kind: "result"; response: Record<string, unknown> }
   | { kind: "show"; cardId: string; response: Record<string, unknown> }
   /** `card`: what a tap card says it will do; `done`: the line said (and shown) once it went through. */
-  | { kind: "write"; route: ProposalRoute; body: Record<string, unknown>; card: string; done: string; cardId: string | null; stakes: string[]; awaitChief: boolean }
+  | { kind: "write"; tapOnly: boolean; route: ProposalRoute; body: Record<string, unknown>; card: string; done: string; cardId: string | null; stakes: string[]; awaitChief: boolean }
   | { kind: "ask"; body: Record<string, unknown>; question: string };
 
 const err = (message: string): ToolOutcome => ({ kind: "result", response: { error: message } });
@@ -83,9 +83,9 @@ export const chiefText = (text: string, kind: "ask" | "do") =>
   `[voice] ${text.trim()}\n\n(${kind === "ask" ? "A question by voice" : "An instruction by voice, confirmed by the owner"}: answer in at most three short spoken sentences, with no ids or links.)`;
 
 export function route(name: string, args: Record<string, unknown>, reads: VoiceReads, zone: string): ToolOutcome {
-  const write = (route: ProposalRoute, body: Record<string, unknown>, card: string, done: string, cardId: string | null, stakes: string[] = [], awaitChief = false): ToolOutcome => {
+  const write = (route: ProposalRoute, body: Record<string, unknown>, card: string, done: string, cardId: string | null, stakes: string[] = [], { awaitChief = false, tapOnly = false }: { awaitChief?: boolean; tapOnly?: boolean } = {}): ToolOutcome => {
     const bad = checkBody(route, body);
-    return bad ? err(`that isn't a valid ${route} write: ${bad}`) : { kind: "write", route, body, card, done, cardId, stakes: [card, ...stakes], awaitChief };
+    return bad ? err(`that isn't a valid ${route} write: ${bad}`) : { kind: "write", tapOnly, route, body, card, done, cardId, stakes: [card, ...stakes], awaitChief };
   };
   switch (name) {
     case "board": {
@@ -122,14 +122,16 @@ export function route(name: string, args: Record<string, unknown>, reads: VoiceR
       const note = str(args.note) || null;
       if (!opt && !note) return err("pick an option, or say what to write");
       if (!opt && !c.allowText) return err("this card needs one of its options");
+      const replacement = opt?.id === "1" ? c.replacement : undefined;
       const what = opt ? `option ${opt.id}, ${opt.label}` : "a note";
       return write(
         "answer",
-        { id: c.id, rev: c.rev, option: opt?.id ?? null, text: note, via: "voice" },
-        `Answer "${c.title}" with ${what}${note ? `, saying: ${note}` : ""}.`,
+        cardAnswer(c, opt?.id ?? null, note, "voice"),
+        `Answer "${c.title}" with ${what}${note ? `, saying: ${note}` : ""}.${replacement ? ` ${c.question} ${replacement}` : ""}`,
         `Answered "${c.title}": ${what}${note ? `, "${note}"` : ""}.`,
         c.id,
         [c.title, c.question, ...c.options.map((o) => o.label), c.highStakes ? "secret" : null].filter((x): x is string => !!x),
+        { tapOnly: !!replacement },
       );
     }
     case "defer_card": {
@@ -148,7 +150,7 @@ export function route(name: string, args: Record<string, unknown>, reads: VoiceR
     }
     case "tell_chief": {
       const text = str(args.text);
-      return write("cosMessage", { text: chiefText(text, "do") }, `Ask the Chief of Staff to: ${text}.`, `Asked the Chief of Staff to: ${text}`, null, [text], true);
+      return write("cosMessage", { text: chiefText(text, "do") }, `Ask the Chief of Staff to: ${text}.`, `Asked the Chief of Staff to: ${text}`, null, [text], { awaitChief: true });
     }
     case "ask_chief": {
       const question = str(args.question);

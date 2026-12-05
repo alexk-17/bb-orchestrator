@@ -279,8 +279,7 @@ export class VoiceSession {
         this.respond(conn, callId, name, out.response);
         return;
       case "write": {
-        if (highStakes(...out.stakes)) {
-          // merge, production, money, secrets: a card only a tap sends
+        if (out.tapOnly || highStakes(...out.stakes)) {
           const { proposal, replaced } = this.book.propose({ route: out.route, body: out.body, readback: out.card, cardId: out.cardId });
           if (replaced) this.page({ type: "proposal_gone", id: replaced, reason: "replaced" });
           this.awaitChiefFor.set(proposal.id, out.awaitChief);

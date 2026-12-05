@@ -1,7 +1,7 @@
 import { styleHref } from "./style-href.ts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Markdown, useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { WRITES, type Card, type NeedsYou, type Preset, type answerBody, type deferBody, type interactionAnswerBody, type returnBody, type secretBody } from "../contract.ts";
+import { cardAnswer, WRITES, type Card, type NeedsYou, type Preset, type deferBody, type interactionAnswerBody, type returnBody, type secretBody } from "../contract.ts";
 import { Blocks, untickedText } from "./blocks.tsx";
 import { type Picks, picksFor, togglePick } from "./unticked.ts";
 import { QuestionCard, ixKey } from "./question-card.tsx";
@@ -389,7 +389,7 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
   };
   const act: Act = {
     answer(card, _list, option, note) {
-      const body: z.input<typeof answerBody> = { id: card.id, rev: card.rev, option, text: note.trim() ? note : null, via: via() };
+      const body = cardAnswer(card, option, note.trim() ? note : null, via());
       send(card, "answer", "both", WRITES.answer, body);
     },
     defer(card, preset) {

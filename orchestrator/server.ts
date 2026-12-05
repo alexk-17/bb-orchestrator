@@ -99,7 +99,7 @@ import {
 } from "./core/memory.ts";
 import { formAt, tokensForLevel } from "./mons.ts";
 import { placeable, pruneSections } from "./core/sections.ts";
-import { type Agent, type Decision, EngineError, OUTCOMES, projectTitle, type Role, ROLES, sectionTitle } from "./core/model.ts";
+import { type Agent, type Decision, EngineError, OUTCOMES, replacementFields, projectTitle, type Role, ROLES, sectionTitle } from "./core/model.ts";
 import { introSentence, type LeadStartPorts, leadBrief, loadBrief, parseRepos, projectFolder, samePath, scopingThreadStart, startLead, type StartedBy } from "./core/start.ts";
 import { freshHandoff, HANDOFF_FRESH_MS, MID_TURN, movePrompt, moveSelection } from "./core/move.ts";
 import { cascadeFrom, type Facts, inFlightLines, inFlightRefusal, type Kept, keepReason, keptLine, type Link, restoreLead, settleInBb } from "./core/archive-project.ts";
@@ -725,7 +725,8 @@ export default async function plugin(bb: BbPluginApi) {
     parameters: z.object({
       id: z.string().optional(),
       action: z.enum(["settle", "ask_person", "merge", "bounce", "propose_rule"]),
-      evidence: z.array(z.string()).min(2).max(50).optional().describe("propose_rule only: owner-answered card ids in place of an offer card id"),
+      supersedes: z.preprocess(fromJson, z.array(z.string()).min(1).max(10)).optional().describe("propose_rule only: live rule ids with the same project and kinds to retire on approval"),
+      evidence: z.preprocess(fromJson, z.array(z.string()).min(2).max(50)).optional().describe("propose_rule only: owner-answered card ids in place of an offer card id"),
       rule_id: z.string().optional(),
       option: z.string().optional(),
       note: z.string().max(2000).optional(),
@@ -738,7 +739,13 @@ export default async function plugin(bb: BbPluginApi) {
       revision: z.number().int().min(0).optional().describe("settle, ask_person, merge, bounce: the revision of the card you triaged, from its asker's revision notice; leave out for a card never revised. A newer revision is refused as stale"),
       into_revision: z.number().int().min(0).optional().describe("merge only: the revision of the card you merge into, as you read it; leave out for one never revised. A newer revision is refused as stale"),
       rule: z
-        .preprocess(fromJson, z.object({ from: z.array(z.string()).optional(), words: z.array(z.string()).optional(), without: z.array(z.string()).optional(), key_prefix: z.string().nullable().optional(), option: z.array(z.string()).optional() }))
+        .preprocess(fromJson, z.object({
+          from: z.array(z.string()).optional(),
+          words: z.array(z.string()).optional(),
+          without: z.array(z.string()).optional(),
+          key_prefix: z.preprocess((v) => (typeof v === "string" && v.trim() === "null" ? null : v), z.string().nullable()).optional(),
+          option: z.array(z.string()).optional(),
+        }))
         .optional()
         .describe("propose_rule only: a matcher for named evidence, or refinements to the offer's matcher"),
     }),
@@ -746,7 +753,7 @@ export default async function plugin(bb: BbPluginApi) {
       run(threadId, (a) => {
         if (p.action === "propose_rule") {
           if (!p.note) throw new EngineError("invalid", "propose_rule needs note: the rule in one line");
-          const d = engine.proposeRule(a, p.id ?? null, p.note, p.rule ?? null, p.evidence);
+          const d = engine.proposeRule(a, p.id ?? null, p.note, p.rule ?? null, p.evidence, p.supersedes);
           if (d.answer) return `${d.id} "Make this a rule?" was already answered: ${d.answer.label ?? d.answer.text ?? "no option"}.`;
           return `${d.id} "Make this a rule?" is in ${O.name}'s Needs you. A yes adds the rule; the answer comes to you.`;
         }
@@ -2257,6 +2264,7 @@ export default async function plugin(bb: BbPluginApi) {
     deferredUntil: d.deferred?.until ?? null,
     returnedAt: d.returned?.at ?? null,
     blocks: d.request.blocks ?? [],
+    ...replacementFields(d),
     queued: held.filter((h) => h.orchestrator.held?.behind === d.id).length,
     prs: (d.request.blocks ?? []).flatMap((b) => {
       if (b.kind !== "pr") return [];
@@ -2783,7 +2791,7 @@ export default async function plugin(bb: BbPluginApi) {
     return id;
   });
   write(WRITES.answer, answerBody, (b) =>
-    b.option === null && looksLikeCode(b.text) ? keepSecret(b.id, b.rev, b.text!, b.via, true) : engine.personAnswer(b.id, b.rev, b.option, b.text, b.via).rev,
+    b.option === null && looksLikeCode(b.text) ? keepSecret(b.id, b.rev, b.text!, b.via, true) : engine.personAnswer(b.id, b.rev, b.option, b.text, b.via, b.supersedes).rev,
   );
   write(WRITES.secret, secretBody, (b) => keepSecret(b.id, b.rev, b.value, b.via, false));
   write(WRITES.defer, deferBody, (b) => {
