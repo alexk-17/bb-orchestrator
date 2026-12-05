@@ -1,17 +1,9 @@
-// Rules from answers (2026-11-16). The owner answered 115 cards in 2.4 days, and 69% took the recommended option, yet
-// no standing rule existed. Now the CoS is offered a rule once the owner has answered 2-3 cards the same way. The owner
-// approves it on one "Make this a rule?" card, and later matching cards are settled by it without reaching them. What
-// matters: a rule never settles a card it doesn't match (a false match settles something the owner should have seen),
-// it never answers a card differently from how the owner did, and merges, sign-ins and production stay with the owner.
-// The fixtures are the real candidates from 11-13..11-16, shortened to the caps and neutralised: preview recreate 3/3
-// (the third answered with option 2), QA setup fixes (8/8 recommended, two of them a flag override and a sign-in), and
-// the nightly memory publish 2/2.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { Engine, type AskInput, type DeliverResult } from "../core/engine.ts";
 import type { Agent, Decision, Item } from "../core/model.ts";
-import { allowFrom, matchRule, shapeOf } from "../core/rules.ts";
+import { allowFrom, matchRule, ownerPick, shapeOf } from "../core/rules.ts";
 
 function setup() {
   let clock = Date.parse("2026-11-14T03:00:00Z");
@@ -355,4 +347,142 @@ test("the owner approves exactly the text the card shows: a stated rule is never
   assert.ok(d.ask!.question.endsWith(fits), "the whole text is on the card");
   approve(s, d);
   assert.equal(s.e.rules()[0]!.text, fits, "and the saved text is what was shown");
+});
+
+test("named evidence supports a rule proposal without an offer and only the owner grants it", () => {
+  const s = setup();
+  const card = { title: "Publish a report?", question: "Publish the ready report?", context: "A credential reference was removed.",
+    options: [{ label: "Publish ready report" }, { label: "Hold" }] };
+  const a = answered(s, s.files, card, "1");
+  const b = answered(s, s.files, card, "1");
+  assert.equal(offers(s).length, 0);
+  const match = { from: ["lead:files"], words: ["report"], option: ["publish", "ready"] };
+  assert.throws(() => s.e.proposeRule(s.cos, null, "Publish ready reports", match, [a.id, a.id]), /distinct/);
+  const p = s.e.proposeRule(s.cos, null, "Publish ready reports", match, [a.id, b.id]);
+  assert.equal(s.e.proposeRule(s.cos, null, "Publish ready reports", match, [b.id, a.id]).id, p.id);
+  assert.throws(() => s.e.proposeRule(s.cos, null, "Publish only on Fridays", match, [a.id, b.id]), /different rule/);
+  assert.deepEqual(p.orchestrator.rule_proposal?.evidence, [a.id, b.id].sort());
+  assert.deepEqual(p.orchestrator.rule_proposal?.match?.allow, [{ word: "credential*", field: "context" }]);
+  assert.equal(s.e.rules().length, 0);
+  approve(s, p);
+  assert.equal(s.e.proposeRule(s.cos, null, "Publish ready reports", match, [b.id, a.id]).id, p.id);
+  assert.equal(s.e.ask(s.files, card).answer?.by, "rule");
+  assert.equal(s.e.ask(s.files, { ...card, title: "Publish a credential report?" }).answer, null);
+});
+
+test("named evidence cannot exempt a word removed from the owner's version of the card", () => {
+  const s = setup();
+  const card = { title: "Publish a report?", question: "Publish the ready report?", context: "Include the credential.", options: [{ label: "Publish ready report" }, { label: "Hold" }] };
+  const hidden = s.e.ask(s.files, card);
+  const shown = s.e.triageAskPerson(s.cos, hidden.id, { question: card.question, options: card.options, context: "A credentialed reviewer checked it.", allowText: true });
+  assert.deepEqual(allowFrom([approve(s, shown)]), []);
+  const ordinary = answered(s, s.files, { ...card, context: "" }, "1");
+  assert.throws(() => s.e.proposeRule(s.cos, null, "Publish ready reports", { from: ["lead:files"], words: ["report"], option: ["publish", "ready"] }, [hidden.id, ordinary.id]), /named evidence/);
+});
+
+test("named evidence cannot bypass a conflicting past choice or supply exemptions from a mismatched card", () => {
+  const s = setup();
+  const card = { title: "Publish a report?", question: "Publish the ready report?", options: [{ label: "Publish ready report" }, { label: "Hold" }] };
+  const a = answered(s, s.files, card, "1");
+  const b = answered(s, s.files, card, "1");
+  const mismatched = answered(s, s.files, { ...card, title: "Ship transcripts?", question: "Ship the transcripts?", context: "Deploy.", options: [{ label: "Ship transcripts" }, { label: "Wait" }] }, "1");
+  const match = { from: ["lead:files"], words: ["report"], option: ["publish", "ready"] };
+  assert.throws(() => s.e.proposeRule(s.cos, null, "Publish ready reports", match, [a.id, b.id, mismatched.id]), /evidence.*doesn't match/i);
+  const c = answered(s, s.files, card, "2");
+  assert.throws(() => s.e.proposeRule(s.cos, null, "Publish ready reports", match, [a.id, b.id]), new RegExp(`would answer ${c.id}`));
+  assert.equal(s.e.rules().length, 0);
+});
+
+test("an owner-facing negation cannot become evidence for an affirmative choice", () => {
+  const s = setup();
+  const card = { title: "Publish a report?", question: "Publish the report?", options: [{ label: "Publish report" }, { label: "Wait" }] };
+  for (const label of ["Do not publish report", "Avoid publishing the report", "Keep the report private", "Hold the report"]) {
+    const d = s.e.ask(s.files, card);
+    const shown = s.e.triageAskPerson(s.cos, d.id, { question: card.question, options: [{ label }, { label: "Wait" }], allowText: true });
+    assert.equal(ownerPick(approve(s, shown)), null, label);
+  }
+  const d = s.e.ask(s.files, { ...card, options: [{ label: "Publish report", detail: "The report is ready to share." }, { label: "Wait" }] });
+  const shown = s.e.triageAskPerson(s.cos, d.id, { question: card.question, options: [{ label: "Publish report", detail: "This report is ready for sharing." }, { label: "Wait" }], allowText: true });
+  assert.equal(ownerPick(approve(s, shown)), "1");
+});
+
+test("changing the question's polarity makes even identical options unusable as evidence", () => {
+  const s = setup();
+  const options = [{ label: "Follow recommendation" }, { label: "Wait" }];
+  const ids = ["Should we not publish the report?", "Should we refrain from publishing the report?"].map((question) => {
+    const d = s.e.ask(s.files, { title: "Publish a report?", question: "Should we publish the report?", options });
+    const shown = s.e.triageAskPerson(s.cos, d.id, { question, options, allowText: true });
+    const answered = approve(s, shown);
+    assert.equal(ownerPick(answered), null);
+    return answered.id;
+  });
+  assert.throws(() => s.e.proposeRule(s.cos, null, "Publish reports", { from: ["lead:files"], words: ["publish", "report"], option: ["follow", "recommendation"] }, ids),
+    /named evidence/);
+  const d = s.e.ask(s.files, { title: "Publish a report?", question: "Which version should we publish?", options });
+  const rewritten = s.e.triageAskPerson(s.cos, d.id, { question: "Which audience should get the report?", options, allowText: true });
+  assert.equal(shapeOf(approve(s, rewritten)), null);
+});
+
+test("changing the recommendation in context makes identical questions and options unusable as evidence", () => {
+  const s = setup();
+  const card = { title: "Publish a report?", question: "Should we publish the report?", context: "Recommend publishing the report.", options: [{ label: "Follow recommendation" }, { label: "Wait" }] };
+  const ids = ["first", "second"].map((key) => {
+    const d = s.e.ask(s.files, { ...card, key });
+    const shown = s.e.triageAskPerson(s.cos, d.id, { question: card.question, context: "Recommend keeping the report internal.", options: card.options, allowText: true });
+    return approve(s, shown).id;
+  });
+  assert.throws(() => s.e.proposeRule(s.cos, null, "Publish reports", { from: ["lead:files"], words: ["publish", "report"], option: ["follow", "recommendation"] }, ids), /named evidence/);
+  const unchanged = [answered(s, s.files, card, "1"), answered(s, s.files, card, "1")];
+  assert.throws(() => s.e.proposeRule(s.cos, null, "Publish reports", { from: ["lead:files"], words: ["publish", "report"], option: ["follow", "recommendation"] }, unchanged.map((d) => d.id)), /can't be told which/);
+  const approach = { ...card, options: [{ label: "Use this approach" }, { label: "Wait" }] };
+  const d = s.e.ask(s.files, approach);
+  const shown = s.e.triageAskPerson(s.cos, d.id, { question: approach.question, context: "Keep the report internal.", options: approach.options, allowText: true });
+  assert.equal(ownerPick(approve(s, shown)), null);
+});
+
+test("the engine's timeout note leaves the asker's context usable as evidence", () => {
+  const s = setup();
+  const card = { title: "Publish a report?", question: "Should we publish the report?", context: "Recommend publishing the report.", options: [{ label: "Publish report" }, { label: "Wait" }] };
+  const d = s.e.ask(s.files, card);
+  s.advance(s.e.settings.escalateMs + 1);
+  s.e.tick();
+  const shown = s.e.decision(d.id)!;
+  assert.match(shown.ask?.context ?? "", /as the asker wrote it/);
+  assert.equal(shapeOf(approve(s, shown))?.chosenId, "1");
+});
+
+test("an affirmative matcher cannot use a negated answer as evidence or choose it later", () => {
+  const s = setup();
+  const card = { title: "Publish a report?", question: "Publish the report?", options: [{ label: "Avoid publishing the report" }, { label: "Wait" }] };
+  const a = answered(s, s.files, card, "1");
+  const b = answered(s, s.files, card, "1");
+  const match = { from: ["lead:files"], words: ["report"], option: ["publish*", "report"] };
+  assert.throws(() => s.e.proposeRule(s.cos, null, "Publish reports", match, [a.id, b.id]), /negated option/);
+  assert.ok("miss" in matchRule({ ...match, without: [], key_prefix: null }, a));
+  const detail = s.e.ask(s.files, { ...card, options: [{ label: "Publish report", detail: "Avoid publishing the report." }, { label: "Wait" }] });
+  assert.ok("miss" in matchRule({ ...match, without: [], key_prefix: null }, detail));
+  const refusal = s.e.ask(s.files, { ...card, options: [{ label: "Publish report", detail: "Do not do it." }, { label: "Wait" }] });
+  assert.ok("miss" in matchRule({ ...match, without: [], key_prefix: null }, refusal));
+  const banned = s.e.ask(s.files, { ...card, question: "Is it not time to publish the report?", options: [{ label: "Publish report" }, { label: "Wait" }] });
+  assert.deepEqual(matchRule({ ...match, without: ["not"], key_prefix: null }, banned), { miss: 'it mentions "not"' });
+});
+
+test("a matcher explicitly selecting Hold still settles that option", () => {
+  const s = setup();
+  const card = s.e.ask(s.files, { title: "Publish a report?", question: "Publish the report?", options: [{ label: "Publish report" }, { label: "Hold report for weekly review" }] });
+  assert.deepEqual(matchRule({ from: ["lead:files"], words: ["report"], option: ["hold", "report"], without: [], key_prefix: null }, card), { option: "2" });
+});
+
+test("named, offered, and reordered evidence retries identify the same answered proposal", () => {
+  const s = setup();
+  const card = { title: "Publish ready report?", question: "Publish the ready report?", options: [{ label: "Publish ready report" }, { label: "Wait" }] };
+  const a = answered(s, s.files, { ...card, key: "report:1" }, "1");
+  const b = answered(s, s.files, { ...card, key: "report:2" }, "1");
+  assert.equal(offers(s).length, 1);
+  const match = { from: ["lead:files"], words: ["ready", "report"], without: [], option: ["publish", "ready"], key_prefix: null };
+  const named = s.e.proposeRule(s.cos, null, "Publish ready reports", match, [a.id, b.id]);
+  approve(s, named);
+  assert.equal(s.e.proposeRule(s.cos, b.id, "Publish ready reports", { ...match, words: ["report", "ready"] }).id, named.id);
+  s.db.prepare("DELETE FROM decisions WHERE id IN (?, ?)").run(a.id, b.id);
+  assert.equal(s.e.proposeRule(s.cos, null, "Publish ready reports", match, [b.id, a.id]).id, named.id);
 });

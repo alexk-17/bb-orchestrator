@@ -74,7 +74,7 @@ export async function readThreadPrs(engine: Engine, bb: ReadonlyMap<string, PrRe
       }
       out.linked.push(`${t.agent.address} ${r.pullRequest.url}`);
     }
-    engine.prSeen(t.agent, env, r, "", !t.linked);
+    engine.prSeen(t.agent, env, r, { linking: !t.linked });
   }
   return out;
 }

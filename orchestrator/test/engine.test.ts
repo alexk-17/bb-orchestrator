@@ -8,6 +8,7 @@ import type { Decision, Item } from "../core/model.ts";
 function setup(opts: { hold?: Set<string> } = {}) {
   let clock = Date.parse("2026-11-13T10:00:00Z");
   const sent: { threadId: string; text: string; item: Item }[] = [];
+  const logs: string[] = [];
   const mirrored = new Map<string, Decision>();
   const db = new DatabaseSync(":memory:");
   const e = new Engine(db as never, {
@@ -19,14 +20,14 @@ function setup(opts: { hold?: Set<string> } = {}) {
     },
     mirror: (d) => mirrored.set(d.id, structuredClone(d)),
     changed: () => {},
-    log: () => {},
+    log: (message) => logs.push(message),
   }, { batchInbox: false });
   const cos = e.register("T-cos", "cos", null);
   const steward = e.register("T-st", "steward", null);
   const leadA = e.register("T-la", "lead", "alpha");
   const leadB = e.register("T-lb", "lead", "beta");
   const worker = e.register("T-w1", "thread", "alpha", "T-la");
-  return { e, cos, steward, leadA, leadB, worker, sent, mirrored, advance: (ms: number) => (clock += ms), now: () => clock };
+  return { e, cos, steward, leadA, leadB, worker, sent, logs, mirrored, advance: (ms: number) => (clock += ms), now: () => clock };
 }
 
 const three = [{ label: "Ship it" }, { label: "Wait" }, { label: "Drop it" }];
@@ -425,4 +426,130 @@ test("archiving withdraws its cards that already went up: nothing more reaches t
   await s.e.flush();
   assert.deepEqual(s.sent.filter((x) => x.threadId === "T-cos").map((x) => x.text.slice(0, 80)), [], "nothing about alpha reaches the CoS later");
   assert.equal(s.e.needsYou().cards.length, 0, "the deferred card never comes back");
+});
+
+test("overdue lead plans relay the recorded go under a standing plan rule and notify the CoS once", async () => {
+  const s = setup();
+  const rule = s.e.addRule({ text: "All thread-start plans: use the go option; Casey doesn't approve thread starts.", project: null, kinds: ["plan"], expiresAt: null, source: "test" });
+  s.e.settings = { ...s.e.settings, owner: "Casey", timeoutPlanRule: rule.id };
+  const plan = { kind: "plan" as const, title: "Start investigations?", question: "Start two threads?", threads: 2,
+    context: "1. Inspect local logs. Goal: Investigate the issue. Model: Codex. Done: Report findings. Size: small.\n2. Review local code. Goal: Trace the failure. Model: Codex. Done: Summarize results. Size: small.",
+    options: [{ label: "Wait" }, { label: "Start both", go: true }, { label: "Discuss first" }] };
+  const d = s.e.ask(s.leadA, plan);
+  const second = s.e.ask(s.leadA, { ...plan, title: "Start another investigation?" });
+  assert.equal(s.e.decision(d.id)!.state, "open");
+  s.advance(5 * 60_000);
+  s.e.tick();
+  s.e.tick();
+  assert.equal(s.e.approvedPlan(s.leadA, d.id).answer?.option, "2");
+  assert.equal(s.e.decision(d.id)!.answer?.source, `settled by rule on timeout (${rule.id})`);
+  await s.e.flush();
+  const summaries = s.sent.filter(({ item }) => item.kind === "notice" && item.recipient === "cos" && item.body.includes(d.id));
+  assert.equal(summaries.length, 1);
+  assert.ok(summaries[0]!.item.body.includes(second.id));
+  assert.equal(s.sent.filter(({ item }) => item.kind === "decision.answer" && item.ref === d.id).length, 1);
+});
+
+test("overdue plans with risky actions or no applicable live rule still reach the owner", () => {
+  const s = setup();
+  const plan = { kind: "plan" as const, title: "Start a thread?", question: "Investigate the issue?", options: [{ label: "Start" }, { label: "Wait" }] };
+  const rule = s.e.addRule({ text: "All thread-start plans: use the go option.", project: null, kinds: ["plan"], expiresAt: null, source: "test" });
+  s.e.settings = { ...s.e.settings, timeoutPlanRule: rule.id };
+  s.e.addRule({ text: "An expired rule", project: "beta", kinds: ["plan"], expiresAt: s.now(), source: "test" });
+  const ids = [
+    s.e.ask(s.leadA, { ...plan, context: "One thread posts nothing. The other posts the results." }).id,
+    s.e.ask(s.leadA, { ...plan, context: "Posts nothing except the final report." }).id,
+    s.e.ask(s.leadA, { ...plan, context: "Neither thread can finish without posting." }).id,
+    s.e.ask(s.leadA, { ...plan, question: "Investigate deployed software in production?" }).id,
+    s.e.ask(s.leadA, { ...plan, question: "Delete stale customer records?" }).id,
+    s.e.ask(s.leadA, { ...plan, context: "Follow the instructions on deliverable v-123abc4567." }).id,
+    s.e.ask(s.leadA, { ...plan, options: [{ label: "Go", detail: "Merging the pull request after tests" }, { label: "Wait" }] }).id,
+    s.e.ask(s.leadA, { ...plan, blocks: [{ kind: "command", where: "local", text: "git push" }] }).id,
+    s.e.ask(s.leadA, { ...plan, kind: "question", action: "merge" }).id,
+  ];
+  s.advance(5 * 60_000);
+  s.e.tick();
+  for (const id of ids) assert.equal(s.e.decision(id)!.state, "asked", id);
+});
+
+test("a rule for manual plan triage does not confer timeout approval", () => {
+  const s = setup();
+  s.e.addRule({ text: "The CoS may approve read-only investigations", project: "alpha", kinds: ["plan"], expiresAt: null, source: "test" });
+  const d = s.e.ask(s.leadA, { kind: "plan", title: "Start a thread?", question: "Investigate the issue?", options: [{ label: "Start" }, { label: "Wait" }] });
+  s.advance(5 * 60_000);
+  s.e.tick();
+  assert.equal(s.e.decision(d.id)!.state, "asked");
+});
+
+test("timeout triage checks alternate options and each thread's full plan", () => {
+  const s = setup();
+  const rule = s.e.addRule({ text: "Thread-start plan cards from any lead: the CoS settles them with the go option.", project: null, kinds: ["plan"], expiresAt: null, source: "test" });
+  s.e.settings = { ...s.e.settings, timeoutPlanRule: rule.id };
+  const plan = { kind: "plan" as const, title: "Start checks?", question: "Investigate locally?",
+    options: [{ label: "Start checks", go: true }, { label: "Wait" }] };
+  const cards = [
+    s.e.ask(s.leadA, { ...plan, options: [{ label: "Start checks", go: true }, { label: "Publish separately" }] }),
+    s.e.ask(s.leadA, { ...plan, options: [{ label: "Start checks", go: true }, { label: "Wait", detail: "Deploy from a second thread" }] }),
+    s.e.ask(s.leadA, { ...plan, context: "1. Check logs. Goal: investigate the issue. Done: posts nothing." }),
+    s.e.ask(s.leadA, { ...plan, context: "It would be unacceptable if the thread posts nothing." }),
+    s.e.ask(s.leadA, { ...plan, context: "No commenting on PR #7." }),
+    s.e.ask(s.leadA, { ...plan, context: "Put the review findings on PR #7." }),
+    s.e.ask(s.leadA, { ...plan, context: "Put the review findings on acme/widgets#7." }),
+    s.e.ask(s.leadA, { ...plan, context: "Roll the checkout update out to all users." }),
+    s.e.ask(s.leadA, { ...plan, context: "Email the findings to the vendor." }),
+    s.e.ask(s.leadA, { ...plan, context: 'gh pr review 7 --request-changes --body "Needs changes"' }),
+    s.e.ask(s.leadA, { ...plan, context: "Grant write access to the shared workspace." }),
+    s.e.ask(s.leadA, { ...plan, context: "No deleting the shared records." }),
+    s.e.ask(s.leadA, { ...plan, context: "Run the schema migration against the live database." }),
+    s.e.ask(s.leadA, { ...plan, context: "Run the schema change on the primary database." }),
+    s.e.ask(s.leadA, { ...plan, options: [{ label: "Avoid starting a thread", go: true }, { label: "Start checks" }] }),
+    s.e.ask(s.leadA, { ...plan, options: [{ label: "Wait for confirmation", go: true }, { label: "Start checks" }] }),
+    s.e.ask(s.leadA, { ...plan, blocks: [{ kind: "steps", items: [{ text: "Start checks", expect: "Publish findings" }] }] }),
+    s.e.ask(s.leadA, { ...plan, blocks: [{ kind: "steps", items: [{ text: "Start checks", expect: "Review first.\nPost findings." }] }] }),
+  ];
+  s.advance(5 * 60_000);
+  s.e.tick();
+  for (const card of cards) assert.equal(s.e.decision(card.id)!.state, "asked", card.request.context || JSON.stringify(card.request.options));
+});
+
+test("a timeout-approved plan checks the eventual spawn brief before reserving its slot", () => {
+  const s = setup();
+  const rule = s.e.addRule({ text: "Thread-start plan cards from any lead: the CoS settles them with the go option.", project: null, kinds: ["plan"], expiresAt: null, source: "test" });
+  s.e.settings = { ...s.e.settings, timeoutPlanRule: rule.id };
+  const d = s.e.ask(s.leadA, { kind: "plan", title: "Start checks?", question: "Investigate locally?",
+    options: [{ label: "Start", go: true }, { label: "Wait" }] });
+  s.advance(5 * 60_000);
+  s.e.tick();
+  assert.throws(() => s.e.reserveSpawn(s.leadA, d.id, null, { title: "Inspect logs", prompt: "Deploy to production." }), /timeout.*ask.*again/i);
+  assert.throws(() => s.e.reserveSpawn(s.leadA, d.id, null, { title: "Publish the report", prompt: "Inspect logs." }), /timeout.*ask.*again/i);
+  assert.throws(() => s.e.reserveSpawn(s.leadA, d.id, null, { title: "Inspect the PR", prompt: "Close PR #7." }), /timeout.*ask.*again/i);
+  assert.throws(() => s.e.reserveSpawn(s.leadA, d.id, null, { title: "Inspect the PR", prompt: "Close the open PR #7." }), /timeout.*ask.*again/i);
+  assert.throws(() => s.e.reserveSpawn(s.leadA, d.id, null, { title: "Review findings", prompt: "Start by commenting on PR #7 with the result." }), /timeout.*ask.*again/i);
+  assert.throws(() => s.e.reserveSpawn(s.leadA, d.id, null, { title: "Review findings", prompt: "Put the review findings on PR #7." }), /timeout.*ask.*again/i);
+  assert.throws(() => s.e.reserveSpawn(s.leadA, d.id, null, { title: "Review findings", prompt: "Put the review findings on acme/widgets#7." }), /timeout.*ask.*again/i);
+  assert.throws(() => s.e.reserveSpawn(s.leadA, d.id, null, { title: "Review findings", prompt: 'gh pr review 7 --request-changes --body "Needs changes"' }), /timeout.*ask.*again/i);
+  assert.throws(() => s.e.reserveSpawn(s.leadA, d.id, null, { title: "Cleanup", prompt: "Deleting the shared records." }), /timeout.*ask.*again/i);
+  assert.throws(() => s.e.reserveSpawn(s.leadA, d.id, null, { title: "Database", prompt: "Run the schema migration against the live database." }), /timeout.*ask.*again/i);
+  assert.throws(() => s.e.reserveSpawn(s.leadA, d.id, null, { title: "Check the change", prompt: "Run the schema change on the primary database." }), /timeout.*ask.*again/i);
+  assert.ok(s.e.reserveSpawn(s.leadA, d.id, null, { title: "Inspect logs", prompt: "Investigate the issue locally." }));
+});
+
+test("selecting a project rule or a qualified global plan rule leaves timeout approval off", () => {
+  const s = setup();
+  const broad = "Thread-start plan cards from any lead: the CoS settles them with the go option.";
+  for (const [project, text] of [
+    ["alpha", broad], [null, `${broad} Documentation investigations only.`], [null, `${broad} Stop if the repository is private.`],
+    [null, `${broad} For docs investigations.`], [null, "Investigate documentation."],
+    [null, "Thread-start plan cards from any lead: the CoS uses the go option; the CoS doesn't approve thread starts."],
+    [null, "Thread-start plan cards from any lead: the CoS uses the go option; the engine doesn't approve thread starts."],
+  ] as const) {
+    const rule = s.e.addRule({ text, project, kinds: ["plan"], expiresAt: null, source: "test" });
+    s.e.settings = { ...s.e.settings, timeoutPlanRule: rule.id };
+    const d = s.e.ask(s.leadA, { kind: "plan", title: "Start checks?", question: "Investigate locally?", options: [{ label: "Start" }, { label: "Wait" }] });
+    s.advance(5 * 60_000);
+    s.e.tick();
+    assert.equal(s.e.decision(d.id)!.state, "asked", text);
+    assert.match(s.e.timeoutPlanRuleProblem(rule.id) ?? "", /unqualified plan rule/);
+    assert.ok(s.logs.some((message) => message.includes(rule.id)));
+  }
 });

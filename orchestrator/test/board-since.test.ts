@@ -380,7 +380,7 @@ test("a reported PR first linked after it merged (no PR event) is still read, an
   const now = Date.now();
   const url = "https://github.com/acme-co/quick/pull/4";
   s.at(now - H);
-  s.e.prSeen(t, "env-9", { outcome: "available", pullRequest: { url, number: 4, state: "merged", attention: "merged", checks: { state: "passing" } } }, "", true);
+  s.e.prSeen(t, "env-9", { outcome: "available", pullRequest: { url, number: 4, state: "merged", attention: "merged", checks: { state: "passing" } } }, { linking: true });
   assert.equal((s.db.prepare(`SELECT COUNT(*) AS n FROM events WHERE kind = 'pr'`).get() as { n: number }).n, 0, "linking logs no PR event");
   s.at(now);
   const svc = service(s, (repo) => ({ merged: [merge(repo, 4, now - H, null)], releases: [] }));

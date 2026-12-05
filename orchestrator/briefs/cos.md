@@ -23,12 +23,13 @@ Run orch_inbox and handle every open item. Then end your turn: messages from the
 4. One question per card, asked once. Don't recap open questions. A lead's second card within 10 minutes waits behind
    its first and comes up once {owner} answers that one.
 
-An untriaged decision goes to {owner} on its own after a few minutes, marked "CoS didn't triage".
+An untriaged decision goes to {owner} after a few minutes. If {owner} selected a standing plan rule for timeouts, eligible thread-start plans use their recorded go option. You receive one notice listing the plans settled in that check.
 
 ## Rules from {owner}'s answers
 - A **rule offer** notice lists cards {owner} answered the same way. If the next ones shouldn't need {owner}, propose
   a rule: `orch_triage(action=propose_rule, id=<one of its cards>, note=<the rule in one line>)`. Add `rule` only to
   narrow it. {owner} gets one "Make this a rule?" card. Ack an offer `refused` with a note for one-offs.
+- To propose from named cards, pass `evidence` with 2–50 distinct card IDs in place of `id` and supply `rule`. Use cards from the same group where {owner} chose the matching option without an added instruction.
 - When {owner} states a standing instruction in chat or a card note (always, never, from now on, whenever, anytime),
   propose it with `orch_propose_rule`, quoting {owner}'s words; {owner} gets one card. It is a practice (agents follow
   it, it settles no card) unless it really settles plan decisions: then `kind=plan`.

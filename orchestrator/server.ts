@@ -172,11 +172,20 @@ function fail(text: string) {
 }
 
 export default async function plugin(bb: BbPluginApi) {
+  let validateTimeoutPlanRule: ((id: string) => string | null) | undefined;
   const settings = bb.settings.define(organize({
     ownerName: { type: "string", label: "Your name, as agents and screens say it (empty: agents say \"the owner\", screens say \"you\")", default: "" },
     cosTitle: { type: "string", label: "The CoS's name on its thread and in the app", default: "Chief of Staff" },
     stateDir: { type: "string", label: "State folder: decisions/<id>.json, the CoS and Steward folders, dream jobs (empty: state/ in the plugin's data folder)", default: "" },
     escalateMinutes: { type: "number", label: "Untriaged decisions go to you after (minutes)", default: 5 },
+    timeoutPlanRule: { type: "string", label: "Rule ID for timeout approval (a broad plan rule for all leads; empty disables)",
+      experimental_schema: z.string().superRefine((id, ctx) => {
+        const problem = validateTimeoutPlanRule?.(id);
+        if (problem) {
+          bb.log.warn(problem);
+          ctx.addIssue({ code: "custom", message: problem });
+        }
+      }), default: "" },
     batchInbox: { type: "boolean", label: "Batched inbox: one debounced wake per recipient instead of each message into a turn (on, the default; off: per-message delivery)", default: true },
     inboxDebounceMs: { type: "number", label: "Inbox wake debounce (milliseconds)", default: 2000 },
     inboxGapMs: { type: "number", label: "Lead wake gap: least time between two inbox wakes of the same lead; the owner's items and overdue items skip it (milliseconds, 0 = off)", default: 120000 },
@@ -372,9 +381,16 @@ export default async function plugin(bb: BbPluginApi) {
     { now: () => Date.now(), externalEnabled: (source, to) => {
       try { allowImport(effectiveRoutes(), source, to); return true; }
       catch { return false; }
+    }, projectRepo: (slug) => {
+      try {
+        const folder = projectFolder(projectFolders(), slug);
+        const repos = folder ? parseRepos(readFileSync(join(folder, "PROJECT.md"), "utf8"), true) : [];
+        return repos.length === 1 ? repos[0]!.remote ?? null : null;
+      } catch { return null; }
     }, deliver, mirror, changed, log: (m) => bb.log.warn(m), cardUp: (d) => void pushCard(d), delivered: (d) => void pushDelivered(d), files: () => ({ dir: join(stateDir(), "deliverables"), kept: join(stateDir(), "threads") }) },
-    { escalateMs: cfg.escalateMinutes * 60_000, resendMs: cfg.resendMinutes * 60_000, owner: cfg.ownerName, pokemon: cfg.pokemon, batchInbox: cfg.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, cfg.inboxDebounceMs || 2000)), inboxGapMs: gapMs(cfg.inboxGapMs), inboxSteerAfterMs: steerMs(cfg.inboxSteerAfterMs), personas: loadPack(cfg.personaPack) },
+    { escalateMs: cfg.escalateMinutes * 60_000, timeoutPlanRule: cfg.timeoutPlanRule?.trim() ?? "", resendMs: cfg.resendMinutes * 60_000, owner: cfg.ownerName, pokemon: cfg.pokemon, batchInbox: cfg.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, cfg.inboxDebounceMs || 2000)), inboxGapMs: gapMs(cfg.inboxGapMs), inboxSteerAfterMs: steerMs(cfg.inboxSteerAfterMs), personas: loadPack(cfg.personaPack) },
   );
+  validateTimeoutPlanRule = (id) => engine.timeoutPlanRuleProblem(id);
   const openPrs = registerOpenPrs(bb, engine, () => cfg);
   const boardSince = registerBoardSince(bb, { db, engine, login: () => cfg.githubLogin, mark, sleep });
   const VIEW_PREFS = "viewPrefs";
@@ -444,7 +460,7 @@ export default async function plugin(bb: BbPluginApi) {
     reviewQueue.changed();
     changed(EVERYTHING);
     const before = engine.settings;
-    engine.settings = { escalateMs: next.escalateMinutes * 60_000, resendMs: next.resendMinutes * 60_000, owner: next.ownerName, pokemon: next.pokemon, batchInbox: next.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, next.inboxDebounceMs || 2000)), inboxGapMs: gapMs(next.inboxGapMs), inboxSteerAfterMs: steerMs(next.inboxSteerAfterMs), personas: loadPack(next.personaPack) };
+    engine.settings = { escalateMs: next.escalateMinutes * 60_000, timeoutPlanRule: next.timeoutPlanRule?.trim() ?? "", resendMs: next.resendMinutes * 60_000, owner: next.ownerName, pokemon: next.pokemon, batchInbox: next.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, next.inboxDebounceMs || 2000)), inboxGapMs: gapMs(next.inboxGapMs), inboxSteerAfterMs: steerMs(next.inboxSteerAfterMs), personas: loadPack(next.personaPack) };
     if (engine.settings.inboxGapMs !== before.inboxGapMs || engine.settings.inboxSteerAfterMs !== before.inboxSteerAfterMs) void flush();
     reloadMemory();
     if (notifyFlip) void notifyOnly();
@@ -704,11 +720,12 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.registerTool({
     name: "orch_triage",
-    description: `CoS only. action=settle: answer from a standing rule (rule_id + option; refused for merge cards). action=ask_person: put it to ${O.name} (question + 2-4 options, recommended first; question at most ${CARD_CAPS.question} characters, details ${CARD_CAPS.detail}, context ${CARD_CAPS.context}). action=merge: it duplicates \`into\`. action=bounce: send it back to its asker instead of on to ${O.name}, note = what to fix (no where or how, a stale claim, a step it can take itself). action=propose_rule: after a rule offer, id = one of its cards, note = the rule in one line (at most 120), rule = optional {from, words, without, key_prefix, option} to narrow the offer's; ${O.name} gets one "Make this a rule?" card.`,
+    description: `CoS only. action=settle: answer from a standing rule (rule_id + option; refused for merge cards). action=ask_person: put it to ${O.name} (question + 2-4 options, recommended first; question at most ${CARD_CAPS.question} characters, details ${CARD_CAPS.detail}, context ${CARD_CAPS.context}). action=merge: it duplicates \`into\`. action=bounce: send it back to its asker instead of on to ${O.name}, note = what to fix (no where or how, a stale claim, a step it can take itself). action=propose_rule: give id of a card in a rule offer or evidence (2–50 owner-answered card ids) with a rule matcher. note is the rule in one line (at most 120). ${O.name} gets one "Make this a rule?" card.`,
     presentation: { label: { pending: "Triaging a decision", completed: "Triaged a decision" } },
     parameters: z.object({
-      id: z.string(),
+      id: z.string().optional(),
       action: z.enum(["settle", "ask_person", "merge", "bounce", "propose_rule"]),
+      evidence: z.array(z.string()).min(2).max(50).optional().describe("propose_rule only: owner-answered card ids in place of an offer card id"),
       rule_id: z.string().optional(),
       option: z.string().optional(),
       note: z.string().max(2000).optional(),
@@ -721,17 +738,19 @@ export default async function plugin(bb: BbPluginApi) {
       revision: z.number().int().min(0).optional().describe("settle, ask_person, merge, bounce: the revision of the card you triaged, from its asker's revision notice; leave out for a card never revised. A newer revision is refused as stale"),
       into_revision: z.number().int().min(0).optional().describe("merge only: the revision of the card you merge into, as you read it; leave out for one never revised. A newer revision is refused as stale"),
       rule: z
-        .preprocess(fromJson, z.object({ from: z.array(z.string()).optional(), words: z.array(z.string()).optional(), without: z.array(z.string()).optional(), key_prefix: z.string().optional(), option: z.array(z.string()).optional() }))
+        .preprocess(fromJson, z.object({ from: z.array(z.string()).optional(), words: z.array(z.string()).optional(), without: z.array(z.string()).optional(), key_prefix: z.string().nullable().optional(), option: z.array(z.string()).optional() }))
         .optional()
-        .describe("propose_rule only: what the rule matches, if narrower than the offer's"),
+        .describe("propose_rule only: a matcher for named evidence, or refinements to the offer's matcher"),
     }),
     execute: (p, { threadId }) =>
       run(threadId, (a) => {
         if (p.action === "propose_rule") {
           if (!p.note) throw new EngineError("invalid", "propose_rule needs note: the rule in one line");
-          const d = engine.proposeRule(a, p.id, p.note, p.rule ?? null);
+          const d = engine.proposeRule(a, p.id ?? null, p.note, p.rule ?? null, p.evidence);
+          if (d.answer) return `${d.id} "Make this a rule?" was already answered: ${d.answer.label ?? d.answer.text ?? "no option"}.`;
           return `${d.id} "Make this a rule?" is in ${O.name}'s Needs you. A yes adds the rule; the answer comes to you.`;
         }
+        if (!p.id) throw new EngineError("invalid", `${p.action} needs id`);
         if (p.action === "bounce") {
           if (!p.note) throw new EngineError("invalid", "bounce needs note: what the asker should fix");
           return `Sent ${engine.triageBounce(a, p.id, p.note, p.revision).id} back to its asker with your note; it never reaches ${O.name}.`;
@@ -997,7 +1016,7 @@ export default async function plugin(bb: BbPluginApi) {
     const changedFor: string[] = [];
     for (const a of agents) {
       const r = res[a.environmentId!];
-      if (r && engine.prSeen(a, a.environmentId!, r, fake ? " [injected]" : "")) changedFor.push(a.address);
+      if (r && engine.prSeen(a, a.environmentId!, r, { injected: !!fake })) changedFor.push(a.address);
     }
     if (changedFor.length) await flush();
     const summary = agents.map((a) => `${a.address}: ${res[a.environmentId!]?.outcome ?? "no reading"}`).join("; ");
@@ -1026,23 +1045,26 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function waitPass(covered: PrResult[], signal?: AbortSignal): Promise<string> {
-    const urls = uncoveredWaitUrls([...engine.openWaitUrls(), ...engine.linkedPrsToRead()], covered);
+    const ordinary = uncoveredWaitUrls([...engine.openWaitUrls(), ...engine.linkedPrsToRead()], covered);
+    const ordinaryKeys = new Set(ordinary.map((url) => url.toLowerCase()));
+    const urls = [...new Map([...ordinary, ...engine.pendingPrCardUrls()].map((url) => [url.toLowerCase(), url])).values()];
     let closed = 0;
     let failed = 0;
     for (const url of urls) {
       if (signal?.aborted) return "stopped";
-      const r = await unlessAborted(
+      const matched = await engine.readWaitPr(url, () => unlessAborted(
         openPrs.readWait(url, signal).catch((e: unknown) => {
           failed++;
           bb.log.warn(`pr-wait ${url}: ${errText(e)}`);
           return null;
         }),
         signal,
-      );
-      if (r) closed += engine.waitPrSeen(r).length;
+      ), !ordinaryKeys.has(url.toLowerCase()));
+      closed += matched.length;
+      if (matched.length) await flush();
     }
     engine.pruneWaitReadings();
-    if (closed) await flush();
+    if (urls.length) await flush();
     return `${urls.length} read with gh${failed ? ` (${failed} failed)` : ""}, ${closed} closed`;
   }
 
@@ -1115,7 +1137,8 @@ export default async function plugin(bb: BbPluginApi) {
       try {
         const a = caller(threadId);
         const task = p.scope_task ? engine.resolveTask(a, p.scope_task) : null;
-        token = engine.reserveSpawn(a, p.plan, task?.id ?? null);
+        const prompt = task ? `${p.prompt.trimEnd()}\n\n${scopingThreadStart(a.project!, task, O.Name, a.address)}\n` : p.prompt;
+        token = engine.reserveSpawn(a, p.plan, task?.id ?? null, { title: p.title, prompt });
         const lead = await threadInfo(a.threadId);
         engine.ensureProject(a.project!, lead.projectId);
         const leadEnv = lead.environmentId ? ((await bb.sdk.environments.get({ environmentId: lead.environmentId })) as unknown as { hostId?: string | null }) : null;
@@ -1139,7 +1162,7 @@ export default async function plugin(bb: BbPluginApi) {
         const t = await bb.sdk.threads.spawn({
           projectId,
           environment: { type: "host", hostId, workspace: { type: "managed-worktree", baseBranch: p.base_branch ? { kind: "named", name: p.base_branch } : { kind: "default" } } },
-          prompt: task ? `${p.prompt.trimEnd()}\n\n${scopingThreadStart(a.project!, task, O.Name, a.address)}\n` : p.prompt,
+          prompt,
           title: p.title,
           ...selection,
           parentThreadId: a.threadId,

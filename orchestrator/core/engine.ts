@@ -18,7 +18,7 @@ import { ownerWords, type OwnerWords } from "./owner.ts";
 import type { Verdict } from "./clean.ts";
 import { externalBody, externalMailSchema, externalPreview, type ExternalMail } from "./integration.ts";
 import type { StartedBy } from "./start.ts";
-import { MOOT_MIN_SHARED, MOOT_WINDOW_MS, sharedWords } from "./moot.ts";
+import { MOOT_MIN_SHARED, MOOT_WINDOW_MS, openPrDependency, sharedWords } from "./moot.ts";
 import { cardRefusal } from "./caps.ts";
 import { type DerivedTable, FOLDER_FILES, LIVE, NEXT_MOVES, OWNER_MAIL } from "../change-notice.ts";
 import { type DirectImage, type ImageType, MAX_IMAGE_BYTES, MAX_IMAGES, withImages, wordsOf } from "./direct-images.ts";
@@ -36,7 +36,7 @@ import { addPin, findPin, getPin, pinViews, unpin, type Pin, type PinTarget, typ
 import { SUMMARY_ANSWERED_SQL, projectBook, searchAnswered, type CardHit, type ProjectBook } from "./book.ts";
 
 type HistoryAgent = HistoryInput["agents"][number];
-import { type RuleMatch, type Shape, allowFrom, matchRule, offerFor, ownerPick, shapeOf, words } from "./rules.ts";
+import { type RuleMatch, type Shape, TIMEOUT_PLAN_SOURCE, allowFrom, broadTimeoutPlanRule, matchRule, offerFor, ownerPick, shapeOf, timeoutPlanGo, timeoutPlanTextSafe, words } from "./rules.ts";
 
 /** orch_needs_you's answered and moot lists by default: the last day, newest 20. */
 export const RECENT_DEFAULT = { ms: 24 * 3_600_000, limit: 20, maxLimit: 200 } as const;
@@ -112,6 +112,7 @@ import {
 
 export interface Settings {
   escalateMs: number; // an untriaged decision goes to the owner after this
+  timeoutPlanRule: string;
   resendMs: number; // an unacked item is re-sent after its recipient has been idle this long
   owner: string; // the ownerName setting: how agents' messages name the owner ("" = "the owner")
   // Off: agents still get a Pokémon in the database, so switching on shows it, but every Agent handed out has mon null.
@@ -126,7 +127,7 @@ export interface Settings {
   // none is set. Picks follow a loaded pack whatever the pokemon setting; what shows needs pokemon on too.
   personas?: PersonaPack | { error: string } | null;
 }
-export const DEFAULT_SETTINGS: Settings = { escalateMs: 5 * 60_000, resendMs: 10 * 60_000, owner: "", pokemon: false, batchInbox: true, inboxDebounceMs: 2000, inboxGapMs: 120_000, inboxSteerAfterMs: 180_000, personas: null };
+export const DEFAULT_SETTINGS: Settings = { escalateMs: 5 * 60_000, timeoutPlanRule: "", resendMs: 10 * 60_000, owner: "", pokemon: false, batchInbox: true, inboxDebounceMs: 2000, inboxGapMs: 120_000, inboxSteerAfterMs: 180_000, personas: null };
 const packOf = (x: Settings["personas"]): PersonaPack | null => (x && !("error" in x) ? x : null);
 
 export type MovePrompt = "pending" | "sent" | "interrupted" | "resent";
@@ -149,6 +150,7 @@ export type DeliverResult = { delivery: "sent" } | { delivery: "queued"; queuedM
 
 export interface Ports {
   now(): number;
+  projectRepo?(slug: string): string | null;
   /** Current operator allow-list: disabling a route pauses unsent external mail and retries. */
   externalEnabled?(source: string, recipient: string): boolean;
   /** Send one item's text to a thread. "held": the thread can't take it now (stopped); try again when it starts. */
@@ -749,6 +751,8 @@ const NEXT_MOVES_SQL = `SELECT id, state, outcome, note, closed_at FROM items WH
 
 export class Engine {
   private _settings: Settings;
+  private timeoutPlanWarning: string | null = null;
+  private prReadsInFlight = new Map<string, Set<{ openedDuringRead: boolean }>>();
   private packLines: Record<string, PackLine> | null = null;
   readonly batch: BatchInbox;
   private inflight = new Set<string>();
@@ -2899,17 +2903,72 @@ export class Engine {
     return (this.db.prepare(`SELECT DISTINCT pr_url FROM waits WHERE closed_at IS NULL ORDER BY pr_url`).all() as { pr_url: string }[]).map((r) => r.pr_url);
   }
 
+  private pendingPrCards(): Decision[] {
+    return (this.db.prepare(`SELECT json FROM decisions WHERE state IN ('open','asked') AND at_level <> 'lead'
+      AND json_extract(json, '$.request.blocks[0].kind') = 'pr'`).all() as { json: string }[])
+      .map((row) => JSON.parse(row.json) as Decision);
+  }
+
+  pendingPrCardUrls(): string[] {
+    return [...new Set(this.pendingPrCards().map((d) => this.prCardDependency(d)).filter((url) => url !== null))];
+  }
+
+  private prCardDependency(d: Decision): string | null {
+    return openPrDependency(d, () => d.project ? this.ports.projectRepo?.(d.project) ?? null : null);
+  }
+
+  private mootPrCards(url: string, state: string, startedAt: number): void {
+    if (state !== "merged" && state !== "closed") return;
+    const cards = this.pendingPrCards().filter((d) => startedAt > Date.parse(d.orchestrator.revised?.at ?? d.created_at) &&
+      (!d.ask || startedAt > Date.parse(d.ask.at)) &&
+      this.prCardDependency(d)?.toLowerCase() === url.toLowerCase());
+    for (const d of cards) {
+      const why = `PR ${url} is ${state}`;
+      this.mootTree(d, why, "orchestrator");
+      this.closeItems(`recipient = 'cos' AND kind = 'decision.new' AND ref = ?`, [d.id], "superseded", why);
+    }
+    if (cards.length) this.releaseHeld();
+  }
+
   /**
    * A PR wait's own reading (gh pr view by URL, open-prs/host.ts), for a PR no live environment's bb reading covered
    * this pass. Kept per URL (when it last changed and when it was read), then the waits on it are checked with the same
    * rule as bb's readings (prFacts). Anything but an available reading writes nothing and closes nothing. Returns the
    * waits it closed.
    */
-  waitPrSeen(res: PrResult): string[] {
+  async readWaitPr(url: string, read: () => Promise<PrResult | null>, cardsOnly = false): Promise<string[]> {
+    const key = url.replace(/\/+$/, "").toLowerCase();
+    const fresh = { requestedUrl: url, startedAt: this.now(), openedDuringRead: false, cardsOnly };
+    const pending = this.prReadsInFlight.get(key) ?? new Set();
+    pending.add(fresh);
+    this.prReadsInFlight.set(key, pending);
+    try {
+      const res = await read();
+      if (res?.outcome === "available" && res.pullRequest.url.replace(/\/+$/, "").toLowerCase() === key &&
+        (res.pullRequest.state === "open" || res.pullRequest.state === "draft")) {
+        for (const other of pending) if (other !== fresh) other.openedDuringRead = true;
+      }
+      return res ? this.waitPrSeen(res, fresh) : [];
+    } finally {
+      pending.delete(fresh);
+      if (!pending.size) this.prReadsInFlight.delete(key);
+    }
+  }
+
+  waitPrSeen(res: PrResult, fresh?: { requestedUrl: string; startedAt: number; openedDuringRead?: boolean; cardsOnly?: boolean }): string[] {
     if (res.outcome !== "available") return [];
     const pr = res.pullRequest;
     const url = pr.url.replace(/\/+$/, "");
-    const old = this.db.prepare(`SELECT sig, seen_at FROM pr_readings WHERE url = ?`).get(url) as { sig: string; seen_at: number } | undefined;
+    if (fresh && fresh.requestedUrl.replace(/\/+$/, "").toLowerCase() !== url.toLowerCase()) return [];
+    if (fresh && pr.state === "closed" && (fresh.openedDuringRead ||
+      this.db.prepare(`SELECT 1 FROM prs WHERE url = ? COLLATE NOCASE AND seen_at >= ?
+        AND state IN ('open','draft') LIMIT 1`).get(url, fresh.startedAt))) return [];
+    const old = this.db.prepare(`SELECT sig, seen_at, read_at FROM pr_readings WHERE url = ? COLLATE NOCASE ORDER BY read_at DESC LIMIT 1`).get(url) as { sig: string; seen_at: number; read_at: number } | undefined;
+    if (fresh && old && old.read_at >= fresh.startedAt) return [];
+    if (fresh?.cardsOnly) return tx(this.db, () => {
+      this.mootPrCards(url, pr.state, fresh.startedAt);
+      return [];
+    });
     const f = prFacts({ ...pr, url }, old ? old.sig.split("|")[5] || null : undefined);
     const t = this.now();
     return tx(this.db, () => {
@@ -2919,8 +2978,9 @@ export class Engine {
            ON CONFLICT(url) DO UPDATE SET number = excluded.number, state = excluded.state, attention = excluded.attention, checks = excluded.checks,
              sig = excluded.sig, seen_at = excluded.seen_at, read_at = excluded.read_at`,
         )
-        .run(url, pr.number ?? null, pr.state, f.shown, f.checks, f.sig, old && old.sig === f.sig ? old.seen_at : t, t);
+        .run(url, pr.number ?? null, pr.state, f.shown, f.checks, f.sig, old && old.sig === f.sig ? old.seen_at : t, fresh?.startedAt ?? t);
       this.logSettledPr(url, pr.state, pr.number ?? null);
+      if (fresh) this.mootPrCards(url, pr.state, fresh.startedAt);
       return this.checkWaits(url);
     });
   }
@@ -4469,6 +4529,20 @@ export class Engine {
     return this.allLiveRules().filter((r) => r.project === null || r.project === project);
   }
 
+  private timeoutPlanRule(id: string): Rule | null {
+    if (!id) return null;
+    const row = this.db.prepare("SELECT * FROM rules WHERE id = ? AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > ?)").get(id, this.now()) as RuleRow | undefined;
+    const rule = row ? toRule(row) : null;
+    return rule && broadTimeoutPlanRule(rule, this.owner.name) ? rule : null;
+  }
+
+  timeoutPlanRuleProblem(id: string): string | null {
+    id = id.trim();
+    return id && !this.timeoutPlanRule(id)
+      ? `timeoutPlanRule ${JSON.stringify(id)} must name an active, unqualified plan rule for all leads that authorizes the go option`
+      : null;
+  }
+
   /** Every rule not revoked or expired, whatever its project. */
   private allLiveRules(): Rule[] {
     const t = this.now();
@@ -4514,7 +4588,7 @@ export class Engine {
     this.db.prepare(`INSERT INTO rule_offers (id, grp, evidence, suggested, at) VALUES (?, ?, ?, ?, ?)`).run(offerId, s.group, JSON.stringify(ids), JSON.stringify(suggested), this.now());
     const fits = cards.filter((c) => {
       const m = matchRule(suggested, c);
-      return "option" in m && m.option === ownerPick(c);
+      return "option" in m && m.option === ownerPick(c, true);
     });
     const lines = cards.map((c) => `- ${c.id} ${JSON.stringify(c.request.title)}: ${JSON.stringify(c.answer!.label)}`);
     const how = suggested.option.length
@@ -4534,58 +4608,82 @@ export class Engine {
     });
   }
 
-  /**
-   * The CoS proposes a rule from an offer's cards: one "Make this a rule?" card for the owner. Refused unless the rule
-   * fits at least 2 of the cards it comes from, and never when it would answer one of the owner's recent cards
-   * differently from how they did.
-   */
-  proposeRule(by: Agent, evidenceId: string, text: string, given: Partial<RuleMatch> | null): Decision {
+  proposeRule(by: Agent, evidenceId: string | null, text: string, given: Partial<RuleMatch> | null, named?: string[]): Decision {
     if (by.role !== "cos") throw new EngineError("forbidden", "only the CoS proposes a rule");
     const ruleText = oneLine(text ?? "", 120, "rule text (the note)");
     return tx(this.db, () => {
-      const offer = (this.db.prepare(`SELECT * FROM rule_offers ORDER BY at DESC`).all() as { id: string; grp: string; evidence: string; suggested: string }[]).find((o) =>
-        (JSON.parse(o.evidence) as string[]).includes(evidenceId),
+      if (named && (named.length < 2 || named.length > 50 || new Set(named).size !== named.length))
+        throw new EngineError("invalid", "evidence needs 2 to 50 distinct card ids");
+      if (named && evidenceId !== null) throw new EngineError("invalid", "give either an offer card id or named evidence");
+      const offer = named ? undefined : (this.db.prepare(`SELECT * FROM rule_offers ORDER BY at DESC`).all() as { id: string; grp: string; evidence: string; suggested: string }[]).find((o) =>
+        evidenceId !== null && (JSON.parse(o.evidence) as string[]).includes(evidenceId),
       );
-      if (!offer) throw new EngineError("invalid", `${evidenceId} isn't in a rule offer: propose a rule only from an offer's cards`);
-      const suggested = JSON.parse(offer.suggested) as RuleMatch;
-      const evidence = (JSON.parse(offer.evidence) as string[]).map((id) => this.mustDecision(id));
-      // The stop words it lets through come from the evidence alone (checkMatch drops any the CoS gives).
-      const match: RuleMatch = { ...checkMatch(given ? { ...suggested, ...Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)) } : suggested), allow: allowFrom(evidence) };
-      for (const d of this.answeredInGroup(offer.grp)) {
+      if (!named && !offer) throw new EngineError("invalid", `${evidenceId} isn't in a rule offer: provide an offer card id or named evidence`);
+      const suggested = offer ? JSON.parse(offer.suggested) as RuleMatch : {};
+      const ids = named ?? JSON.parse(offer!.evidence) as string[];
+      const evidenceIds = [...ids].sort();
+      const inputs = checkMatch(given ? { ...suggested, ...Object.fromEntries(Object.entries(given).filter(([, v]) => v !== undefined)) } : suggested);
+      const key = `rule-proposal:${createHash("sha256").update(JSON.stringify(evidenceIds)).digest("hex")}`;
+      const dup = this.db.prepare(`SELECT id FROM decisions WHERE asker = 'cos' AND json_extract(json, '$.request_key') = ?
+        AND state IN ('open','asked','answered','acked') ORDER BY updated_at DESC, id DESC LIMIT 1`).get(key) as { id: string } | undefined ??
+        (this.db.prepare(`SELECT json FROM decisions WHERE asker = 'cos' AND state IN ('open','asked','answered','acked')
+          AND json_type(json, '$.orchestrator.rule_proposal.match') = 'object'
+          AND json_array_length(json, '$.orchestrator.rule_proposal.evidence') = ? ORDER BY updated_at DESC, id DESC`).all(evidenceIds.length) as { json: string }[])
+          .map((row) => JSON.parse(row.json) as Decision)
+          .find((existing) => JSON.stringify([...(existing.orchestrator.rule_proposal?.evidence ?? [])].sort()) === JSON.stringify(evidenceIds));
+      if (dup) {
+        const existing = this.mustDecision(dup.id);
+        const proposed = existing.orchestrator.rule_proposal;
+        const ordered = (m: RuleMatch) => JSON.stringify([[...m.from].sort(), [...m.words].sort(), [...m.without].sort(),
+          m.key_prefix, [...m.option].sort()]);
+        if (proposed?.text !== ruleText || !proposed.match || ordered(proposed.match) !== ordered(inputs)) {
+          const next = existing.answer ? "Use different evidence for a new proposal." : "Moot it before proposing a replacement.";
+          throw new EngineError("conflict", `${dup.id} already proposes a different rule from this evidence. ${next}`);
+        }
+        if (offer) this.closeItems(`recipient = 'cos' AND send_key = ?`, [`rule-offer:${offer.id}`], "done", `proposed as ${dup.id}`);
+        return existing;
+      }
+      const evidence = (named ? evidenceIds : ids).map((id) => this.mustDecision(id));
+      const grp = offer?.grp ?? shapeOf(evidence[0]!)?.group;
+      if (!grp || (named && evidence.some((d) => !["answered", "acked"].includes(d.state) || d.orchestrator.scope ||
+        d.orchestrator.owner_blocker || d.answer?.text?.trim() || shapeOf(d)?.group !== grp))) {
+        throw new EngineError("invalid", "named evidence must be cards from one group the owner answered with an option and no added instruction");
+      }
+      const project = evidence[0]!.project;
+      const match: RuleMatch = { ...inputs, allow: allowFrom(evidence) };
+      const past = named
+        ? (this.db.prepare(`SELECT json FROM decisions WHERE state IN ('answered','acked') AND (? IS NULL OR project = ?) AND json_extract(json, '$.answer.by') = 'person'`).all(project, project) as { json: string }[]).map((r) => JSON.parse(r.json) as Decision)
+        : this.answeredInGroup(grp);
+      for (const d of past) {
         if (ownerPick(d) === null && "option" in matchRule(match, d))
           throw new EngineError("forbidden", `the rule matches ${d.id} ${JSON.stringify(d.request.title)}, where it can't be told which of the asker's options ${this.owner.name} chose: narrow it (rule.words, rule.without)`);
       }
-      for (const { d } of this.answeredShapes(null).filter((x) => x.shape.group === offer.grp)) {
+      for (const d of past) {
         const m = matchRule(match, d);
-        if ("option" in m && m.option !== ownerPick(d))
+        if ("option" in m && (m.option !== ownerPick(d) || (named && d.answer?.text?.trim())))
           throw new EngineError("forbidden", `the rule would answer ${d.id} ${JSON.stringify(d.request.title)} with option ${m.option}, but ${this.owner.name} chose ${JSON.stringify(d.answer!.label)}: narrow it (rule.words, rule.without)`);
       }
       const misses: string[] = [];
       const fits = evidence.filter((c) => {
         const m = matchRule(match, c);
         if ("miss" in m) misses.push(`${c.id}: ${m.miss}`);
-        return "option" in m && m.option === ownerPick(c);
+        return "option" in m && m.option === ownerPick(c, true);
       });
+      if (named && fits.length !== evidence.length) throw new EngineError("invalid", `named evidence doesn't match: ${misses.join("; ")}`);
       if (fits.length < 2) throw new EngineError("invalid", `the rule fits ${fits.length} of the ${evidence.length} cards it comes from; it needs 2 (${misses.join("; ")})`);
-      const key = `rule-proposal:${offer.id}`;
-      const dup = this.db.prepare(`SELECT id FROM decisions WHERE asker = 'cos' AND json_extract(json, '$.request_key') = ? AND state IN ('open','asked')`).get(key) as { id: string } | undefined;
-      if (dup) {
-        this.closeItems(`recipient = 'cos' AND send_key = ?`, [`rule-offer:${offer.id}`], "done", `proposed as ${dup.id}`);
-        return this.mustDecision(dup.id);
-      }
-      const project = offer.grp.startsWith("project:") ? offer.grp.slice("project:".length) : null;
       const t = this.now();
       const options: Opt[] = [
         { id: "1", label: "Make it a rule", detail: "Matching cards are settled without you; revoke it on the Rules tab" },
         { id: "2", label: "No rule", detail: "Keep sending me these cards" },
       ];
       const context =
-        `It settles cards from ${match.from.join(" or ")} whose title and question say ${match.words.map((w) => JSON.stringify(w)).join(", ") || "anything"}` +
+        `It settles ${project ? `cards in ${project}` : "cards"} from ${match.from.join(" or ")} whose title and question say ${match.words.map((w) => JSON.stringify(w)).join(", ") || "anything"}` +
         `${match.key_prefix ? ` (key ${match.key_prefix}…)` : ""}, with the option saying ${JSON.stringify(match.option.join(" "))}. ` +
         `Never a merge, a plan or a sign-in, nor a card that says production, deploy, delete, access or spend anywhere on it` +
-        `${match.allow!.length ? ` (except ${match.allow!.map((x) => `${JSON.stringify(x.word.replace(/\*$/, ""))} in ${x.field === "label" || x.field === "detail" ? `an option's ${x.field}` : `the ${x.field}`}`).join(", ")}, as on every card below)` : ""}` +
+        `${match.allow!.length ? ` (except ${match.allow!.map((x) => `${JSON.stringify(x.word)} in ${x.field === "label" || x.field === "detail" ? `an option's ${x.field}` : `the ${x.field}`}`).join(", ")}, as shown in the evidence)` : ""}` +
         `${match.without.length ? `, or that mentions ${match.without.join(", ")}` : ""}. It fits ${fits.length} of the ${evidence.length} cards below.`;
       const question = `Make this a standing rule? ${ruleText}`;
+      if (named && context.length > 2000) throw new EngineError("invalid", "the rule matcher is too long to show on the approval card");
       const d: Decision = {
         schema: 1,
         id: decisionId(t),
@@ -4600,7 +4698,7 @@ export class Engine {
           by: { role: "cos", project: null, thread: by.threadId, terminal: null, machine: null, address: "cos" },
           title: "Make this a rule?",
           question,
-          context: context.slice(0, 600),
+          context: named ? context : context.slice(0, 600),
           options,
           blocks: [{ kind: "list", title: `Your answers (${evidence.length})`, items: evidence.slice(0, 50).map((c) => ({ label: c.request.title, meta: `You chose: ${c.answer!.label ?? ""}`.slice(0, 80) })) }],
         },
@@ -4628,11 +4726,11 @@ export class Engine {
           rule_proposal: { text: ruleText, project, match, evidence: evidence.map((c) => c.id), rule_id: null },
         },
       };
-      this.save(d, "add", "cos", `rule offer ${offer.id}`, null);
+      this.save(d, "add", "cos", offer ? `rule offer ${offer.id}` : null, null);
       this.putAsk(d, "cos", d.request.title, question, d.request.context, options, false);
       this.save(d, "ask", "cos", null, null);
       this.ports.cardUp?.(d);
-      this.closeItems(`recipient = 'cos' AND send_key = ?`, [`rule-offer:${offer.id}`], "done", `proposed as ${d.id}`);
+      if (offer) this.closeItems(`recipient = 'cos' AND send_key = ?`, [`rule-offer:${offer.id}`], "done", `proposed as ${d.id}`);
       return this.mustDecision(d.id);
     });
   }
@@ -5510,11 +5608,15 @@ export class Engine {
    * Reserve one of a plan's thread slots before spawning; confirm with the new thread's id, or release on failure. With
    * `scopeTask` the thread is that open task's scoping thread: its spawn row names the task.
    */
-  reserveSpawn(lead: Agent, planId: string, scopeTask: string | null = null): string {
+  reserveSpawn(lead: Agent, planId: string, scopeTask: string | null = null, brief?: { title: string; prompt: string }): string {
     if (lead.role !== "lead") throw new EngineError("forbidden", "only a lead starts threads");
     return tx(this.db, () => {
       if (this.project(lead.project!)?.heldAt) throw new EngineError("bad_state", `${lead.project} is on hold`);
       const d = this.approvedPlan(lead, planId);
+      if ((d.answer?.source?.startsWith(TIMEOUT_PLAN_SOURCE) || d.answer?.source?.startsWith("standing rule on timeout (")) &&
+        (!brief || !timeoutPlanTextSafe(brief.title, brief.prompt))) {
+        throw new EngineError("forbidden", `${planId} was settled on timeout and this thread brief does not pass the plan action gate. Ask again with the full brief for explicit approval.`);
+      }
       const used = (this.db.prepare(`SELECT COUNT(*) AS c FROM spawns WHERE plan_id = ?`).get(planId) as { c: number }).c;
       if (used >= d.orchestrator.plan!.threads) throw new EngineError("bad_state", `${planId} allows ${d.orchestrator.plan!.threads} thread(s); all started`);
       const task = scopeTask ? this.resolveTask(lead, scopeTask).id : null;
@@ -5613,12 +5715,16 @@ export class Engine {
    * the thread reported from another branch (core/pr-links.ts) links it quietly, with no Board row, notice or log line,
    * since it is old news to the thread that opened it; its later changes are news as any PR's are.
    */
-  prSeen(a: Agent, environmentId: string, res: PrResult, label = "", linking = false): boolean {
+  prSeen(a: Agent, environmentId: string, res: PrResult, { injected = false, linking = false } = {}): boolean {
     // the environment's PRs are its live holder's: a handoff successor shares the environment, and an unchanged reading
     // below writes nothing, so the rows kept naming the retired predecessor. Quiet: the PR didn't change.
     this.db.prepare(`UPDATE prs SET thread_id = ? WHERE environment_id = ? AND thread_id <> ?`).run(a.threadId, environmentId, a.threadId);
     if (res.outcome !== "available") return false;
     const pr = res.pullRequest;
+    if (!injected && (pr.state === "open" || pr.state === "draft")) {
+      const reads = this.prReadsInFlight.get(pr.url.replace(/\/+$/, "").toLowerCase());
+      if (reads) for (const read of reads) read.openedDuringRead = true;
+    }
     // the PR belongs to its holder's task for good (on every reading, so a thread filed later links on its next one)
     linkPr(this.db, pr.url, addressTask(this.db, a.address), "bb", a.address, this.now());
     // bb reads this PR now: a PR wait's own gh reading of it is older news (bb's reading is kept when it has one)
@@ -5651,6 +5757,7 @@ export class Engine {
       const settled = pr.state === "merged" || pr.state === "closed";
       const facts = settled ? [] : [merge, review, queued ? "queued" : null].filter((x): x is string => !!x && x !== "none" && x !== "unknown" && x !== pr.state).map((x) => x.replace(/_/g, " "));
       const what = `PR${pr.number ? ` #${pr.number}` : ""} ${pr.state}${facts.length ? ` (${facts.join(", ")})` : ""}${checks ? `, checks ${checks}` : ""}`;
+      const label = injected ? " [injected]" : "";
       this.boardAdd("prstate", a.address, a.project, `${a.address}: ${what}${label}`, pr.url, pr.url);
       const body = `${a.address}: ${what}${label} ${pr.url}`;
       if (a.role === "thread" && this.agentByAddress(`lead:${a.project}`)) this.put({ recipient: `lead:${a.project}`, sender: "orchestrator", kind: "notice", ref: pr.url, body, needsAck: false });
@@ -6673,18 +6780,44 @@ export class Engine {
   /** Escalations, deferrals that came due, resends and dead letters. Runs every few seconds; no model involved. */
   tick(): void {
     const t = this.now();
+    const timeoutId = this.settings.timeoutPlanRule.trim();
+    const timeoutRule = this.timeoutPlanRule(timeoutId);
+    const warning = timeoutId && !timeoutRule ? this.timeoutPlanRuleProblem(timeoutId) : null;
+    if (warning && warning !== this.timeoutPlanWarning) this.ports.log(warning);
+    this.timeoutPlanWarning = warning;
     // 1. a decision the CoS hasn't triaged in time goes to the owner as the asker wrote it
     const overdue = this.db.prepare(`SELECT id FROM decisions WHERE state = 'open' AND at_level = 'cos' AND triage_due_at IS NOT NULL AND triage_due_at <= ?`).all(t) as { id: string }[];
-    for (const { id } of overdue) {
-      tx(this.db, () => {
+    if (overdue.length) tx(this.db, () => {
+      const settled: string[] = [];
+      for (const { id } of overdue) {
         const d = this.mustDecision(id);
-        if (d.state !== "open" || d.orchestrator.at_level !== "cos") return;
+        if (d.state !== "open" || d.orchestrator.at_level !== "cos" || Date.parse(d.orchestrator.triage.due_at ?? "") > t) continue;
+        const go = timeoutRule && !this.prCardDependency(d) ? timeoutPlanGo(d) : null;
+        if (go && timeoutRule && !this.isScoping(d.project)) {
+          const source = `${TIMEOUT_PLAN_SOURCE} (${timeoutRule.id})`;
+          d.state = "answered";
+          d.answer = { option: go.id, label: go.label, text: null, by: "rule", via: "rule", at: iso(t), source };
+          d.orchestrator.triage.triaged_at = iso(t);
+          d.orchestrator.triage.by = source;
+          this.save(d, "answer", "engine", source, null);
+          this.relay(d);
+          this.closeItems(`recipient = 'cos' AND kind = 'decision.new' AND ref = ?`, [d.id], "done", source);
+          settled.push(`${d.id} ${JSON.stringify(d.request.title)}: ${go.label} under ${timeoutRule.id}`);
+          continue;
+        }
         this.putAsk(d, "engine", d.request.title, d.request.question, `${d.request.context}\n\n*CoS didn't triage this within ${Math.round(this.settings.escalateMs / 60000)} min; it is as the asker wrote it.*`.trim(), d.request.options, true);
         d.orchestrator.triage.escalated_at = iso(t);
         this.save(d, "ask", "engine", "CoS didn't triage", null);
         this.upOrHold(d);
+      }
+      if (settled.length && this.agentByAddress("cos")) this.put({
+        recipient: "cos",
+        sender: "orchestrator",
+        kind: "notice",
+        body: `Standing rules settled ${settled.length} plan card(s) on triage timeout:\n${settled.join("\n")}`,
+        needsAck: false,
       });
-    }
+    });
     // 1b. held cards whose leader is answered (or gone), or whose hold ran out, go up
     this.releaseHeld();
     // 2. deferrals that came due

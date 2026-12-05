@@ -1,10 +1,57 @@
-// Standing rules from the owner's answers (2026-11-16). Two pure parts, no model and no clock:
-// - `sameWay` spots cards the owner answered the same way, so the CoS can be offered a rule (a false offer costs one
-//   CoS turn and, at most, one "Make this a rule?" card the owner declines);
-// - `matchRule` decides whether a rule settles a new card. A false match settles something the owner should have seen,
-//   so it misses on anything doubtful: every word must be there, exactly one option must carry the answer's words, and
-//   some cards (merges, plans, sign-ins, anything touching production or money) are never settled by a rule at all.
-import type { Decision } from "./model.ts";
+import type { Decision, Opt, Rule } from "./model.ts";
+
+const LOCAL_PLAN_WORDS = new Set(
+  ("a all an and another as at both by do each first for from in no not of on one only or the then this three to two with without " +
+    "analyze analysis begin build case cases check checks code compare comparison describe design details diff discuss docs documentation " +
+    "codex done draft error errors evidence failure failures file files findings fix fixture fixtures goal go hold inspect inspection investigate " +
+    "investigation investigations issue issues large local locally log logs medium model notes patch plan proceed read readme regression regressions report " +
+    "reproduce reproduction results review run sandbox size sketch skip small source start steps summarize test tests testing thread threads title " +
+    "trace unit verify wait work worktree yes").split(" "),
+);
+const NEGATIVE_CHOICE = /\b(?:no|not|never|neither|nor|without|avoid|refrain|skip|decline|refuse|reject|withhold|hold|wait|stop|defer|postpone|delay|cancel|pause|private|unpublished)\b|n['’]t\b/i;
+const PLAN_RULE_LIMIT = /\b(?:only|except|unless|if|when(?:ever)?|for|limited|subject to|provided|where|until|before|after|excluding|restricted|but|never|not)\b/i;
+const PLAN_RULE_GRANT = /^(?:(?:thread[ -]start )?plan cards? from (?:any|all) leads?|all (?:thread[ -]start )?plans?(?: cards?)?)\s*[:—–-]\s*(?:(?:the )?(?:cos|chief of staff) (?:settles them with|uses)|settle(?: them)? with|use) the go option(?:; ([\p{L}\p{M} .'-]+) doesn['’]t approve thread starts)?[.]?$/iu;
+const PLAN_GO = /^(?:go|yes|start|begin|proceed|run)\b/i;
+const DETAIL_QUALIFIER = /\b(?:only|except|unless|instead)\b/i;
+const CONTEXT_CHOICE = /^(?:yes|ok|approve|go(?: ahead)?|proceed|continue|do it|agree|accept|follow|use it)[.!]?$/i;
+const CONTEXT_REFERENCE = /\b(?:recommend\w*|(?:this|that|the) (?:approach|option|plan|proposal|suggestion|method|strategy)|as (?:described|proposed|listed|written)|above|in context)\b/i;
+
+export const TIMEOUT_PLAN_SOURCE = "settled by rule on timeout";
+
+export function broadTimeoutPlanRule(rule: Rule, owner: string): boolean {
+  if (rule.project !== null || rule.kinds.length !== 1 || rule.kinds[0] !== "plan" || rule.match || PLAN_RULE_LIMIT.test(rule.text)) return false;
+  const grant = PLAN_RULE_GRANT.exec(rule.text);
+  if (!grant) return false;
+  const subject = grant[1]?.toLowerCase();
+  return !subject || subject === "the owner" || subject === owner.toLowerCase();
+}
+
+export function timeoutPlanTextSafe(...fields: string[]): boolean {
+  const text = fields.join("\n").toLowerCase();
+  return /^[a-z0-9\s.,:;?!-]*$/.test(text) &&
+    (text.match(/[a-z0-9]+/g) ?? []).every((word) => /^\d+$/.test(word) || LOCAL_PLAN_WORDS.has(word));
+}
+
+function textFields(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  return value && typeof value === "object" ? Object.values(value).flatMap(textFields) : [];
+}
+
+export function timeoutPlanGo(d: Decision): Opt | null {
+  const o = d.orchestrator;
+  const p = o.plan;
+  if (d.kind !== "plan" || o.action || o.scope || o.scoping_done || o.owner_blocker || !p) return null;
+  if (d.request.by.role !== "lead" || d.request.by.address !== o.origin || o.asker !== o.origin) return null;
+  if (!Number.isInteger(p.threads) || p.threads < 1 || p.threads > 10) return null;
+  const r = d.request;
+  const go = r.options.find((opt) => opt.id === p.go && opt.go === true);
+  if (!go || r.options.filter((opt) => opt.go).length !== 1) return null;
+  if (!PLAN_GO.test(go.label) || NEGATIVE_CHOICE.test(go.label) || NEGATIVE_CHOICE.test(go.detail)) return null;
+  const blocks = r.blocks ?? [];
+  if (blocks.some((b) => b.kind === "login" || b.kind === "command")) return null;
+  return timeoutPlanTextSafe(r.title, r.question, r.context,
+    ...r.options.flatMap((option) => [option.label, option.detail]), ...textFields(blocks)) ? go : null;
+}
 
 /** What a rule matches: who asks, the words its title and question must hold, and the option that is its answer. */
 export interface RuleMatch {
@@ -35,7 +82,10 @@ export interface Allowed {
 
 /** The words in each field of what the asker wrote. */
 export function fieldWords(d: Decision): Record<Field, string[]> {
-  const r = d.request;
+  return cardFieldWords(d.request);
+}
+
+function cardFieldWords(r: Pick<Decision["request"], "title" | "question" | "context" | "options">): Record<Field, string[]> {
   return {
     title: words(r.title),
     question: words(r.question),
@@ -49,8 +99,14 @@ const FIELDS: Field[] = ["title", "question", "context", "label", "detail"];
 
 /** The stop words the owner saw in a field of an evidence card and answered anyway: each passes in that field only. */
 export function allowFrom(evidence: readonly Decision[]): Allowed[] {
-  const each = evidence.map(fieldWords);
-  return NEVER_WORDS.filter((w) => !NEVER_EXEMPT.includes(w)).flatMap((word) => FIELDS.filter((field) => each.some((f) => hit(f[field], word))).map((field) => ({ word, field })));
+  const each = evidence.map((d) => {
+    const original = fieldWords(d);
+    const shown = cardFieldWords(d.ask ?? d.request);
+    return Object.fromEntries(FIELDS.map((field) => [field, original[field].filter((word) => shown[field].includes(word))])) as Record<Field, string[]>;
+  });
+  return NEVER_WORDS.filter((w) => !NEVER_EXEMPT.includes(w)).flatMap((word) => FIELDS
+    .filter((field) => each.some((fields) => hit(fields[field], word)))
+    .map((field) => ({ word, field })));
 }
 
 /**
@@ -110,13 +166,16 @@ export function matchRule(m: RuleMatch, d: Decision): MatchResult {
   // The floor reads the whole card, field by field; a stop word passes only in a field the rule's evidence had it in,
   // and never in the label of the option the rule picks: that is what it approves.
   const pick = fits[0]!;
+  const negatives = `${pick.label} ${pick.detail ?? ""}`.toLowerCase().match(new RegExp(NEGATIVE_CHOICE.source, "g")) ?? [];
+  if (negatives.some((word) => !["hold", "wait"].includes(word) || !m.option.includes(word))) return { miss: "it picks a negated option" };
   const f = fieldWords(d);
   const picked = NEVER_WORDS.filter((w) => hit(words(pick.label), w)).map((w) => `${JSON.stringify(w.replace(/\*$/, ""))} in the option it picks`);
   if (picked.length) return { miss: `it mentions ${picked.join(", ")}` };
   const allowed = (m.allow ?? []).filter((a) => !NEVER_EXEMPT.includes(a.word));
   const floor = NEVER_WORDS.flatMap((w) => FIELDS.filter((field) => hit(f[field], w) && !allowed.some((a) => a.word === w && a.field === field)).map((field) => `${JSON.stringify(w.replace(/\*$/, ""))} in the ${field}`));
   if (floor.length) return { miss: `it mentions ${[...new Set(floor)].join(", ")}` };
-  const all = FIELDS.flatMap((field) => f[field]);
+  const all = [r.title, r.question, r.context ?? "", ...r.options.flatMap((o) => [o.label, o.detail ?? ""])]
+    .join(" ").toLowerCase().replace(/n['’]t\b/g, " not").split(/[^a-z0-9]+/);
   const banned = m.without.filter((w) => hit(all, w));
   if (banned.length) return { miss: `it mentions ${banned.map((w) => JSON.stringify(w.replace(/\*$/, ""))).join(", ")}` };
   return { option: pick.id };
@@ -136,30 +195,43 @@ export interface Shape {
   text: string[]; // the words of its title, question and option labels, plurals folded
 }
 
-/**
- * The asker's option the owner picked. The answer's id is the CoS's card, which may reorder, reword or drop the asker's
- * options (11-14: "Archive, list the kept IDs" was the CoS's option 1 and the asker's option 2). So it is tied back by
- * label: the same label, else the one asker option sharing words with it. Null when no option can be told: such a card
- * is no evidence, and no rule may match it.
- */
-export function ownerPick(d: Decision): string | null {
+export function askContextWithoutTimeout(d: Decision): string {
+  const context = d.ask?.context ?? "";
+  return d.ask?.by === "engine" && d.orchestrator.triage.escalated_at
+    ? context.replace(/(?:^|\n\n)\*CoS didn't triage this within \d+ min; it is as the asker wrote it\.\*$/, "")
+    : context;
+}
+
+export function ownerPick(d: Decision, forEvidence = false): string | null {
   const a = d.answer;
   if (!a?.option) return null;
   const shown = (d.ask?.options ?? d.request.options).find((o) => o.id === a.option);
   if (!shown) return null;
   if (!d.ask) return shown.id;
-  const norm = (l: string) => words(l.replace(/\(recommended\)/gi, "")).join(" ");
-  const same = d.request.options.filter((o) => norm(o.label) === norm(shown.label));
-  if (same.length === 1) return same[0]!.id;
-  const want = words(shown.label.replace(/\(recommended\)/gi, "")).map(fold);
-  const scored = d.request.options.map((o) => ({ id: o.id, n: overlap(words(o.label).map(fold), want).length })).sort((x, y) => y.n - x.n);
-  return scored[0] && scored[0].n > 0 && scored[0].n > (scored[1]?.n ?? 0) ? scored[0].id : null;
+  const exact = (text: string) => text.trim().toLowerCase().replace(/[’]/g, "'").replace(/\s+/g, " ");
+  const label = (text: string) => exact(text.replace(/\s*\(recommended\)\s*$/i, ""));
+  const shownLabel = label(shown.label);
+  const detail = exact(shown.detail ?? "");
+  if ((forEvidence || CONTEXT_CHOICE.test(shownLabel) || CONTEXT_REFERENCE.test(`${shownLabel} ${detail}`)) &&
+    exact(d.request.context ?? "") !== exact(askContextWithoutTimeout(d))) return null;
+  const originalQuestion = `${exact(d.request.title)}\n${exact(d.request.question)}`;
+  const shownQuestion = `${exact(d.ask.title)}\n${exact(d.ask.question)}`;
+  if (originalQuestion !== shownQuestion && (forEvidence || NEGATIVE_CHOICE.test(`${originalQuestion}\n${shownQuestion}`))) return null;
+  const same = d.request.options.filter((o) => {
+    if (label(o.label) !== shownLabel) return false;
+    const original = exact(o.detail ?? "");
+    if (original === detail) return true;
+    if (forEvidence) return false;
+    const wording = `${original}\n${detail}`;
+    return !NEGATIVE_CHOICE.test(wording) && !DETAIL_QUALIFIER.test(wording);
+  });
+  return same.length === 1 ? same[0]!.id : null;
 }
 
 export function shapeOf(d: Decision): Shape | null {
   const a = d.answer;
   if (!a || a.by !== "person" || a.via === "merged" || !a.option || d.kind !== "question" || d.orchestrator.action === "merge" || d.orchestrator.rule_proposal || d.orchestrator.board_review) return null;
-  const pickId = ownerPick(d);
+  const pickId = ownerPick(d, true);
   const own = d.request.options.find((o) => o.id === pickId);
   if (!own) return null;
   const pick = (d.ask?.options ?? d.request.options).find((o) => o.id === a.option)!;

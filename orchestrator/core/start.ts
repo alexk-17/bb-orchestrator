@@ -5,14 +5,14 @@ import { SLUG as SLUG_RE } from "./memory.ts";
 import { personaSentence } from "../personas.ts";
 import { restorePrompt } from "./move.ts";
 
-export type Repo = { path: string; base: string | null };
+export type Repo = { path: string; base: string | null; remote?: string };
 
 /**
  * The repos PROJECT.md names under "## Repos", in order: each line's first backticked absolute path, and the branch
  * in its "base `<branch>`" when it has one. The section ends at the next "## " heading. Backticked words that aren't
  * absolute paths (`dev`, `origin/main`) are not repos.
  */
-export function parseRepos(projectMd: string): Repo[] {
+export function parseRepos(projectMd: string, includeRemote = false): Repo[] {
   const out: Repo[] = [];
   let inside = false;
   for (const line of projectMd.split(/\r?\n/)) {
@@ -24,7 +24,10 @@ export function parseRepos(projectMd: string): Repo[] {
     const path = /`(\/[^`\s]*)`/.exec(line)?.[1];
     if (!path) continue;
     const base = /\bbase\s+`([^`\s]+)`/i.exec(line)?.[1] ?? null;
-    out.push({ path: path.length > 1 ? path.replace(/\/+$/, "") : path, base });
+    const remote = includeRemote ? /\bRemote:\s*`?(?:https:\/\/|ssh:\/\/(?:[^@/`\s]+@)?|git@)([a-z0-9.-]+)[/:]([\w.-]+\/[\w.-]+)(?=[`\s]|$)/i.exec(line) : null;
+    out.push({ path: path.length > 1 ? path.replace(/\/+$/, "") : path, base, ...(remote && {
+      remote: `https://${remote[1]}/${remote[2]!.replace(/\.$/, "").replace(/\.git$/i, "")}`,
+    }) });
   }
   return out;
 }

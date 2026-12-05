@@ -6,6 +6,14 @@ import { test } from "node:test";
 import { join } from "node:path";
 import { BRIEF_VARS, BRIEFS, fillBrief, loadBrief, parseRepos, pokemonSentence, primaryRepo, samePath } from "../core/start.ts";
 
+test("project repos carry the declared remote on their own line", () => {
+  const md = "## Repos\n- `/code/widgets`: Remote: git@code.example:acme/widgets.git.\n- `/code/tools`: Remote: ssh://git@code.example/acme/tools.git.\n## Notes\nRemote: https://code.example/acme/other";
+  assert.deepEqual(parseRepos(md, true), [
+    { path: "/code/widgets", base: null, remote: "https://code.example/acme/widgets" },
+    { path: "/code/tools", base: null, remote: "https://code.example/acme/tools" },
+  ]);
+});
+
 const BRIEF_DIR = join(import.meta.dirname, "..", "briefs");
 
 test("the usual Repos line: the repo and its base branch", () => {
