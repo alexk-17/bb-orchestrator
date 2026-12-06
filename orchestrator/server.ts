@@ -1615,11 +1615,12 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.registerTool({
     name: "orch_owner_action",
-    description: "Track each independent piece of owner work on Needs You. Leads, the CoS and the Steward can request a command, an interactive command and steps, a link, a Secrets request name, a bb destination and step, or manual work with a one-line reason. Worker threads ask their lead with orch_ask to file requests. Use bb secret request for any value the owner must paste back. Reuse the key on retry. List before updating. Accept records an explicit owner commitment. Take over only with existing authority, and say why. If the owner already accepted, coordinate the handoff before starting. Return a blocked action with the specific next step. Complete only with verified evidence or explicit confirmation.",
+    description: "File only steps that require a human on Needs You. Provide human_only on every new request. Leads, the CoS and the Steward can request a command, an interactive command and steps, a link, a Secrets request name, a bb destination and step, or manual work with a one-line reason. Worker threads ask their lead with orch_ask to file requests. Use bb secret request for any value the owner must paste back. Reuse the key on retry. List before updating. Accept records an explicit owner commitment. Take over only with existing authority, and say why. If the owner already accepted, coordinate the handoff before starting. Return a blocked action with the specific next step. Complete only with verified evidence or explicit confirmation.",
     parameters: ownerActionParams,
-    execute: async (p, { threadId }) => {
+    execute: async (raw, { threadId }) => {
       try {
         const a = caller(threadId);
+        const p = ownerActionParams.parse(raw);
         const host = p.op === "request" && a.role !== "thread" ? await ownerActionHost(a, [p]) : null;
         const result = agentOwnerAction(db, a, p, host);
         if (p.op !== "list") changed(["owner_actions"]);
@@ -1804,7 +1805,7 @@ export default async function plugin(bb: BbPluginApi) {
         roleBrief(ownerWords(cfg.ownerName))[role],
         role === "thread"
           ? "Use orch_ask to ask your lead to file each external action the owner must take. Include the exact command, interactive steps, link, bb destination and step, Secrets request name, or a one-line reason for manual work. You can list existing actions and update them with orch_owner_action when you have authority."
-          : "Record each external action the owner must take with orch_owner_action as soon as it comes up. Give the exact command, an interactive command with up to three steps, a link, a bb destination and step, or a Secrets request name. Use manual with a one-line reason if none applies.",
+          : "Record each human-only step with orch_owner_action and its human_only category as soon as it comes up. Give the exact command, an interactive command with up to three steps, a link, a bb destination and step, or a Secrets request name. Use manual with a one-line reason if none applies.",
         "For any value the owner must paste back, including a sign-in code or token, open bb's Secrets form with bb secret request. Use a paste action with the request's name only. Keep values out of the orchestrator. Record explicit commitments and verified outcomes on the same item. Checklist updates grant no approval.",
         mem.instructions,
       ].filter(Boolean).join("\n\n"),

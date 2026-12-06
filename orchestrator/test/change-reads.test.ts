@@ -159,9 +159,9 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown; githubLogin?: st
   };
   const seedNotice = () => ({ tables: seedDerived.add(seedTables.take()) });
   seedNotice();
-  const tool = async (name: string, raw: unknown, threadId: string) => {
+  const tool = async (name: string, raw: unknown, threadId: string, rawArgs = false) => {
     const t = tools.get(name)!;
-    const r = await t.execute(t.parameters.parse(raw), { threadId });
+    const r = await t.execute(rawArgs ? raw : t.parameters.parse(raw), { threadId });
     return { ok: !r.isError, text: r.content[0]!.text as string };
   };
   return { raw, reads, sqls, seeded, seedEngine, seedNotice, sdkCalls, warnings, slowThreads, prompts, read, events, post, tool, notices, focusNotices, announce, quiet, calm, stop, settingsChange, settingsValues: () => settingsValues };
@@ -921,7 +921,7 @@ test("My actions stays on Needs You through owner acceptance, agent takeover and
     const read = async () => await h.read("needsYou", { zone: "UTC" }) as import("../contract.ts").NeedsYou;
     const initial = (await read()).badge;
     const thread = h.seeded.leads[0]!.threadId;
-    const request = { op: "request", key: "demo-sample", title: "Upload the sample file" };
+    const request = { op: "request", key: "demo-sample", human_only: "owner_terminal", title: "Upload the sample file" };
     const worker = h.seeded.threads[0]!.threadId;
     const workerStatus = await h.tool("orch_status", { owner_actions: [{ key: request.key, title: request.title, url: "https://example.com/preview" }] }, worker);
     assert.equal(workerStatus.ok, false);
@@ -981,4 +981,70 @@ test("orch_status preserves a legacy owner request while publishing new steps", 
   } finally {
     h.stop.abort();
   }
+});
+
+test("both owner request tools accept human steps from old schemas and persist the category", async (t) => {
+  const h = await host();
+  t.after(() => h.stop.abort());
+  const lead = h.seeded.leads[0]!.threadId;
+  const shell = { host: "sample-machine", undo: "Restore the previous setting" };
+  const command = { kind: "command", ...shell, command: "example install" };
+  const interactive = { kind: "interactive", command: "example login --device", host: shell.host, steps: ["Open the sign-in page", "Enter the device code"] };
+  const fixtures = [
+    ["signin_mfa", "Sign in with a device code", interactive],
+    ["settings_install", "Install the local extension", command],
+    ["settings_install", "Change the local setting", { ...command, command: "example config enable" }],
+    ["owner_permission", "Grant access in the picker", { kind: "bb", target: { kind: "thread", threadId: "sample-thread" }, step: "Select the permission and grant it", undo: "Revoke the grant" }],
+    ["owner_terminal", "Run in your local shell", { ...command, command: "example connect", cwd: "/sample" }],
+    ["settings_install", "Automated review: FAIL", { ...command, cwd: "/sample" }],
+    ["settings_install", "Failed review requires an install", { ...interactive, ...shell, command: "example setup", cwd: "/sample", steps: ["Choose install"] }],
+    ["owner_permission", "Grant project access", { kind: "link", url: "https://example.org/plugins/orchestrator/home/projects/artifacts" }],
+    ["settings_install", "Configure the repository", { kind: "link", url: "https://github.com/example/artifacts/settings" }],
+    ["secrets_paste", "Enter the setup code", { kind: "paste", name: "sample-code" }],
+  ] as const;
+  for (const [index, [human_only, title, action]] of fixtures.entries()) {
+    const request = { key: `sample-${index}`, title, human_only: JSON.stringify(human_only), action };
+    const created = await h.tool("orch_owner_action", { ...request, action: JSON.stringify(action), op: "request" }, lead, true);
+    assert.ok(created.ok, created.text);
+    const retry = await h.tool("orch_status", { owner_actions: JSON.stringify([request, { ...request, key: `status-${index}` }]) }, lead, true);
+    assert.ok(retry.ok, retry.text);
+    assert.equal(JSON.parse(created.text).human_only, human_only);
+  }
+});
+
+test("both request tools refuse review destinations, unclassified work and empty actions", async (t) => {
+  const h = await host();
+  t.after(() => h.stop.abort());
+  const lead = h.seeded.leads[0]!.threadId;
+  const pr = "https://github.com/example/repo/pull/1";
+  const link = { kind: "link", url: pr };
+  const fixtures = [
+    { title: "Request reviewer approval", action: link, url: pr, human_only: "owner_permission" },
+    { title: "Approve the revised design", url: "https://example.org/work/issue/sample" },
+    { title: "Confirm when the head is pushed", url: pr, human_only: "owner_terminal" },
+    { title: "Prepare the update", human_only: "settings_install" },
+    { title: "Open the request", action: link, human_only: "signin_mfa" },
+    { title: "Approval", manual: "Approve PR #1 before merge" },
+    { title: "Check progress", manual: "Read the update", human_only: "status" },
+    { title: "Open the issue", url: "https://github.com/example/repo/issues/1", human_only: "owner_permission" },
+    { title: "Open the proof", url: "https://example.org/deliverables/sample", action: { kind: "link", url: "https://example.org/settings" }, human_only: "settings_install" },
+    { title: "Read the patch", url: "https://github.com/example/repo/pull/1.diff", human_only: "settings_install" },
+    { title: "Read the issue", url: "https://api.github.com/repos/example/repo/issues/1", human_only: "owner_permission" },
+    { title: "Read the proof", url: "https://example.org/api/v1/plugins/orchestrator/http/proof?output=sample", human_only: "owner_permission" },
+    { title: "Review in bb", action: { kind: "bb", target: { kind: "page", subPath: "deliverables" }, step: "Review the output" }, human_only: "owner_permission" },
+    { title: "Check the delivered item", url: "https://example.org/plugins/orchestrator/home/home/all/deliverable%25253Asample", human_only: "owner_permission" },
+    { title: "Run the local command", action: { kind: "command", command: "example connect" } },
+    { title: "Read the delivered item", url: "https://example.org/plugins/orchestrator/home/home/all/deliverable%253Asample", human_only: "owner_permission" },
+    { title: "Open the artifact", action: { kind: "link", url: "https://example.org/artifacts/sample" }, url: "https://example.org/settings", human_only: "settings_install" },
+  ];
+  for (const fixture of fixtures) {
+    const request = { key: "invalid", ...fixture };
+    for (const [tool, args] of [["orch_owner_action", { op: "request", ...request }], ["orch_status", { owner_actions: [request] }]] as const) {
+      const result = await h.tool(tool, args, lead);
+      assert.equal(result.ok, false, fixture.title);
+      assert.ok(result.text.includes("Owner actions are only for steps only a human can do. Send approvals, reviews and decisions to the CoS as a message (orch_send)."), result.text);
+      if (!fixture.human_only || fixture.human_only === "status") assert.match(result.text, /signin_mfa.*owner_terminal.*settings_install.*secrets_paste.*owner_permission/);
+    }
+  }
+  assert.equal(h.raw.prepare("SELECT COUNT(*) AS n FROM owner_actions").get()!.n, 0);
 });

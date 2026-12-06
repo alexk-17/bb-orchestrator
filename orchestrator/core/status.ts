@@ -70,7 +70,7 @@ const stepIn = z.union([z.string(), z.object({ id: z.string().max(80).nullish(),
 const waitIn = z.union([z.string(), z.object({ kind: z.string().nullish(), ref: z.string().nullish(), label: z.string().nullish(), who: z.string().nullish() })]);
 export const statusParams = z.object({
   owner_actions: z.preprocess(fromJson, z.array(z.object(ownerRequestFields)).max(50)).optional()
-    .describe("File each external action on Needs You with a stable key, title, and structured action (command, interactive, link, paste or bb) or url. For manual work, give a one-line manual reason. Identical retries, including legacy requests, are safe. Omitting an item leaves it open."),
+    .describe("Provide human_only for each new owner-only step on Needs You with a stable key, title, and structured action (command, interactive, link, paste or bb) or url. For manual work, give a one-line manual reason. Identical retries, including legacy requests, are safe. Omitting an item leaves it open."),
   goal: z.string().max(4000).nullish().describe(`The project's goal in one line, at most ${STATUS_CAPS.goal} characters`),
   steps: z
     .preprocess(fromJson, z.array(stepIn).max(50))

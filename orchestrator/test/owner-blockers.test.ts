@@ -417,12 +417,12 @@ test("the two-card cap counts held blockers and refuses the entire publish", () 
 test("a lead can file independent owner actions with status and later replace its plan without clearing them", () => {
   const s = setup();
   const owner_actions = [
-    { key: "demo-date", title: "Pick a demo date", manual: "The date needs an owner decision" },
-    { key: "demo-artwork", title: "Select preview artwork", url: "https://example.com/artwork" },
+    { key: "demo-grant", title: "Grant preview access", human_only: "owner_permission", manual: "Only the owner can grant the permission" },
+    { key: "demo-login", title: "Sign in", human_only: "signin_mfa", url: "https://example.com/login" },
   ];
   s.publish([], { owner_actions });
   s.publish([], { owner_actions });
   s.publish([{ title: "Ship", state: "next" }]);
   const rows = s.db.prepare("SELECT key, state FROM owner_actions ORDER BY key").all();
-  assert.deepEqual(rows.map((r) => [r.key, r.state]), [["demo-artwork", "requested"], ["demo-date", "requested"]]);
+  assert.deepEqual(rows.map((r) => [r.key, r.state]), [["demo-grant", "requested"], ["demo-login", "requested"]]);
 });

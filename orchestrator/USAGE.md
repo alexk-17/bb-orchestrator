@@ -126,7 +126,7 @@ Run the commands on the bb you're setting up. Check what's already enabled with 
 
 ## Requesting an owner action
 
-Leads, the CoS and the Steward file owner actions with `orch_owner_action` using a stable key and title. Worker threads ask their lead with `orch_ask` to file them.
+Leads, the CoS and the Steward file owner actions with `orch_owner_action` using a stable key and title. Worker threads ask their lead with `orch_ask` to file them. New requests through `orch_owner_action` or `orch_status.owner_actions` require `human_only` (`signin_mfa`, `owner_terminal`, `settings_install`, `secrets_paste`, or `owner_permission` for an owner-only bb picker or grant). Send approvals, reviews and decisions to the CoS with `orch_send`.
 
 - `action: {kind: "command", command}` stages the exact one-line command.
 - `action: {kind: "interactive", command, steps}` adds one to three short steps beside the command.

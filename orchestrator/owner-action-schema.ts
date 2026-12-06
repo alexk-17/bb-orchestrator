@@ -28,7 +28,16 @@ export const ownerActionDetail = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("paste"), name: ownerActionLine(160).describe("Secrets request name only. Leave the value in the Secrets form."), undo: ownerActionLine(300).optional() }),
   z.strictObject({ kind: z.literal("bb"), target: bbTarget, step: ownerActionLine(200), undo: ownerActionLine(300).optional() }),
 ]);
+export const humanOnly = z.enum(["signin_mfa", "owner_terminal", "settings_install", "secrets_paste", "owner_permission"]);
+export const ownerActionGuidance = "Owner actions are only for steps only a human can do. Send approvals, reviews and decisions to the CoS as a message (orch_send).";
+export const humanOnlyHelp = `Provide human_only: ${humanOnly.options.join(", ")}.`;
+
 export const ownerRequestFields = {
+  human_only: z.preprocess((value) => {
+    if (typeof value !== "string" || !value.trimStart().startsWith('"')) return value;
+    try { return JSON.parse(value); } catch { return value; }
+  }, z.string({ error: `${ownerActionGuidance} ${humanOnlyHelp}` })).optional()
+    .describe(`Required for new requests. ${humanOnlyHelp} owner_permission means a picker or grant in bb available only to the owner.`),
   key: z.string().trim().min(1).max(160),
   title: z.string().trim().min(1).max(300),
   url: z.httpUrl().max(2048).optional(),

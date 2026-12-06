@@ -8,7 +8,7 @@ import { openOwnerActionTerminal } from "../app/owner-action-terminal.ts";
 import type { OwnerAction } from "../contract.ts";
 
 const lead = { role: "lead", project: "demo", address: "lead:demo" } as Agent;
-const request = { op: "request", key: "demo-preview-access", title: "Grant access to the demo preview" } as const;
+const request = { human_only: "owner_permission", op: "request", key: "demo-preview-access", title: "Grant access to the demo preview" } as const;
 
 test("owner commitments survive agent takeover, return, completion, and request retries", () => {
   const db = new DatabaseSync(":memory:") as unknown as Db;
@@ -113,11 +113,23 @@ test("controls are refused before commands can be stored, including at the ends"
   assert.throws(() => agentOwnerAction(db, lead, { ...request, action: { ...action, command: "printf other" } }, "demo-host"), /key already identifies/);
 });
 
+test("completed legacy requests without a payload replay unchanged", () => {
+  const db = new DatabaseSync(":memory:") as unknown as Db;
+  migrate(db);
+  for (const [index, title] of ["Review the proposal", "Choose a design", "Confirm the update", "Approve the preview"].entries()) {
+    const key = `legacy-${index}`;
+    db.prepare("INSERT INTO owner_actions (id, project, key, title, actor, updated, state, rev) VALUES (?, 'demo', ?, ?, 'owner', 1, 'done', 2)").run(key, key, title);
+    const before = ownerActions(db);
+    agentOwnerAction(db, lead, { op: "request", key, title });
+    assert.deepEqual(ownerActions(db), before);
+  }
+});
+
 test("the migration preserves open actions without a payload", () => {
   const db = new DatabaseSync(":memory:") as unknown as Db;
   db.exec("CREATE TABLE _migrations (id INTEGER PRIMARY KEY)");
   MIGRATIONS.forEach((sql, index) => {
-    if (sql.startsWith("ALTER TABLE owner_actions ADD COLUMN action")) return;
+    if (sql.startsWith("ALTER TABLE owner_actions ADD COLUMN")) return;
     db.prepare("INSERT INTO _migrations VALUES (?)").run(index);
     if (sql.startsWith("CREATE TABLE owner_actions")) db.exec(sql);
   });
@@ -128,6 +140,7 @@ test("the migration preserves open actions without a payload", () => {
   assert.equal(rows.find((row) => row.id === "legacy")?.action, null);
   assert.equal(rows.find((row) => row.id === "older")?.requester, "");
   const accepted = changeOwnerAction(db, "legacy", 0, "accepted", "owner", "");
+  assert.equal(accepted.human_only, null);
   assert.equal(accepted.state, "accepted");
   assert.equal(accepted.requested_at, 1);
   assert.equal(accepted.requester, "lead:demo");

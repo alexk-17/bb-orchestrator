@@ -10,6 +10,13 @@ import { PANEL_PATH } from "./open-proof.ts";
 import { focusQuietly } from "./panes.tsx";
 
 const DONE_PREF = "orchestrator.myActions.doneOpen";
+const categoryLabels = {
+  signin_mfa: "Sign-in or MFA",
+  owner_terminal: "Owner terminal",
+  settings_install: "Settings or installation",
+  secrets_paste: "Secret entry",
+  owner_permission: "Owner permission",
+};
 const requestedAt = (row: OwnerAction) => row.requested_at || row.updated;
 
 export async function openAcceptedOwnerLink(
@@ -182,6 +189,7 @@ function OwnerActionRow({ row, check, isArmed, refetch, moved }: RowControls & {
           <div className="text-xs text-muted-foreground">Asked by: {row.requester || "unknown"}
             {row.state === "agent" && <> · {row.actor} is working on it</>}
           </div>
+          {row.human_only && <div className="text-xs text-muted-foreground">{categoryLabels[row.human_only]}</div>}
           {shell && (
             <OwnerActionCode command={shell.command} interactive={shell.kind === "interactive"} copied={copied} onCopy={() => void copy(shell.command)} />
           )}

@@ -565,6 +565,7 @@ export const MIGRATIONS: string[] = [
    UPDATE owner_actions SET requested_at = updated,
      requester = CASE WHEN rev = 0 AND state = 'requested' THEN actor ELSE '' END`,
   `ALTER TABLE agents ADD COLUMN retirement_kind TEXT`,
+  `ALTER TABLE owner_actions ADD COLUMN human_only TEXT`,
 ];
 
 /** Per connection, outside any transaction: bb sets WAL, busy_timeout and auto_vacuum; these add to them. */
