@@ -1048,3 +1048,33 @@ test("both request tools refuse review destinations, unclassified work and empty
   }
   assert.equal(h.raw.prepare("SELECT COUNT(*) AS n FROM owner_actions").get()!.n, 0);
 });
+
+test("a legacy ack and an owner dismissal retire the current recheck through their public routes", async (t) => {
+  const h = await host();
+  t.after(() => h.stop.abort());
+  const lead = h.seeded.leads[0]!;
+  const request = { key: "permission", title: "Grant preview access", manual: "An owner must grant the permission", human_only: "owner_permission", due_at: '"2020-01-01T00:00:00Z"' };
+  const status = await h.tool("orch_status", { owner_actions: JSON.stringify([request]) }, lead.threadId, true);
+  assert.ok(status.ok, status.text);
+  const read = async () => await h.read("needsYou", { zone: "UTC" }) as import("../contract.ts").NeedsYou;
+  const first = (await read()).actions![0]!;
+  assert.equal(first.due_at, Date.UTC(2020, 0, 1));
+  await h.post(WRITES.ownerAction, { id: first.id, rev: first.rev, state: "withdrawn" }, 422);
+  h.seedEngine.tick();
+  const item = h.seedEngine.items(100).find(item => item.ref === first.id)!;
+  assert.ok((await h.tool("orch_ack", { id: item.id, outcome: "done" }, lead.threadId)).ok);
+  const confirmed = (await read()).actions![0]!;
+  assert.ok(confirmed.confirmed_at);
+  assert.ok((await h.tool("orch_owner_action", { ...request, op: "request", rev: confirmed.rev, due_at: 1 }, lead.threadId)).ok);
+  h.seedEngine.settings.ownerActionStaleMs = 0;
+  h.seedEngine.tick();
+  const stale = (await read()).actions![0]!;
+  assert.equal(stale.stale, true);
+  await h.post(WRITES.ownerAction, { id: stale.id, rev: stale.rev, state: "withdrawn" });
+  const retry = await h.tool("orch_status", { owner_actions: [{ ...request, due_at: 1 }] }, lead.threadId, true);
+  assert.ok(retry.ok, retry.text);
+  const closed = await read();
+  assert.ok(!closed.actions!.some(row => row.id === stale.id));
+  assert.equal(closed.recentlyWithdrawn![0]?.actor, "owner");
+  assert.match(closed.recentlyWithdrawn![0]!.note, /no longer needed/);
+});

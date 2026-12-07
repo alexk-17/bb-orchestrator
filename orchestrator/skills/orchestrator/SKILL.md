@@ -81,7 +81,11 @@ from the app's Needs you page, and write to a lead only from its Projects row (a
   If the owner must paste back a value such as a sign-in code or token, open bb's Secrets form with
   `bb secret request` and send `action: {kind: "paste", name}` with the request's name. Keep the value
   out of the orchestrator. Any structured action can include a display-only `undo` line. For other work, give
-  `manual` with a one-line reason.
+  `manual` with a one-line reason. Set `due_at` when the action has a cutoff. Reuse the key to update the request,
+  including its current `rev` to protect against concurrent edits. Omit the deadline to preserve it or send null to clear it.
+  Answer a recheck with `orch_ack(id, outcome="done")` if the step is still needed, or use `superseded` or `refused`
+  with the withdrawal reason in `note`. The requester or the CoS handling its routed recheck can revise the request.
+  The owner can dismiss a stale request. An identical retry stays withdrawn. Use changed content or a new key to ask again.
 - **A thread talks only to its lead.** A lead talks to the CoS, other leads (the CoS gets a read-only copy) and its
   own threads.
 - **The answer goes to the asker only.** A lead that filed a thread's question up (`orch_forward`) gets the answer and

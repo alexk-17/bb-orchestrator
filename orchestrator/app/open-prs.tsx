@@ -605,7 +605,7 @@ function Post({ prs, view, name, section, found, since, onClose }: { prs: OpenPr
   };
   return (
     <Dialog open onOpenChange={(open) => (open || held ? null : onClose())}>
-      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-3 sm:max-w-2xl" data-post="" data-posted={posted ? "" : undefined}>
+      <DialogContent className="flex flex-col gap-3 sm:max-w-2xl" data-post="" data-posted={posted ? "" : undefined}>
         {posted ? (
           <>
             <DialogHeader>
@@ -639,7 +639,7 @@ function Post({ prs, view, name, section, found, since, onClose }: { prs: OpenPr
             <ul className="m-0 grid max-h-[24vh] shrink-0 list-none gap-0.5 overflow-y-auto p-0" data-ticks="">
               {prs.map((p) => (
                 <li key={p.url}>
-                  <label className="flex min-h-6 cursor-pointer items-start gap-2 py-0.5 text-sm">
+                  <label className="flex min-h-6 cursor-pointer items-start gap-2 py-0.5 text-sm [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:items-center">
                     <Checkbox className="mt-0.5" data-tick={p.url} checked={ticked(p)} disabled={held} onCheckedChange={(c) => setTicks((t) => ({ ...t, [p.url]: c === true }))} />
                     <span className="min-w-0">
                       <span className="line-clamp-1 [overflow-wrap:anywhere]" title={p.title}>
@@ -775,7 +775,7 @@ function SinceLastCopy({ at, changes, on, onChange }: { at: number; changes: Cop
           </li>
         ))}
       </ul>
-      <label className="flex min-h-6 cursor-pointer items-center gap-2 text-sm">
+      <label className="flex min-h-6 cursor-pointer items-center gap-2 text-sm [@media(pointer:coarse)]:min-h-11">
         <Checkbox data-since-include="" checked={on} onCheckedChange={(c) => onChange(c === true)} />
         Put these changes above the copied text
       </label>

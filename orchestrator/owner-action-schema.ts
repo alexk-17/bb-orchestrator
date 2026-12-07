@@ -9,7 +9,7 @@ export const ownerActionCwd = ownerActionLine(4096)
 const routeSegment = ownerActionLine(160).regex(/^[\w-]+$/, "Use a single bb route segment");
 const shellActionFields = {
   command: ownerActionLine(4096).describe("Exact command text. The owner presses Enter to run it."),
-  host: ownerActionLine(160).optional().describe("bb host ID. Defaults to the asker's machine."),
+  host: ownerActionLine(160).optional().describe("bb host ID. Defaults to the action's existing host or the asker's machine."),
   cwd: ownerActionCwd.optional().describe("Absolute working directory on that host. Defaults to the host's home directory."),
   undo: ownerActionLine(300).optional(),
 };
@@ -33,11 +33,16 @@ export const ownerActionGuidance = "Owner actions are only for steps only a huma
 export const humanOnlyHelp = `Provide human_only: ${humanOnly.options.join(", ")}.`;
 
 export const ownerRequestFields = {
+  due_at: z.preprocess((value) => fromJson(value, true), z.union([
+    z.number().int().min(0).max(8.64e15),
+    z.iso.datetime({ offset: true }).transform((value) => Date.parse(value)),
+  ]).nullable()).optional().describe("Deadline as an ISO timestamp or epoch milliseconds. Omit to keep the deadline or use null to clear it."),
   human_only: z.preprocess((value) => {
     if (typeof value !== "string" || !value.trimStart().startsWith('"')) return value;
     try { return JSON.parse(value); } catch { return value; }
   }, z.string({ error: `${ownerActionGuidance} ${humanOnlyHelp}` })).optional()
     .describe(`Required for new requests. ${humanOnlyHelp} owner_permission means a picker or grant in bb available only to the owner.`),
+  rev: z.number().int().nonnegative().optional().describe("Current revision when updating an existing request"),
   key: z.string().trim().min(1).max(160),
   title: z.string().trim().min(1).max(300),
   url: z.httpUrl().max(2048).optional(),

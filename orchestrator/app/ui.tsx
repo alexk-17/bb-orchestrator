@@ -21,7 +21,7 @@ export const cx = (...c: (string | false | null | undefined)[]) => c.filter(Bool
 
 /**
  * The page's own CSS, unlayered, scoped by [data-orch] (the panel).
- * - 2026-11-17: the page's ink, muted text, hairline and danger are bb's tokens, in both themes; its wash is 5% of bb's ink
+ * - The page's ink, muted text, hairline and danger are bb's tokens, in both themes; its wash is 5% of bb's ink
  *   (bb's own hover wash, 13.8% in dark, would take tinted words on a hovered row under 4.5:1).
  */
 const LOOK = `
@@ -47,8 +47,25 @@ const LOOK = `
 [data-orch][data-phone] :is([data-slot="card-header"], [data-slot="card-content"], [data-slot="card-footer"]):is([class~="px-4"], [class~="px-5"], [class~="px-6"]) { padding-inline: 12px; }
 [data-orch][data-phone] [data-legend] [data-slot="badge"] { white-space: normal; max-width: 100%; }
 [data-orch][data-phone] [data-multiplayer] { padding-inline: 0; padding-top: 0; }
-/* a card's asker when it is its project's lead says the project twice (2026-11-20, less text): a phone drops it */
+/* a card's asker when it is its project's lead says the project twice: a phone drops it */
 [data-orch][data-phone] [data-origin-lead] { display: none; }
+/*
+ * Touch: a control takes taps 44 px across, invisibly, so a phone keeps its density. The box grows down and to both sides,
+ * never up, and every control is positioned: a later control paints over an earlier one's box, so a tap on a control's
+ * own face reaches it as long as the DOM order runs down the screen. Where it doesn't (a reversed layout, such as a
+ * dialog's stacked footer, Post above Cancel) controls get no box; the footer's buttons are 44 px instead. A row that
+ * scrolls sideways clips the box and would start scrolling up and down, so it gets none either (ScrollRow pads for it).
+ * Unlayered CSS beats every Tailwind utility, so a control with its own position class keeps it, and a named @layer here
+ * would reorder bb's layers. A control in a label is left alone: the label is its target. Portaled menus carry
+ * [data-bb-plugin] but sit outside [data-orch]. Menu rows grow for real, and a text field is 16 px or iOS zooms the page.
+ */
+@media (pointer: coarse) {
+  :where([data-bb-plugin="orchestrator"] :is(button, a[href], label, input, textarea, select, [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="radio"], [role="tab"], summary):not([role^="menuitem"], [role="option"], [data-key], [class*="after:"], label *, [type="hidden"])):not([class~="absolute"], [class~="fixed"], [class~="sticky"]) { position: relative; }
+  :where([data-bb-plugin="orchestrator"] :is(button, a[data-slot="button"], [role="button"], [role="checkbox"], [role="switch"], [role="radio"], [role="tab"], summary):not([role^="menuitem"], [role="option"], [data-key], [class*="after:"], label *, [class*="-reverse"] *, [class*="overflow-x-auto"]:not([data-scroll-row]) *))::after { content: ""; position: absolute; top: 0; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translateX(-50%); }
+  :where([data-bb-plugin="orchestrator"] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]) > :is(button, a[href], [role="button"])) { min-height: 44px; }
+  :where([data-bb-plugin="orchestrator"] :is([role^="menuitem"], [role="option"])) { min-height: 44px; }
+  [data-bb-plugin="orchestrator"] :is(input:not([type="checkbox"], [type="radio"], [type="hidden"], [readonly]), textarea:not([readonly]), [contenteditable="true"]) { font-size: 16px !important; }
+}
 `;
 export function Look() {
   return (

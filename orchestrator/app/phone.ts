@@ -16,6 +16,18 @@ export function useTouchPhone(): boolean {
   return useSyncExternalStore(subscribe, () => media()?.matches ?? false, () => false);
 }
 
+const coarse = () => (typeof matchMedia === "function" ? matchMedia("(pointer: coarse)") : null);
+const subscribeCoarse = (f: () => void) => {
+  const m = coarse();
+  m?.addEventListener("change", f);
+  return () => m?.removeEventListener("change", f);
+};
+
+/** A touch screen of any width: an unfolded phone sideways is 890 px wide and still has a camera at its side. */
+export function useCoarsePointer(): boolean {
+  return useSyncExternalStore(subscribeCoarse, () => coarse()?.matches ?? false, () => false);
+}
+
 /** The row's mask: a fade only on a side with more to scroll to, so a row that fits shows whole. */
 export function fadeOf(more: { left: boolean; right: boolean }): string {
   return `linear-gradient(to right, ${more.left ? "transparent, black 24px" : "black"}, ${more.right ? "black calc(100% - 32px), transparent" : "black"})`;

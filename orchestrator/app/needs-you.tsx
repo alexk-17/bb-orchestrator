@@ -443,7 +443,7 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
         </div>
       </section>
 
-      <OwnerActionList actions={view.actions ?? []} check={arming.check} isArmed={arming.isArmed} refetch={refetchAll} />
+      <OwnerActionList actions={view.actions ?? []} closed={view.recentlyWithdrawn ?? []} check={arming.check} isArmed={arming.isArmed} refetch={refetchAll} />
 
       {prompts.length > 0 ? (
         <Section title="Waiting on an agent" count={prompts.length}>

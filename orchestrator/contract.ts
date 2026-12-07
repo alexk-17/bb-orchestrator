@@ -69,17 +69,19 @@ export const interactionSchema = z.object({
 
 const ownerActionSchema = z.object({
   id: z.string(), project: z.string(), key: z.string(), title: z.string(), url: z.httpUrl().nullable(),
-  state: z.enum(["requested", "accepted", "agent", "done"]), actor: z.string(), note: z.string(), rev: z.number(), updated: z.number(),
+  state: z.enum(["requested", "accepted", "agent", "done", "withdrawn"]), actor: z.string(), note: z.string(), rev: z.number(), updated: z.number(),
+  due_at: z.number().nullish(), confirmed_at: z.number().nullish(), stale: z.boolean().optional(),
   requested_at: z.number().optional(), requester: z.string().optional(),
   human_only: humanOnly.nullish(),
-  action: ownerActionDetail.nullish(),
+  action: ownerActionDetail.nullish(), action_unavailable: z.boolean().optional(),
   manual: ownerActionLine(300).nullish(),
 });
 export type OwnerAction = z.infer<typeof ownerActionSchema>;
-export const ownerActionBody = z.object({ id: z.string(), rev: z.number().int(), state: z.enum(["accepted", "done"]) }).strict();
+export const ownerActionBody = z.object({ id: z.string(), rev: z.number().int(), state: z.enum(["accepted", "done", "withdrawn"]) }).strict();
 
 export const needsYouSchema = z.object({
   actions: z.array(ownerActionSchema).optional(),
+  recentlyWithdrawn: z.array(ownerActionSchema).optional(),
   cards: z.array(cardSchema),
   deferred: z.array(cardSchema),
   triaging: z.array(z.object({ id: z.string(), title: z.string(), origin: z.string(), project: z.string().nullable(), dueAt: z.string().nullable() })),

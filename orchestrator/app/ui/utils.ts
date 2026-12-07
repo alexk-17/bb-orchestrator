@@ -1,4 +1,4 @@
-// app/ui (2026-11-17): shadcn/ui's components on bb's own tokens, the one component base every tab moves onto (LICENSE
+// app/ui: shadcn/ui's components on bb's own tokens, the one component base every tab moves onto (LICENSE
 // here says what was changed). bb's `bb plugin build` maps Radix's Dialog, AlertDialog, DropdownMenu, Select and Tooltip,
 // react-dom, clsx, tailwind-merge and cva to bb's own copies at runtime (one React); the other Radix parts are bundled.
 // Tab code never edits this folder: a missing component goes to the lead, who adds it here.
@@ -15,6 +15,7 @@
 //
 // shadcn/ui's cn(): clsx for conditional classes, tailwind-merge so a caller's class wins over a component's default.
 import { clsx, type ClassValue } from "clsx"
+import { createContext } from "react"
 import { twMerge } from "tailwind-merge"
 
 export function cn(...inputs: ClassValue[]) {
@@ -23,6 +24,12 @@ export function cn(...inputs: ClassValue[]) {
 
 /**
  * bb compiles the plugin's Tailwind under [data-bb-plugin="orchestrator"], so a Radix portal (rendered into body, outside
- * the panel) carries the same marks bb's own portaled overlays do. 2026-11-17: the only change to shadcn's portal parts.
+ * the panel) carries the same marks bb's own portaled overlays do.
  */
 export const PORTAL = { "data-bb-portaled-overlay": "", "data-bb-plugin-root": "", "data-bb-plugin": "orchestrator" } as const
+
+/**
+ * Where a portaled menu, select or popover may sit. On a touch screen it is the panel, which bb already keeps inside the
+ * safe area; a portal renders into body, outside that padding, and would otherwise reach the rounded corners and camera.
+ */
+export const OverlayBoundary = createContext<Element | null>(null)

@@ -36,7 +36,7 @@ export function ShortcutUi({ onGo }: { onGo: (view: string) => void }) {
           emitKeys();
         }}
       >
-        <DialogContent data-key-help="" className="max-h-[88vh] overflow-y-auto">
+        <DialogContent data-key-help="" className="max-h-[min(88vh,calc(100dvh_-_2rem_-_env(safe-area-inset-top)_-_env(safe-area-inset-bottom)))]">
           <DialogHeader>
             <DialogTitle className="text-base">Keyboard shortcuts</DialogTitle>
             <DialogDescription>Single keys are off while you type in a box. Esc closes this.</DialogDescription>

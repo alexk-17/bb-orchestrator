@@ -513,8 +513,8 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
       {/* mounted always, hidden until there is something to say: the first keystroke shows it and adds no element */}
       <div className="k-composer__meta" hidden={!quiet}>
         {followUp ? (
-          // the whole line is the target (24 px), the box and its words
-          <Label className={cn("min-h-6 cursor-pointer text-xs font-normal text-muted-foreground", !following && "hidden")} title={`Follow-up of your last message: ${followUp.text}`}>
+          // the whole line is the target, the box and its words
+          <Label className={cn("min-h-6 cursor-pointer [@media(pointer:coarse)]:min-h-11 text-xs font-normal text-muted-foreground", !following && "hidden")} title={`Follow-up of your last message: ${followUp.text}`}>
             <Checkbox checked={follow} onCheckedChange={(c) => update(text, c === true)} data-direct-follow={followUp.id} />
             Follow-up
           </Label>

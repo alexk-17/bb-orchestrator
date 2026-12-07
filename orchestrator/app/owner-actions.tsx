@@ -19,6 +19,18 @@ const categoryLabels = {
 };
 const requestedAt = (row: OwnerAction) => row.requested_at || row.updated;
 
+function timestamp(value: number | null | undefined) {
+  if (typeof value !== "number") return null;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date : null;
+}
+
+function Deadline({ value }: { value: number | null | undefined }) {
+  if (value == null) return null;
+  const date = timestamp(value);
+  return date ? <time dateTime={date.toISOString()}>Due {date.toLocaleString()}</time> : <span>Deadline unavailable</span>;
+}
+
 export async function openAcceptedOwnerLink(
   url: string,
   accept: () => Promise<{ ok: boolean } | null>,
@@ -61,8 +73,9 @@ type RowControls = {
   refetch: () => void;
 };
 
-function OwnerActionRow({ row, check, isArmed, refetch, moved }: RowControls & {
+function OwnerActionRow({ row, now, check, isArmed, refetch, moved }: RowControls & {
   row: OwnerAction;
+  now: number;
   moved: (row: OwnerAction) => void;
 }) {
   const { terminals, hosts } = useSdk();
@@ -107,16 +120,16 @@ function OwnerActionRow({ row, check, isArmed, refetch, moved }: RowControls & {
   const armed = isArmed(row.id, row.rev) ? "true" : "false";
   const error = gate.error?.where === row.id ? <p role="alert" className="orch-danger m-0 text-xs">{gate.error.message.replace(/^conflict: /, "")}</p> : null;
   const link = action?.kind === "link" ? action.url : null;
-  const waitFrom = done ? row.updated : requestedAt(row);
+  const ageFrom = timestamp(row.confirmed_at ?? requestedAt(row));
 
-  const record = (body: { id: string; rev: number; state: "done" | "accepted" }) => {
+  const record = (body: { id: string; rev: number; state: "done" | "accepted" | "withdrawn" }) => {
     if (!check(body.id, body.rev)) {
       showError(row.id, "This action moved. Try again.");
       return Promise.resolve(null);
     }
     return write(WRITES.ownerAction, body, { kind: "other", where: row.id, after: refetch });
   };
-  const update = (state: "accepted" | "done") => record({ id: row.id, rev: row.rev, state });
+  const update = (state: "accepted" | "done" | "withdrawn") => record({ id: row.id, rev: row.rev, state });
 
   const run = async (fromRow = false) => {
     if (disabled) return;
@@ -172,18 +185,27 @@ function OwnerActionRow({ row, check, isArmed, refetch, moved }: RowControls & {
           onClick={() => setExpanded(!expanded)} className="h-auto min-w-0 flex-1 justify-start gap-2 px-0 py-1 text-left hover:underline">
           <Chevron className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           <span className="min-w-0">
-            <span className={done ? "block truncate text-muted-foreground" : "block truncate"} title={row.title}>{row.title}</span>
+            <span className={`block whitespace-normal wrap-anywhere sm:truncate sm:[@media(pointer:coarse)]:line-clamp-2 sm:[@media(pointer:coarse)]:whitespace-normal ${done ? "text-muted-foreground" : ""}`} title={row.title}>{row.title}</span>
+            <span className="block truncate text-xs font-normal text-muted-foreground sm:hidden">{row.project || "No project"}</span>
+            {row.action_unavailable && <span className="block text-xs text-muted-foreground">Action details unavailable</span>}
             {destination && !expanded && <span className="block truncate text-xs font-normal text-muted-foreground" title={destination}>{destination}</span>}
           </span>
         </Btn>
-        <span className="w-14 shrink-0 truncate text-xs text-muted-foreground sm:w-24" title={row.project || "No project"}>{row.project || "No project"}</span>
-        <time dateTime={new Date(waitFrom).toISOString()} className="w-8 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{ago(waitFrom, Date.now())}</time>
+        <span className="hidden w-24 shrink-0 truncate text-xs text-muted-foreground sm:block" title={row.project || "No project"}>{row.project || "No project"}</span>
+        <time title={row.confirmed_at != null ? "Time since confirmation" : "Time since request"} dateTime={ageFrom?.toISOString()} className="w-8 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{ageFrom ? ago(ageFrom.getTime(), now) : "—"}</time>
         <div className="flex w-24 shrink-0 justify-end">
-          {requested && <Btn size="sm" disabled={disabled || (pendingCwd && terminalAvailable)} data-armed={armed} onClick={() => void run(true)}>I’ll do it</Btn>}
+          {requested && !row.action_unavailable && <Btn size="sm" disabled={disabled || (pendingCwd && terminalAvailable)} data-armed={armed} onClick={() => void run(true)}>I’ll do it</Btn>}
           {row.state === "accepted" && <Tag>On my list</Tag>}
           {row.state === "agent" && <Tag>Agent working</Tag>}
         </div>
       </div>
+      {(row.due_at != null || row.stale) && <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pb-2 pl-6 text-xs text-muted-foreground">
+        <Deadline value={row.due_at} />
+        {row.stale && <><span>This action may no longer be needed.</span>
+          <Btn tone="ghost" size="sm" disabled={disabled} data-armed={armed} onClick={async () => {
+            if ((await update("withdrawn"))?.ok) moved(row);
+          }}>Not needed</Btn></>}
+      </div>}
       {expanded && (
         <div id={detailsId} className="flex flex-col gap-3 pb-3 pl-6">
           <div className="text-xs text-muted-foreground">Asked by: {row.requester || "unknown"}
@@ -227,7 +249,7 @@ function OwnerActionRow({ row, check, isArmed, refetch, moved }: RowControls & {
   );
 }
 
-export function OwnerActionList({ actions, ...controls }: RowControls & { actions: OwnerAction[] }) {
+export function OwnerActionList({ actions, closed, ...controls }: RowControls & { actions: OwnerAction[]; closed: OwnerAction[] }) {
   const [doneOpen, setDoneOpen] = useState(() => {
     try {
       return localStorage.getItem(DONE_PREF) === "true";
@@ -245,17 +267,31 @@ export function OwnerActionList({ actions, ...controls }: RowControls & { action
     setFocus(undefined);
   }, [actions, focus]);
 
-  if (!actions.length) return null;
-  const open = actions.filter((row) => row.state !== "done").sort((a, b) => requestedAt(a) - requestedAt(b) || a.id.localeCompare(b.id));
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 60_000);
+    return () => clearInterval(timer);
+  }, []);
+  const recent = closed.filter(row => row.updated >= now - 7 * 86_400_000);
+  if (!actions.length && !recent.length) return null;
+  const open = actions.filter((row) => row.state !== "done" && row.state !== "withdrawn").sort((a, b) => requestedAt(a) - requestedAt(b) || a.id.localeCompare(b.id));
   const done = actions.filter((row) => row.state === "done");
   const rows = (list: OwnerAction[]) => <ul className="m-0 list-none p-0">{list.map((row, i) =>
-    <OwnerActionRow key={row.id} row={row} {...controls} moved={() => setFocus({ id: row.id, from: row.state, next: (list[i + 1] ?? list[i - 1])?.id })} />
+    <OwnerActionRow key={JSON.stringify([row.id, row.action])} row={row} now={now} {...controls} moved={() => setFocus({ id: row.id, from: row.state, next: (list[i + 1] ?? list[i - 1])?.id })} />
   )}</ul>;
   const DoneChevron = doneOpen ? ChevronDown : ChevronRight;
   return (
     <Section title="My actions">
       <div ref={root}>
         {open.length ? rows(open) : <p className="m-0 py-2 text-sm text-muted-foreground">Nothing open.</p>}
+        {recent.length > 0 && <div className="border-t py-2">
+          <h3 className="my-1 text-sm font-medium">Recently closed</h3>
+          <ul className="m-0 max-h-72 list-none overflow-y-auto p-0">{recent.map(row => <li key={row.id} className="py-1 text-sm wrap-anywhere">
+            {row.title} <span className="text-xs text-muted-foreground">· {ago(row.confirmed_at ?? requestedAt(row), now)}</span>
+            <div className="text-xs text-muted-foreground">{row.actor} · {row.note}</div>
+            <span className="text-xs text-muted-foreground"><Deadline value={row.due_at} /></span>
+          </li>)}</ul>
+        </div>}
         {done.length > 0 && <div className="border-t">
           <Btn ref={header} size="sm" tone="ghost" aria-expanded={doneOpen} className="my-1 gap-2 px-0" onClick={() => {
             const next = !doneOpen;

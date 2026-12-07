@@ -26,7 +26,7 @@ export function ScrollRow({ children, className }: { children: ReactNode; classN
   }, []);
   const fade = fadeOf(more);
   return (
-    <div ref={box} data-scroll-row="" data-more={more.right ? "right" : more.left ? "left" : undefined} className={cn("max-w-full min-w-0 overflow-x-auto [scrollbar-width:none]", className)} style={{ maskImage: fade, WebkitMaskImage: fade }}>
+    <div ref={box} data-scroll-row="" data-more={more.right ? "right" : more.left ? "left" : undefined} className={cn("max-w-full min-w-0 overflow-x-auto [scrollbar-width:none] [@media(pointer:coarse)]:-mb-3 [@media(pointer:coarse)]:pb-3", className)} style={{ maskImage: fade, WebkitMaskImage: fade }}>
       {children}
     </div>
   );

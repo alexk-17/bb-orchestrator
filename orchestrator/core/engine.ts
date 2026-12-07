@@ -3,7 +3,7 @@
 // Every write is a transaction on the store; delivery to a bb thread is a separate step (`flush`) that the server
 // runs through bb's SDK. An item is written before it is sent, so a crash between the two re-sends it, marked
 // "(again)" — never loses it. Nothing here calls a model: escalation, resends and dead letters are the `tick`.
-import { agentOwnerAction } from "./owner-actions.ts";
+import { agentOwnerAction, answerOwnerRecheck, sweepOwnerActions } from "./owner-actions.ts";
 import { cosLine, feedPage, feedThread, leftOutCount, ownerMailPrint, type CosLineEntry, type FeedFilter, type FeedMsg, type FeedPage, type FeedPrompt, type FeedSource, type FeedThread } from "./feed.ts";
 import { BUSY_STATUSES } from "./attach-state.ts";
 import { BatchInbox, DROPPED, REARM_CAP, REARM_COOLDOWN_MS, REARM_WINDOW_MS, type MailPolicy } from "./batch-inbox.ts";
@@ -111,6 +111,8 @@ import {
 } from "./model.ts";
 
 export interface Settings {
+  ownerActionRecheckMs?: number;
+  ownerActionStaleMs?: number;
   escalateMs: number; // an untriaged decision goes to the owner after this
   timeoutPlanRule: string;
   resendMs: number; // an unacked item is re-sent after its recipient has been idle this long
@@ -1332,6 +1334,16 @@ export class Engine {
   }
 
   private deadLetterOrphans(): void {
+    const reroutes = this.db.prepare(`SELECT i.id FROM owner_actions o JOIN items i ON i.id=o.recheck_item
+      WHERE i.recipient!='cos' AND NOT EXISTS (SELECT 1 FROM agents a WHERE a.address=i.recipient AND a.retired_at IS NULL AND a.status!='archived')
+      ORDER BY i.created_at,i.id LIMIT 2`).all() as { id: string }[];
+    if (reroutes.length) tx(this.db, () => {
+      for (const { id } of reroutes) {
+        this.db.prepare(`UPDATE items SET recipient='cos', state='pending', attempts=0, queued_message_id=NULL,
+          delivered_at=NULL, closed_at=NULL, outcome=NULL, on_board=0, note=NULL WHERE id=?`).run(id);
+        this.batch.reroute(id, "cos");
+      }
+    });
     const rows = this.db
       .prepare(
         `SELECT i.*, r.role AS retired_role, r.retirement_kind FROM items i
@@ -1669,11 +1681,11 @@ export class Engine {
         const res = await this.ports.deliver(to.threadId, this.render(it, it.attempts > 0), it);
         const t = this.now();
         if (res.delivery === "sent") {
-          this.db.prepare(`UPDATE items SET state = 'delivered', delivered_at = ?, attempts = attempts + 1 WHERE id = ? AND state = 'pending'`).run(t, it.id);
+          this.db.prepare(`UPDATE items SET state = 'delivered', delivered_at = ?, attempts = attempts + 1 WHERE id = ? AND recipient = ? AND state = 'pending'`).run(t, it.id, it.recipient);
         } else if (res.delivery === "queued") {
           this.db
-            .prepare(`UPDATE items SET state = 'queued', queued_message_id = ?, attempts = attempts + 1 WHERE id = ? AND state = 'pending'`)
-            .run(res.queuedMessageId, it.id);
+            .prepare(`UPDATE items SET state = 'queued', queued_message_id = ?, attempts = attempts + 1 WHERE id = ? AND recipient = ? AND state = 'pending'`)
+            .run(res.queuedMessageId, it.id, it.recipient);
         }
         // held: stays pending until the thread starts again
         this.closeUnacked(it.id);
@@ -2067,6 +2079,8 @@ export class Engine {
     this.cosOnly(by);
     return tx(this.db, () => {
       const it = this.mustDead(itemId);
+      const action = this.db.prepare("SELECT requester FROM owner_actions WHERE recheck_item=?").get(itemId) as { requester: string } | undefined;
+      if (action && to !== "cos" && to !== action.requester) throw new EngineError("forbidden", "An owner action recheck can only go to its requester or the CoS");
       const target = this.agentByAddress(to);
       if (!target) throw new EngineError("not_found", `no live agent at ${to}`);
       if (to === it.recipient) throw new EngineError("invalid", `${itemId} is already to ${to}: resend it instead`);
@@ -2113,6 +2127,7 @@ export class Engine {
   }
 
   private closeDeadItem(by: Agent, it: Item, outcome: Outcome, words: string | null): void {
+    this.db.prepare("UPDATE owner_actions SET recheck_item=NULL, recheck_at=? WHERE recheck_item=?").run(this.now(), it.id);
     this.closeItems(`id = ? AND kind <> 'owner.message'`, [it.id], outcome, `closed by ${by.address} for ${it.recipient}${words ? `: ${words}` : ""} (it died: ${it.note ?? "?"})`);
   }
 
@@ -2312,6 +2327,7 @@ export class Engine {
       // closed by its recipient's reply: the ack that follows is the real outcome, so it replaces "replied"
       tx(this.db, () => {
         this.db.prepare(`UPDATE items SET outcome = ?, note = ?, closed_at = ? WHERE id = ?`).run(outcome, note, this.now(), id);
+        answerOwnerRecheck(this.db, id, by.address, outcome, note, this.now());
         this.ackNote(by, it, outcome, note);
       });
       this.ports.changed();
@@ -2327,6 +2343,7 @@ export class Engine {
     }
     tx(this.db, () => {
       this.closeItems(`id = ?`, [id], outcome, note);
+      answerOwnerRecheck(this.db, id, by.address, outcome, note, this.now());
       this.ackNote(by, it, outcome, note);
     });
     this.ports.changed();
@@ -6808,6 +6825,11 @@ export class Engine {
   /** Escalations, deferrals that came due, resends and dead letters. Runs every few seconds; no model involved. */
   tick(): void {
     const t = this.now();
+    const rechecked = sweepOwnerActions(this.db, t, this.settings.ownerActionRecheckMs ?? 86_400_000, this.settings.ownerActionStaleMs ?? 43_200_000, row =>
+      this.put({ recipient: row.recipient, sender: "orchestrator", kind: "message", ref: row.id,
+        body: `Is this owner action still needed? ${JSON.stringify(row.title)} (project ${JSON.stringify(row.project)}, key ${JSON.stringify(row.key)}). Confirm with orch_ack(id, outcome="done"). To update, request the same key with the revised fields. To withdraw, ack with outcome="superseded" or "refused" and a reason in note.`,
+        needsAck: true, policy: { severity: "ACTION", needsReply: true } }).id);
+    if (rechecked) this.ports.changed(["owner_actions"]);
     const timeoutId = this.settings.timeoutPlanRule.trim();
     const timeoutRule = this.timeoutPlanRule(timeoutId);
     const warning = timeoutId && !timeoutRule ? this.timeoutPlanRuleProblem(timeoutId) : null;
@@ -6854,7 +6876,7 @@ export class Engine {
     // 3. mail to an address no live agent holds (a retired holder's at once; one no agent ever held after a grace)
     this.deadLetterOrphans();
     // 4. unacked items whose recipient has been idle long enough: one resend, then a dead letter
-    const open = (this.db.prepare(`SELECT * FROM items WHERE state = 'delivered' AND needs_ack = 1`).all() as ItemRow[]).map(toItem);
+    const open = (this.db.prepare(`SELECT * FROM items WHERE state = 'delivered' AND needs_ack = 1 AND id NOT IN (SELECT recheck_item FROM owner_actions WHERE recheck_item IS NOT NULL)`).all() as ItemRow[]).map(toItem);
     for (const it of open) {
       if (this.settings.batchInbox) continue;
       const external = this.db.prepare(`SELECT source FROM external_mail WHERE item_id = ?`).get(it.id) as { source: string } | undefined;

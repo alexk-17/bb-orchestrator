@@ -294,9 +294,9 @@ function Picker({ v, configure }: { v: QueueView; configure: (c: Partial<QueueCo
 
 function Toggle({ id, label, checked, onChange }: { id: string; label: string; checked: boolean; onChange: (on: boolean) => void }) {
   return (
-    <div className="flex items-center gap-2">
-      <Checkbox id={id} checked={checked} onCheckedChange={(c) => onChange(c === true)} className="relative after:absolute after:-inset-1 after:content-['']" data-toggle={id} />
-      <Label htmlFor={id} className="text-sm font-normal">
+    <div className="flex items-center gap-2 [@media(pointer:coarse)]:min-h-11">
+      <Checkbox id={id} checked={checked} onCheckedChange={(c) => onChange(c === true)} className="relative after:absolute after:-inset-1 after:content-[''] [@media(pointer:coarse)]:after:-inset-[15px]" data-toggle={id} />
+      <Label htmlFor={id} className="text-sm font-normal [@media(pointer:coarse)]:self-stretch">
         {label} {checked ? "on" : "off"}
       </Label>
     </div>

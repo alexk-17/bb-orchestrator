@@ -566,6 +566,20 @@ export const MIGRATIONS: string[] = [
      requester = CASE WHEN rev = 0 AND state = 'requested' THEN actor ELSE '' END`,
   `ALTER TABLE agents ADD COLUMN retirement_kind TEXT`,
   `ALTER TABLE owner_actions ADD COLUMN human_only TEXT`,
+  `ALTER TABLE owner_actions RENAME TO previous_owner_actions;
+   CREATE TABLE owner_actions (
+     id TEXT PRIMARY KEY, project TEXT NOT NULL, key TEXT NOT NULL, title TEXT NOT NULL,
+     url TEXT, state TEXT NOT NULL DEFAULT 'requested', actor TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+     rev INTEGER NOT NULL DEFAULT 0, updated INTEGER NOT NULL,
+     action TEXT, manual TEXT, requested_at INTEGER NOT NULL DEFAULT 0, requester TEXT NOT NULL DEFAULT '',
+     human_only TEXT, due_at INTEGER, confirmed_at INTEGER, recheck_item TEXT, recheck_at INTEGER,
+     upgrade_recheck INTEGER NOT NULL DEFAULT 0, stale INTEGER NOT NULL DEFAULT 0
+   );
+   INSERT INTO owner_actions (id,project,key,title,url,state,actor,note,rev,updated,action,manual,requested_at,requester,human_only,upgrade_recheck)
+   SELECT id,project,key,title,url,state,actor,note,rev,updated,action,manual,requested_at,requester,human_only,state != 'done' FROM previous_owner_actions;
+   DROP TABLE previous_owner_actions;
+   CREATE UNIQUE INDEX owner_action_keys ON owner_actions(project,key) WHERE state != 'withdrawn';
+   CREATE UNIQUE INDEX owner_action_rechecks ON owner_actions(recheck_item) WHERE recheck_item IS NOT NULL`,
 ];
 
 /** Per connection, outside any transaction: bb sets WAL, busy_timeout and auto_vacuum; these add to them. */

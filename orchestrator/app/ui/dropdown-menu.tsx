@@ -1,5 +1,5 @@
 import * as React from "react"
-import { PORTAL, cn } from "./utils.ts"
+import { OverlayBoundary, PORTAL, cn } from "./utils.ts"
 import { CheckIcon, ChevronRightIcon, CircleIcon } from "lucide-react"
 import { DropdownMenu as DropdownMenuPrimitive } from "radix-ui"
 
@@ -29,18 +29,20 @@ function DropdownMenuTrigger({
   )
 }
 
-// 2026-11-17: no entry or exit animation on menus (the double-tap guard: nothing under the pointer moves between a
+// No entry or exit animation on menus (the double-tap guard: nothing under the pointer moves between a
 // press and its release).
 function DropdownMenuContent({
   className,
   sideOffset = 4,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.Content>) {
+  const boundary = React.useContext(OverlayBoundary) ?? undefined
   return (
     <DropdownMenuPrimitive.Portal>
       <DropdownMenuPrimitive.Content
         {...PORTAL}
         data-slot="dropdown-menu-content"
+        collisionBoundary={boundary}
         sideOffset={sideOffset}
         className={cn(
           "z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-x-hidden overflow-y-auto rounded-md border bg-popover p-1 text-popover-foreground shadow-md",
@@ -228,10 +230,12 @@ function DropdownMenuSubContent({
   className,
   ...props
 }: React.ComponentProps<typeof DropdownMenuPrimitive.SubContent>) {
+  const boundary = React.useContext(OverlayBoundary) ?? undefined
   return (
     <DropdownMenuPrimitive.SubContent
         {...PORTAL}
       data-slot="dropdown-menu-sub-content"
+      collisionBoundary={boundary}
       className={cn(
         "z-50 min-w-[8rem] origin-(--radix-dropdown-menu-content-transform-origin) overflow-hidden rounded-md border bg-popover p-1 text-popover-foreground shadow-lg",
         className

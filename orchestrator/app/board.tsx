@@ -350,7 +350,7 @@ export function RulesView({ q, refetchAll }: { q: Query; refetchAll: () => void 
           <Field name="source" label="Source" value={source} onChange={(e) => setSource(e.target.value)} maxLength={200} placeholder="e.g. said in chat 2026-11-13" />
           <div className="flex flex-wrap items-center gap-4">
             {KINDS.map((k) => (
-              <Label key={k} className="min-h-6 cursor-pointer font-normal">
+              <Label key={k} className="min-h-6 cursor-pointer font-normal [@media(pointer:coarse)]:min-h-11">
                 <Checkbox name={`kind-${k}`} data-kind={k} checked={kinds[k]} onCheckedChange={(c) => setKinds((s) => tick(s, k, c === true))} />
                 {k}
               </Label>

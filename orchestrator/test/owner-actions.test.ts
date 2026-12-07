@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { MIGRATIONS, migrate, type Db } from "../core/db.ts";
 import { agentOwnerAction, changeOwnerAction, ownerActionParams, ownerActions } from "../core/owner-actions.ts";
+import { Engine } from "../core/engine.ts";
 import type { Agent } from "../core/model.ts";
 import { openOwnerActionTerminal } from "../app/owner-action-terminal.ts";
 import type { OwnerAction } from "../contract.ts";
@@ -15,7 +16,6 @@ test("owner commitments survive agent takeover, return, completion, and request 
   migrate(db);
   const manualRequest = { ...request, manual: "Project settings require owner access" };
   agentOwnerAction(db, lead, manualRequest);
-  assert.throws(() => agentOwnerAction(db, lead, { ...manualRequest, title: "Pick a demo date" }), /key already identifies/);
   const [row] = ownerActions(db);
   const id = row!.id;
   changeOwnerAction(db, id, 0, "accepted", "owner", "");
@@ -110,7 +110,8 @@ test("controls are refused before commands can be stored, including at the ends"
   agentOwnerAction(db, lead, { ...request, action }, "demo-host");
   agentOwnerAction(db, lead, { ...request, action: { ...action, host: "demo-host" } });
   assert.deepEqual(ownerActions(db)[0]?.action, { ...action, host: "demo-host" });
-  assert.throws(() => agentOwnerAction(db, lead, { ...request, action: { ...action, command: "printf other" } }, "demo-host"), /key already identifies/);
+  agentOwnerAction(db, lead, { ...request, action: { ...action, command: "printf other" } }, "demo-host");
+  assert.deepEqual(ownerActions(db)[0]?.action, { ...action, host: "demo-host", command: "printf other" });
 });
 
 test("completed legacy requests without a payload replay unchanged", () => {
@@ -129,7 +130,7 @@ test("the migration preserves open actions without a payload", () => {
   const db = new DatabaseSync(":memory:") as unknown as Db;
   db.exec("CREATE TABLE _migrations (id INTEGER PRIMARY KEY)");
   MIGRATIONS.forEach((sql, index) => {
-    if (sql.startsWith("ALTER TABLE owner_actions ADD COLUMN")) return;
+    if (sql.startsWith("ALTER TABLE owner_actions")) return;
     db.prepare("INSERT INTO _migrations VALUES (?)").run(index);
     if (sql.startsWith("CREATE TABLE owner_actions")) db.exec(sql);
   });
@@ -214,4 +215,272 @@ test("the terminal stages the exact shown command only after revision-checked ac
   assert.equal(await openOwnerActionTerminal(ownerActions(db)[0]!, accept, lostCreateResponse, open), "unavailable");
   assert.match(terminal.id, /^term_[23456789abcdefghijkmnpqrstuvwxyz]{10}$/);
   assert.deepEqual(calls.slice(1), [{ terminalId: terminal.id, mode: "force" }]);
+});
+
+test("an unanswered recheck goes stale once, and a legacy ack starts a fresh period", () => {
+  const db = new DatabaseSync(":memory:");
+  let now = Date.now();
+  const e = new Engine(db as never, { now: () => now, deliver: async () => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} });
+  const requester = e.register("T-lead", "lead", "demo");
+  const day = 86_400_000;
+  const due = now + 1000;
+  const req = ownerActionParams.parse({ ...request, manual: "The owner must grant access", due_at: JSON.stringify(new Date(due).toISOString()) });
+  assert.equal(req.due_at, due);
+  assert.equal(ownerActionParams.parse({ ...req, due_at: String(due) }).due_at, due);
+  agentOwnerAction(db, requester, req);
+  const row = () => ownerActions(db)[0]!;
+  const id = row().id;
+  const mail = () => e.items(50).filter(item => item.ref === id);
+  e.tick();
+  assert.equal(mail().length, 0);
+  agentOwnerAction(db, requester, { ...req, due_at: undefined });
+  assert.equal(row().rev, 0);
+  assert.equal(row().due_at, due);
+  now = due;
+  e.tick();
+  const first = mail()[0]!;
+  assert.equal(first.recipient, requester.address);
+  now += day / 2 - 1;
+  e.tick();
+  assert.equal(row().stale, false);
+  now++;
+  e.tick();
+  assert.equal(row().stale, true);
+  now += day * 5;
+  e.tick();
+  assert.equal(mail().length, 1);
+  assert.throws(() => e.ack(requester, first.id, "refused", null), /reason/);
+  e.ack(requester, first.id, "done", null);
+  assert.equal(e.batch.readAt(first.id), now);
+  assert.equal(row().confirmed_at, now);
+  assert.equal(row().stale, false);
+  e.tick();
+  now += day - 1;
+  e.tick();
+  assert.equal(mail().length, 1);
+  now++;
+  e.tick();
+  assert.equal(mail().length, 2);
+  const second = mail().find(item => item.id !== first.id)!;
+  const cos = e.register("T-cos", "cos", null);
+  e.retire(requester.threadId);
+  e.tick();
+  assert.equal(mail().find(item => item.id === second.id)?.recipient, cos.address);
+  e.ack(cos, second.id, "superseded", "The cutoff passed");
+  assert.equal(row().state, "withdrawn");
+  assert.equal(row().note, "The cutoff passed");
+  const nextLead = e.register("T-next", "lead", "demo");
+  agentOwnerAction(db, nextLead, req);
+  assert.equal(ownerActions(db).length, 1);
+  assert.equal(row().state, "withdrawn");
+  const next = { ...req, title: "Grant access for a new preview" };
+  assert.throws(() => agentOwnerAction(db, nextLead, { ...next, rev: 0 }), /no longer open/);
+  agentOwnerAction(db, nextLead, next);
+  assert.throws(() => agentOwnerAction(db, nextLead, { ...req, rev: 0 }), /changed/);
+  assert.equal(ownerActions(db).length, 2);
+  assert.ok(ownerActions(db).some(action => action.id !== id && action.state === "requested"));
+});
+
+test("the first sweep rechecks migrated open requests and routes a retired requester's recheck to the CoS", () => {
+  const db = new DatabaseSync(":memory:");
+  const migration = MIGRATIONS.findIndex(sql => sql.startsWith("ALTER TABLE owner_actions RENAME"));
+  db.exec("CREATE TABLE _migrations (id INTEGER PRIMARY KEY)");
+  for (const [index, sql] of MIGRATIONS.slice(0, migration).entries()) {
+    db.exec(sql);
+    db.prepare("INSERT INTO _migrations VALUES (?)").run(index);
+  }
+  const now = Date.now();
+  for (const state of ["requested", "done"]) {
+    db.prepare("INSERT INTO owner_actions(id,project,key,title,state,actor,requested_at,requester,updated) VALUES (?, 'demo', ?, 'Grant access', ?, 'owner', ?, 'lead:demo', ?)").run(state, state, state, now, now);
+  }
+  const e = new Engine(db as never, { now: () => now, deliver: async () => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} });
+  e.register("T-lead", "lead", "demo");
+  db.prepare("UPDATE agents SET retired_at=? WHERE thread_id='T-lead'").run(now);
+  e.tick();
+  e.tick();
+  assert.deepEqual(e.items(50).filter(i => i.ref === "requested" || i.ref === "done").map(i => [i.ref, i.recipient]), [["requested", "cos"]]);
+});
+
+test("a retiring requester's in-flight delivery cannot mark the handoff to the CoS delivered", async () => {
+  const db = new DatabaseSync(":memory:");
+  const recipients: string[] = [];
+  let release!: () => void;
+  const sending = new Promise<void>(resolve => { release = resolve; });
+  const engine = new Engine(db as never, {
+    now: Date.now, mirror() {}, changed() {}, log() {},
+    async deliver(thread, _, item) {
+      if (item.kind === "message") {
+        recipients.push(thread);
+        if (thread === "requester") await sending;
+      }
+      return { delivery: "sent" };
+    },
+  }, { batchInbox: false });
+  const lead = engine.register("requester", "lead", "demo");
+  engine.register("fallback", "cos", null);
+  agentOwnerAction(db, lead, { ...request, manual: "The owner must grant access", due_at: 0 });
+  engine.tick();
+  const delivery = engine.flush();
+  engine.retire(lead.threadId);
+  release();
+  await delivery;
+  await engine.flush();
+  assert.deepEqual(recipients, ["requester", "fallback"]);
+});
+
+test("only the requester or its assigned CoS can answer or edit, including through an old ack", () => {
+  const db = new DatabaseSync(":memory:");
+  const e = new Engine(db, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror() {}, changed() {}, log() {} });
+  const requester = e.register("owner-action-lead", "lead", "demo");
+  const worker = e.register("worker", "thread", "demo", requester.threadId);
+  const other = e.register("other-lead", "lead", "other");
+  const steward = e.register("steward", "steward", null);
+  const cos = e.register("cos", "cos", null);
+  const req = { ...request, manual: "Only the owner can grant access", due_at: 0 };
+  agentOwnerAction(db, requester, req);
+  e.tick();
+  const row = ownerActions(db)[0]!;
+  const item = e.items(50).find(i => i.ref === row.id)!;
+  for (const caller of [worker, other, steward, cos]) {
+    const scope = { project: "demo", id: row.id, rev: row.rev };
+    assert.throws(() => agentOwnerAction(db, caller, { ...scope, op: "confirm" }), /requester|own project/);
+    assert.throws(() => agentOwnerAction(db, caller, { ...scope, op: "withdraw", reason: "Expired" }), /requester|own project/);
+    assert.throws(() => agentOwnerAction(db, caller, { ...req, ...scope, title: "Changed step" }), /requester|own project|Ask your lead/);
+    assert.throws(() => e.ack(caller, item.id, "done", null), /sent to/);
+  }
+  db.prepare("UPDATE items SET recipient=? WHERE id=?").run(other.address, item.id);
+  assert.throws(() => e.ack(other, item.id, "done", null), /Only the requester/);
+  db.prepare("UPDATE items SET recipient='cos' WHERE id=?").run(item.id);
+  agentOwnerAction(db, cos, { ...req, project: "demo", title: "Changed step" });
+  assert.equal(ownerActions(db)[0]!.requester, requester.address);
+  assert.throws(() => agentOwnerAction(db, cos, { op: "confirm", project: "demo", id: row.id, rev: 1 }), /Only the requester/);
+});
+
+test("dead rechecks only reach the requester or CoS, and closing dead mail releases the next period", () => {
+  const db = new DatabaseSync(":memory:");
+  let now = Date.now();
+  const e = new Engine(db, { now: () => now, deliver: async () => ({ delivery: "sent" }), mirror() {}, changed() {}, log() {} }, { ownerActionRecheckMs: 1000 });
+  const requester = e.register("lead", "lead", "demo");
+  const other = e.register("other", "lead", "other");
+  const cos = e.register("cos", "cos", null);
+  for (const key of ["single", "bulk"]) agentOwnerAction(db, requester, { ...request, key, due_at: 0, manual: "Owner sign-in required" });
+  e.tick();
+  const mail = () => e.items(100).filter(i => i.kind === "message");
+  const first = mail();
+  assert.equal(first.length, 2);
+  const id = first[0]!.id;
+  db.exec("UPDATE items SET state='dead' WHERE kind='message'");
+  assert.throws(() => e.reroute(cos, id, other.address, null), /requester or the CoS/);
+  assert.equal(e.reroute(cos, id, cos.address, null).recipient, cos.address);
+  db.prepare("UPDATE items SET state='dead' WHERE id=?").run(id);
+  assert.equal(e.reroute(cos, id, requester.address, null).recipient, requester.address);
+  db.prepare("UPDATE items SET state='dead' WHERE id=?").run(id);
+  e.closeDead(cos, id, "done", null);
+  assert.equal(e.closeDeadFiltered(cos, { recipient: requester.address }, "refused", null).count, 1);
+  assert.ok(ownerActions(db).every(a => a.state === "requested" && a.confirmed_at == null));
+  now += 999;
+  e.tick();
+  assert.equal(mail().length, 2);
+  now++;
+  e.tick();
+  assert.equal(mail().length, 4);
+});
+
+test("upgrade rechecks share bounded ticks between requesters, including a shared CoS fallback", () => {
+  const db = new DatabaseSync(":memory:");
+  const e = new Engine(db, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror() {}, changed() {}, log() {} });
+  e.register("cos", "cos", null);
+  for (let group = 0; group < 12; group++) {
+    const project = `team-${group}`;
+    const lead = e.register(project, "lead", project);
+    for (let n = 0; n < 3; n++) {
+      const id = `${project}-${n}`;
+      db.prepare("INSERT INTO owner_actions(id,project,key,title,actor,updated,requester,upgrade_recheck) VALUES (?,?,?,?,?,0,?,1)")
+        .run(id, project, id, id, lead.address, lead.address);
+    }
+    if (group < 2) e.retire(lead.threadId);
+  }
+  const sent = () => e.items(100).filter(i => i.kind === "message");
+  e.tick();
+  const first = sent();
+  assert.equal(first.length, 20);
+  for (const who of new Set(first.map(i => i.recipient))) assert.ok(first.filter(i => i.recipient === who).length <= 2);
+  assert.deepEqual(first.filter(i => i.recipient === "cos").map(i => i.ref).sort(), ["team-0-0", "team-0-1"]);
+  for (let i = 0; i < 3; i++) e.tick();
+  assert.equal(sent().length, 36);
+  assert.equal(new Set(sent().map(i => i.ref)).size, 36);
+});
+
+test("replaying a withdrawn command from another machine keeps the original withdrawal", () => {
+  const db = new DatabaseSync(":memory:");
+  migrate(db);
+  const req = { ...request, action: { kind: "command", command: "setup" } } as const;
+  agentOwnerAction(db, lead, req, "first-host");
+  const [original] = ownerActions(db);
+  agentOwnerAction(db, lead, { op: "withdraw", id: original!.id, rev: original!.rev, reason: "Access expired" });
+  agentOwnerAction(db, lead, req, "second-host");
+  assert.deepEqual(ownerActions(db).map(row => row.state), ["withdrawn"]);
+  agentOwnerAction(db, lead, { ...req, action: { ...req.action, host: "second-host" } });
+  assert.ok(ownerActions(db).some(row => row.state === "requested" && row.action?.kind === "command" && row.action.host === "second-host"));
+});
+
+for (const answer of ["ack", "edit"] as const) {
+  test(`an ${answer} one second before an unchanged deadline waits for the next recheck period`, t => {
+    const db = new DatabaseSync(":memory:");
+    let now = Date.now();
+    t.mock.method(Date, "now", () => now);
+    const e = new Engine(db, { now: () => now, deliver: async () => ({ delivery: "sent" }), mirror() {}, changed() {}, log() {} },
+      { ownerActionRecheckMs: 10_000, ownerActionStaleMs: 2_000 });
+    const requester = e.register("requester", "lead", "demo");
+    const due = now + 19_000;
+    const req = { ...request, due_at: due, manual: "Owner sign-in required" };
+    agentOwnerAction(db, requester, req);
+    const row = ownerActions(db)[0]!;
+    const messages = () => e.items(50).filter(item => item.ref === row.id);
+    now += 10_000;
+    e.tick();
+    assert.equal(messages().length, 1);
+    const issued = now;
+    now = due - 1000;
+    if (answer === "ack") e.ack(requester, messages()[0]!.id, "done", null);
+    else agentOwnerAction(db, requester, { ...req, title: "Sign in for preview", rev: row.rev });
+    for (const time of [due, due + 8999]) {
+      now = time;
+      e.tick();
+      assert.equal(messages().length, 1);
+      assert.equal(ownerActions(db)[0]!.stale, false);
+      assert.equal(db.prepare("SELECT recheck_at FROM owner_actions").get()!.recheck_at, issued);
+    }
+    now = due + 9000;
+    e.tick();
+    assert.equal(messages().length, 2);
+  });
+}
+
+test("a routed CoS title edit keeps a terminal action on its original host", () => {
+  for (const action of [{ kind: "command", command: "setup" }, { kind: "interactive", command: "setup", steps: ["Choose the preview"] }] as const) {
+    const db = new DatabaseSync(":memory:");
+    const e = new Engine(db, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror() {}, changed() {}, log() {} });
+    const requester = e.register("requester", "lead", "demo");
+    const cos = e.register("cos", "cos", null);
+    const req = ownerActionParams.parse({ ...request, action, due_at: 0 });
+    agentOwnerAction(db, requester, req, "original-host");
+    e.retire(requester.threadId);
+    e.tick();
+    agentOwnerAction(db, cos, { ...req, project: "demo", title: "Set up the new preview" }, "fallback-host");
+    assert.deepEqual(ownerActions(db)[0]!.action, { ...action, host: "original-host" });
+  }
+});
+
+test("a new terminal action under a withdrawn key uses the current requester's host", () => {
+  const db = new DatabaseSync(":memory:");
+  migrate(db);
+  const req = { ...request, action: { kind: "command", command: "old-setup" } } as const;
+  agentOwnerAction(db, lead, req, "original-host");
+  const original = ownerActions(db)[0]!;
+  agentOwnerAction(db, lead, { op: "withdraw", id: original.id, rev: original.rev, reason: "Setup expired" });
+  agentOwnerAction(db, lead, { ...req, action: { kind: "command", command: "new-setup" } }, "current-host");
+  const replacement = ownerActions(db).find(row => row.state === "requested")!;
+  assert.notEqual(replacement.id, original.id);
+  assert.deepEqual(replacement.action, { kind: "command", command: "new-setup", host: "current-host" });
 });

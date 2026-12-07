@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { Engine } from "../core/engine.ts";
+import { ownerActions } from "../core/owner-actions.ts";
 import { after, test } from "node:test";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -6,7 +9,7 @@ import { cleanTsx, importTsx, stubSdkApp } from "./tsx-render.ts";
 
 stubSdkApp("test/sdk-app-stub.ts");
 after(cleanTsx);
-const { OwnerActionCode, openAcceptedOwnerLink } = await importTsx<typeof import("../app/owner-actions.tsx")>("app/owner-actions.tsx");
+const { OwnerActionList, OwnerActionCode, openAcceptedOwnerLink } = await importTsx<typeof import("../app/owner-actions.tsx")>("app/owner-actions.tsx");
 
 test("link navigation waits for acceptance and closes the blank tab on a conflict", async () => {
   const url = "https://example.com/preview";
@@ -43,4 +46,22 @@ test("the command block renders every character as escaped text", () => {
     assert.match(html, /whitespace-pre-wrap/);
     assert.equal(html.match(/<code[^>]*>(.*?)<\/code>/)?.[1], " printf &#x27;%s&#x27; &#x27;&lt;sample&gt;&amp; café \\ proof&#x27; ");
   }
+});
+
+test("malformed action details and dates survive a sweep and render as plain text beside healthy rows", () => {
+  const db = new DatabaseSync(":memory:");
+  const e = new Engine(db, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror() {}, changed() {}, log() {} });
+  for (const [id, action] of [["broken", "{invalid"], ["obsolete", '{"kind":"interactive"}'], ["healthy", '{"kind":"link","url":"https://example.org/"}']]) {
+    db.prepare("INSERT INTO owner_actions(id,project,key,title,actor,updated,requested_at,due_at,action,upgrade_recheck) VALUES (?,'demo',?,?,'owner',1,1,1,?,1)").run(id, id, id, action);
+  }
+  db.exec("UPDATE owner_actions SET requested_at=9e18, due_at=9e18 WHERE id='broken'");
+  e.tick();
+  e.tick();
+  assert.deepEqual(e.items(30).filter(i => i.kind === "message").map(i => i.ref).sort(), ["broken", "healthy", "obsolete"]);
+  const actions = ownerActions(db);
+  const html = renderToStaticMarkup(h(OwnerActionList, { actions, closed: [], check: () => true, isArmed: () => true, refetch() {} }));
+  assert.equal(html.match(/Action details unavailable/g)?.length, 2);
+  assert.match(html, /Deadline unavailable/);
+  assert.equal(html.match(/I’ll do it/g)?.length, 1);
+  assert.match(html, /healthy/);
 });

@@ -170,9 +170,8 @@ function List({ b, off, toggle }: { b: Extract<Block, { kind: "list" }>; off: Re
       </div>
       <ul className="m-0 grid max-h-64 list-none gap-0 divide-y overflow-y-auto rounded-lg border p-0">
         {b.items.map((it, i) => (
-          <li key={i} className={cn("flex min-h-9 items-center gap-2 px-3 py-1.5 text-sm", off.has(i) && "text-muted-foreground line-through")}>
-            {/* the 16 px box gets a 24 px hit area (2026-11-17: every target at least 24 px) */}
-            {b.selectable && toggle ? <Checkbox data-list-item={i} checked={!off.has(i)} onCheckedChange={() => toggle(i)} aria-label={it.label} className="relative after:absolute after:-inset-1 after:content-['']" /> : null}
+          <li key={i} className={cn("flex min-h-9 items-center [@media(pointer:coarse)]:min-h-11 gap-2 px-3 py-1.5 text-sm", off.has(i) && "text-muted-foreground line-through")}>
+            {b.selectable && toggle ? <Checkbox data-list-item={i} checked={!off.has(i)} onCheckedChange={() => toggle(i)} aria-label={it.label} className="relative after:absolute after:-inset-1 after:content-[''] [@media(pointer:coarse)]:after:-inset-[15px]" /> : null}
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{it.url ? <UrlLink href={it.url}>{it.label}</UrlLink> : it.label}</span>
             {it.meta ? <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{it.meta}</span> : null}
           </li>

@@ -1,10 +1,9 @@
 import * as React from "react"
 import { Popover as PopoverPrimitive } from "radix-ui"
-import { PORTAL, cn } from "./utils.ts"
+import { OverlayBoundary, PORTAL, cn } from "./utils.ts"
 
-// 2026-11-18: shadcn's Popover, for the standing agents' profile cards. Two changes, as the menus have: the portal
-// carries bb's plugin marks (utils.ts PORTAL), and there is no entry or exit animation (nothing under the pointer moves
-// between a press and its release).
+// shadcn's Popover. As the menus have: the portal carries bb's plugin marks (utils.ts PORTAL), it stays inside
+// OverlayBoundary, and there is no entry or exit animation (nothing under the pointer moves between a press and its release).
 function Popover({
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Root>) {
@@ -23,15 +22,17 @@ function PopoverContent({
   sideOffset = 4,
   ...props
 }: React.ComponentProps<typeof PopoverPrimitive.Content>) {
+  const boundary = React.useContext(OverlayBoundary) ?? undefined
   return (
     <PopoverPrimitive.Portal>
       <PopoverPrimitive.Content
         {...PORTAL}
         data-slot="popover-content"
+        collisionBoundary={boundary}
         align={align}
         sideOffset={sideOffset}
         className={cn(
-          "z-50 w-72 origin-(--radix-popover-content-transform-origin) rounded-md border bg-popover p-4 text-popover-foreground shadow-md outline-hidden",
+          "z-50 max-h-(--radix-popover-content-available-height) w-72 origin-(--radix-popover-content-transform-origin) overflow-y-auto rounded-md border bg-popover p-4 text-popover-foreground shadow-md outline-hidden",
           className
         )}
         {...props}

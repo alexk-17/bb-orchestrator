@@ -190,6 +190,8 @@ export default async function plugin(bb: BbPluginApi) {
     inboxDebounceMs: { type: "number", label: "Inbox wake debounce (milliseconds)", default: 2000 },
     inboxGapMs: { type: "number", label: "Lead wake gap: least time between two inbox wakes of the same lead; the owner's items and overdue items skip it (milliseconds, 0 = off)", default: 120000 },
     inboxSteerAfterMs: { type: "number", label: "Mid-turn nudge: once a turn has run this long, actionable mail from the agent's lead, the CoS or you steers one line into it saying to call orch_inbox (milliseconds, 0 = off)", default: 180000 },
+    ownerActionRecheckHours: { type: "number", label: "Recheck owner actions after (hours)", default: 24 },
+    ownerActionStaleHours: { type: "number", label: "Mark unanswered owner action rechecks stale after (hours)", default: 12 },
     resendMinutes: { type: "number", label: "Unacked items are re-sent after the recipient idles (minutes)", default: 10 },
     diskPct: { type: "number", label: "Disk alarm (%)", default: 85 },
     swapPct: { type: "number", label: "Swap alarm (%)", default: 50 },
@@ -388,7 +390,7 @@ export default async function plugin(bb: BbPluginApi) {
         return repos.length === 1 ? repos[0]!.remote ?? null : null;
       } catch { return null; }
     }, deliver, mirror, changed, log: (m) => bb.log.warn(m), cardUp: (d) => void pushCard(d), delivered: (d) => void pushDelivered(d), files: () => ({ dir: join(stateDir(), "deliverables"), kept: join(stateDir(), "threads") }) },
-    { escalateMs: cfg.escalateMinutes * 60_000, timeoutPlanRule: cfg.timeoutPlanRule?.trim() ?? "", resendMs: cfg.resendMinutes * 60_000, owner: cfg.ownerName, pokemon: cfg.pokemon, batchInbox: cfg.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, cfg.inboxDebounceMs || 2000)), inboxGapMs: gapMs(cfg.inboxGapMs), inboxSteerAfterMs: steerMs(cfg.inboxSteerAfterMs), personas: loadPack(cfg.personaPack) },
+    { ownerActionRecheckMs: Math.max(1, cfg.ownerActionRecheckHours * 3_600_000), ownerActionStaleMs: Math.max(1, cfg.ownerActionStaleHours * 3_600_000), escalateMs: cfg.escalateMinutes * 60_000, timeoutPlanRule: cfg.timeoutPlanRule?.trim() ?? "", resendMs: cfg.resendMinutes * 60_000, owner: cfg.ownerName, pokemon: cfg.pokemon, batchInbox: cfg.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, cfg.inboxDebounceMs || 2000)), inboxGapMs: gapMs(cfg.inboxGapMs), inboxSteerAfterMs: steerMs(cfg.inboxSteerAfterMs), personas: loadPack(cfg.personaPack) },
   );
   validateTimeoutPlanRule = (id) => engine.timeoutPlanRuleProblem(id);
   const openPrs = registerOpenPrs(bb, engine, () => cfg);
@@ -460,7 +462,7 @@ export default async function plugin(bb: BbPluginApi) {
     reviewQueue.changed();
     changed(EVERYTHING);
     const before = engine.settings;
-    engine.settings = { escalateMs: next.escalateMinutes * 60_000, timeoutPlanRule: next.timeoutPlanRule?.trim() ?? "", resendMs: next.resendMinutes * 60_000, owner: next.ownerName, pokemon: next.pokemon, batchInbox: next.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, next.inboxDebounceMs || 2000)), inboxGapMs: gapMs(next.inboxGapMs), inboxSteerAfterMs: steerMs(next.inboxSteerAfterMs), personas: loadPack(next.personaPack) };
+    engine.settings = { ownerActionRecheckMs: Math.max(1, next.ownerActionRecheckHours * 3_600_000), ownerActionStaleMs: Math.max(1, next.ownerActionStaleHours * 3_600_000), escalateMs: next.escalateMinutes * 60_000, timeoutPlanRule: next.timeoutPlanRule?.trim() ?? "", resendMs: next.resendMinutes * 60_000, owner: next.ownerName, pokemon: next.pokemon, batchInbox: next.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, next.inboxDebounceMs || 2000)), inboxGapMs: gapMs(next.inboxGapMs), inboxSteerAfterMs: steerMs(next.inboxSteerAfterMs), personas: loadPack(next.personaPack) };
     if (engine.settings.inboxGapMs !== before.inboxGapMs || engine.settings.inboxSteerAfterMs !== before.inboxSteerAfterMs) void flush();
     reloadMemory();
     if (notifyFlip) void notifyOnly();
@@ -1615,7 +1617,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.registerTool({
     name: "orch_owner_action",
-    description: "File only steps that require a human on Needs You. Provide human_only on every new request. Leads, the CoS and the Steward can request a command, an interactive command and steps, a link, a Secrets request name, a bb destination and step, or manual work with a one-line reason. Worker threads ask their lead with orch_ask to file requests. Use bb secret request for any value the owner must paste back. Reuse the key on retry. List before updating. Accept records an explicit owner commitment. Take over only with existing authority, and say why. If the owner already accepted, coordinate the handoff before starting. Return a blocked action with the specific next step. Complete only with verified evidence or explicit confirmation.",
+    description: "File only steps that require a human on Needs You. Provide human_only on every new request. Leads, the CoS and the Steward can request a command, an interactive command and steps, a link, a Secrets request name, a bb destination and step, or manual work with a one-line reason. Worker threads ask their lead with orch_ask to file requests. Use bb secret request for any value the owner must paste back. Reuse the key on retry or send revised request fields to update. Confirm a request that is still needed, or withdraw with a reason. List before updating. Accept records an explicit owner commitment. Take over only with existing authority, and say why. If the owner already accepted, coordinate the handoff before starting. Return a blocked action with the specific next step. Complete only with verified evidence or explicit confirmation.",
     parameters: ownerActionParams,
     execute: async (raw, { threadId }) => {
       try {
@@ -2377,7 +2379,8 @@ export default async function plugin(bb: BbPluginApi) {
       if (feedPrompts.map((p) => p.id).join() !== was) changed([BB]);
       const actions = ownerActions(db);
       return {
-        actions,
+        actions: actions.filter(row => row.state !== "withdrawn"),
+        recentlyWithdrawn: actions.filter(row => row.state === "withdrawn" && row.updated >= Date.now() - 7 * 86_400_000),
         cards: v.cards.map((d) => card(d, v.held)),
         deferred: v.deferred.map((d) => card(d)),
         triaging: v.triaging.map((d) => ({ id: d.id, title: d.request.title, origin: d.orchestrator.origin, project: d.project, dueAt: d.orchestrator.triage.due_at })),
@@ -2801,7 +2804,7 @@ export default async function plugin(bb: BbPluginApi) {
     return engine.personDefer(b.id, b.rev, b.preset, p.until ? Date.parse(p.until) : null, b.via).rev;
   });
   write(WRITES.ownerAction, ownerActionBody, (b) => {
-    const action = changeOwnerAction(db, b.id, b.rev, b.state, "owner", "");
+    const action = changeOwnerAction(db, b.id, b.rev, b.state, "owner", b.state === "withdrawn" ? "The owner marked this action as no longer needed." : "");
     changed(["owner_actions"]);
     return action.rev;
   });

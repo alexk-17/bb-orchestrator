@@ -172,8 +172,8 @@ export const captionLine = z.string().min(1).max(CAPTION_MAX, `a caption is one 
  * sends the array as a JSON string (2026-11-14, every running lead and the CoS). A string that parses is taken as the
  * value it spells; anything else is left for the schema to refuse.
  */
-export function fromJson(v: unknown): unknown {
-  if (typeof v !== "string" || !/^\s*[[{]/.test(v)) return v;
+export function fromJson(v: unknown, scalar: unknown = false): unknown {
+  if (typeof v !== "string" || (scalar !== true && !/^\s*[[{]/.test(v))) return v;
   try {
     return JSON.parse(v);
   } catch {

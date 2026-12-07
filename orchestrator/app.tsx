@@ -48,6 +48,7 @@ import { HowItWorks } from "./app/how-it-works.tsx";
 import { HOW_IT_WORKS } from "./app/guide.ts";
 import { setupLanding } from "./app/start-steps.ts";
 import { TooltipProvider } from "./app/ui/tooltip.tsx";
+import { OverlayBoundary } from "./app/ui/utils.ts";
 import { PANEL_PATH } from "./app/open-proof.ts";
 import { shownTabs } from "./app/hidden-tabs.ts";
 import { MAIN, filterOfPath, navOf, placeOf } from "./app/nav.ts";
@@ -55,7 +56,7 @@ import { BottomBar, HOME_FILTERS, ICONS, PageSidebar, PlaceLinks } from "./app/p
 import { ViewPicker } from "./app/view-picker.tsx";
 import { pickerRowsOf } from "./app/picker-rows.ts";
 import { Button } from "./app/ui/button.tsx";
-import { useTouchPhone } from "./app/phone.ts";
+import { useCoarsePointer, useTouchPhone } from "./app/phone.ts";
 import { Settings } from "lucide-react";
 import { useChangeNotice } from "./app/change-listener.ts";
 import { freshRead, turnDelay } from "./app/fresh-read.ts";
@@ -315,7 +316,10 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const { w: width, h: height } = useSize(root);
   // bb's phone layout: the shared phone spacing (ui.tsx LOOK) keys on it
   const phone = useTouchPhone();
+  const touch = useCoarsePointer();
   const compact = width > 0 && width < 720;
+  const [panel, setPanel] = useState<HTMLDivElement | null>(null);
+  useEffect(() => setPanel(root.current), []);
   // The fit rule (spec §5): the Sidebar is a rail
   // only by its toggle, never by itself, so its labels, Home's filters and Tools stay in view. Panes that don't fit
   // beside it show one at a time
@@ -815,6 +819,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   return (
     <IdentityContext.Provider value={config.data ?? DEFAULT_IDENTITY}>
     <TooltipProvider>
+    <OverlayBoundary.Provider value={touch ? panel : null}>
     <DeliverableIndexProvider>
     <div ref={root} data-orch="" data-view={focusedView} data-phone={phone || undefined} onPointerDownCapture={pointerPressed} onClickCapture={(e) => (besideNext.current = !compact && (e.metaKey || e.ctrlKey) ? Date.now() : 0)} className="flex h-full min-h-0 flex-1 flex-col" data-content-width={(!phone && config.data?.contentWidth) || undefined} style={{ ...pageBackgroundStyle(config.data?.pageBackground, cssSupports), ...contentWidthStyle(phone ? undefined : config.data?.contentWidth) }}>
       <Look />
@@ -868,6 +873,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
       </div>
     </div>
     </DeliverableIndexProvider>
+    </OverlayBoundary.Provider>
     </TooltipProvider>
     </IdentityContext.Provider>
   );

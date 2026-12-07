@@ -2348,7 +2348,7 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
                   target.focus();
                 }
               }}
-              className="fixed inset-y-0 right-0 left-auto top-0 h-dvh w-full max-w-[520px] content-start translate-x-0 translate-y-0 overflow-y-auto rounded-none p-5 sm:max-w-[520px]"
+              className="fixed inset-y-0 right-0 left-auto top-0 h-dvh max-h-dvh w-full max-w-[520px] content-start translate-x-0 translate-y-0 overflow-y-auto rounded-none p-5 pt-[max(1.25rem,env(safe-area-inset-top))] pr-[max(1.25rem,env(safe-area-inset-right))] pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:max-w-[520px]"
               data-pathways-detail={selected?.identifier}
             >
               {selected && (
