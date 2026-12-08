@@ -27,6 +27,8 @@ export function accentText(monType: string | null | undefined, otherwise?: strin
   return t ? css(t) : otherwise;
 }
 
+export const sectionColor = (slug: string | null, monType: string | null | undefined): string => css((slug ? accentTone(monType) : null) ?? projectTone(slug));
+
 /**
  * Requested 2026-11-13: section titles colour-coded "like a bar". Each project's section header (found by its title,
  * sectionTitle) gets a background tinted in the project's colour and bold text in that colour (the left bar was dropped).
@@ -39,7 +41,7 @@ export function sectionCss(agents: Iterable<{ project: string | null; monType?: 
   return [...types].flatMap(([slug, monType]) => {
     const title = sectionTitle(slug).replace(/["\\]/g, "");
     const accent = slug ? accentTone(monType) : null;
-    const c = css(accent ?? projectTone(slug));
+    const c = sectionColor(slug, monType);
     const section = `[data-sidebar-section-id]:has(> [data-sidebar="group-label"] span[title="${title}"])`;
     const head = `${section} > [data-sidebar="group-label"]`;
     return [

@@ -2334,6 +2334,62 @@ export default async function plugin(bb: BbPluginApi) {
   const contextRead = (threadId: string) => reads.thread(threadId, "context", () => bb.sdk.threads.context({ threadId }).catch(() => null));
   const interactionsRead = (threadId: string) =>
     reads.thread(threadId, "interactions", () => (bb.sdk.threads.interactions.list({ threadId }) as Promise<unknown> as Promise<RawInteraction[]>).catch(() => null));
+  const rosterThreads = async (agents: Agent[]) => {
+    type Row = Awaited<ReturnType<typeof bb.sdk.threads.list>>[number];
+    const missing: string[] = [];
+    const fresh = Promise.resolve().then(async () => {
+      const rows = new Map<string, Row>();
+      for (let i = 0; i < missing.length; i += 200) {
+        const threadIds = missing.slice(i, i + 200);
+        const page = await bb.sdk.threads.list({ threadIds, limit: threadIds.length, includeHidden: true }).catch(() => []);
+        for (const row of page) rows.set(row.id, row);
+      }
+      return rows;
+    });
+    const rows = await Promise.all(agents.map(({threadId}) =>
+      reads.thread(threadId, "summary", () => {
+        missing.push(threadId);
+        return fresh.then(rows => rows.get(threadId));
+      }),
+    ));
+    return new Map(agents.map((a, i) => [a.threadId, rows[i]]));
+  };
+  const lightRow = (a: Agent, t: Awaited<ReturnType<typeof bb.sdk.threads.list>>[number] | undefined, assigned: ReturnType<typeof engine.personaAssignments>) => ({
+    threadId: a.threadId, address: a.address, role: a.role, project: a.project,
+    priority: a.project ? engine.project(a.project)?.priority ?? null : null,
+    status: t?.status ?? a.status, mon: a.mon, monType: engine.accentType(a.project),
+    persona: engine.personaOf(a, assigned), ...levelInfo(a),
+    unread: !!(t?.latestAttentionAt && (!t.lastReadAt || t.latestAttentionAt > t.lastReadAt)),
+  });
+  const pendingPrompts = () => reads.share("pending-prompts", async () => {
+    const agents = engine.agents();
+    const threads = await rosterThreads(agents);
+    const list = agents.filter(a => threads.get(a.threadId)?.hasPendingInteraction);
+    const perAgent: NeedsYou["interactions"][] = new Array(list.length);
+    let next = 0;
+    const one = async (a: (typeof list)[number]): Promise<NeedsYou["interactions"]> => {
+      const rows = ((await interactionsRead(a.threadId)) ?? []).filter((r) => (r.status ?? "pending") === "pending");
+      if (!rows.length) return [];
+      const t = threads.get(a.threadId)!;
+      return rows.map((r) => {
+        const kind = r.kind ?? r.payload?.kind ?? "prompt";
+        return { id: r.id, threadId: a.threadId, address: a.address, title: t.title ?? a.address, kind, since: r.createdAt ? new Date(r.createdAt).toISOString() : null, questions: kind === "user_question" ? toQuestions(r.payload) : [] };
+      });
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(8, list.length) }, async () => {
+        while (next < list.length) {
+          const i = next++;
+          perAgent[i] = await one(list[i]!);
+        }
+      }),
+    );
+    const interactions: NeedsYou["interactions"] = perAgent.flat();
+    const was = feedPrompts.map((p) => p.id).join();
+    feedPrompts = interactions.filter((i) => !i.address.startsWith("thread:")).map((i) => ({ id: i.id, threadId: i.threadId, address: i.address, title: i.title, since: i.since }));
+    if (feedPrompts.map((p) => p.id).join() !== was) changed([BB]);
+    return interactions;
+  });
   const onSlowRead = (name: string, ms: number) => {
     const d = loop.take();
     bb.log.warn(`slow read ${name}: ${Math.round(ms)} ms (event loop delay since the last slow read: ${d ? `p99 ${d.p99} ms, max ${d.max} ms` : "no new samples"})`);
@@ -2355,35 +2411,18 @@ export default async function plugin(bb: BbPluginApi) {
         shown: shownUntilUsed({ boards: multiplayer.store.boards().length, queueSetUp: queueSetUp(reviewQueue.store.get(), cfg.reviewQueueDryRun !== false), gameboy: cfg.showGameBoy === true, cloud: cfg.showCloud === true }),
       };
     },
+    async needsYouCount() {
+      const pending = await pendingPrompts();
+      const count = db.prepare(`SELECT
+        (SELECT COUNT(*) FROM owner_actions WHERE state IN ('requested','accepted')) +
+        (SELECT COUNT(*) FROM decisions WHERE state='asked' AND at_level!='lead'
+          AND COALESCE(json_extract(json,'$.orchestrator.scope'),0)=0
+          AND json_extract(json,'$.orchestrator.held') IS NULL AND json_extract(json,'$.deferred') IS NULL) AS n`).get() as { n: number };
+      return count.n + pending.length;
+    },
     async needsYou({ zone }) {
       const v = engine.needsYou();
-      // Asked of bb 8 at a time: one by one costs a round trip per agent, and all at once times out under load.
-      const list = engine.agents();
-      const perAgent: NeedsYou["interactions"][] = new Array(list.length);
-      let next = 0;
-      const one = async (a: (typeof list)[number]): Promise<NeedsYou["interactions"]> => {
-        const rows = ((await interactionsRead(a.threadId)) ?? []).filter((r) => (r.status ?? "pending") === "pending");
-        if (!rows.length) return [];
-        const t = await threadRead(a.threadId);
-        if (!t) return [];
-        return rows.map((r) => {
-          const kind = r.kind ?? r.payload?.kind ?? "prompt";
-          return { id: r.id, threadId: a.threadId, address: a.address, title: t.title ?? a.address, kind, since: r.createdAt ? new Date(r.createdAt).toISOString() : null, questions: kind === "user_question" ? toQuestions(r.payload) : [] };
-        });
-      };
-      await Promise.all(
-        Array.from({ length: Math.min(8, list.length) }, async () => {
-          while (next < list.length) {
-            const i = next++;
-            perAgent[i] = await one(list[i]!);
-          }
-        }),
-      );
-      const interactions: NeedsYou["interactions"] = perAgent.flat();
-      const was = feedPrompts.map((p) => p.id).join();
-      feedPrompts = interactions.filter((i) => !i.address.startsWith("thread:")).map((i) => ({ id: i.id, threadId: i.threadId, address: i.address, title: i.title, since: i.since }));
-      // A prompt answered in bb itself reaches the page as a status flip, which refetches this read but not the feed.
-      if (feedPrompts.map((p) => p.id).join() !== was) changed([BB]);
+      const interactions = await pendingPrompts();
       const actions = ownerActions(db);
       return {
         actions: actions.filter(row => row.state !== "withdrawn"),
@@ -2453,42 +2492,41 @@ export default async function plugin(bb: BbPluginApi) {
         };
       });
     },
-    async agents(): Promise<Agents> {
+    async agents() {
+      const agents = engine.agents();
+      const threads = await rosterThreads(agents);
       const assigned = engine.personaAssignments();
-      return Promise.all(
-        engine.agents().map(async (a) => {
-          const t = await threadRead(a.threadId);
-          const ctx = await contextRead(a.threadId);
-          const pr = engine.prFor(a.environmentId);
-          const proj = a.project ? engine.project(a.project) : null;
-          return {
-            monType: engine.accentType(a.project),
-            threadId: a.threadId,
-            address: a.address,
-            role: a.role,
-            project: a.project,
-            priority: proj?.priority ?? null,
-            held: !!proj?.heldAt,
-            status: t?.status ?? a.status,
-            engineStatus: a.status,
-            idleAt: a.idleAt,
-            title: t?.title ?? null,
-            lastReport: engine.lastReport(a.address),
-            provider: (t as { providerId?: string } | null)?.providerId ?? null,
-            mon: a.mon,
-            persona: engine.personaOf(a, assigned),
-            ...levelInfo(a),
-            model: ctx?.usage?.snapshot?.model ?? null,
-            usedTokens: ctx?.usage?.usedTokens ?? null,
-            contextWindow: ctx?.usage?.modelContextWindow ?? null,
-            branch: t?.environment?.branchName ?? null,
-            pr: pr ? { url: pr.url, number: pr.number, state: pr.state, attention: pr.attention, checks: pr.checks, review: pr.review } : null,
-            unread: !!(t?.latestAttentionAt && (!t.lastReadAt || t.latestAttentionAt > t.lastReadAt)),
-            flags: a.flags ? a.flags.split(",").filter(Boolean) : [],
-            scopeTask: a.role === "thread" ? ((t) => (t ? { id: t.id, name: t.name } : null))(engine.scopingTaskOfThread(a.threadId)) : null,
-          };
-        }),
-      );
+      return agents.map(a => lightRow(a, threads.get(a.threadId), assigned));
+    },
+    chatNav() {
+      const threadId = engine.agentByAddress("cos")?.threadId;
+      return { cos: threadId ? { threadId } : null, directUnread: !!db.prepare(`SELECT 1 FROM projects p JOIN events e ON e.project=p.slug
+        LEFT JOIN cursors c ON c.name='direct.seen:' || p.slug
+        WHERE p.archived_at IS NULL AND e.kind='direct-answer' AND e.at>COALESCE(c.value,0) LIMIT 1`).get() };
+    },
+    async agentDetail({ threadId }) {
+      if (!engine.agentByThread(threadId)) return null;
+      const ctx = await contextRead(threadId);
+      return { model: ctx?.usage?.snapshot?.model ?? null, usedTokens: ctx?.usage?.usedTokens ?? null,
+        contextWindow: ctx?.usage?.modelContextWindow ?? null };
+    },
+    async projectAgents(): Promise<Agents> {
+      const agents = engine.agents();
+      const threads = await rosterThreads(agents);
+      const assigned = engine.personaAssignments();
+      return agents.map(a => {
+        const t = threads.get(a.threadId);
+        const pr = engine.prFor(a.environmentId);
+        const task = a.role === "thread" ? engine.scopingTaskOfThread(a.threadId) : null;
+        return {
+          ...lightRow(a, t, assigned), held: !!(a.project && engine.project(a.project)?.heldAt),
+          engineStatus: a.status, idleAt: a.idleAt, title: t?.title ?? null,
+          lastReport: engine.lastReport(a.address), provider: t?.providerId ?? null,
+          model: null, usedTokens: null, contextWindow: null, branch: t?.environmentBranchName ?? null,
+          pr: pr ? { url: pr.url, number: pr.number, state: pr.state, attention: pr.attention, checks: pr.checks, review: pr.review } : null,
+          flags: a.flags?.split(",").filter(Boolean) ?? [], scopeTask: task ? { id: task.id, name: task.name } : null,
+        };
+      });
     },
     projectBook({ slug, dayStart }) {
       return engine.projectBook(slug, dayStart);

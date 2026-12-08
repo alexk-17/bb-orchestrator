@@ -24,7 +24,8 @@ test("a deliverable in review is a project review, while scoping work stays in S
 
 test("the badge, Home and Projects count the same owner queue", () => {
   const app = readFileSync(new URL("../app.tsx", import.meta.url), "utf8");
-  assert.match(app, /ownerQueue\(q.data\).length/);
+  assert.match(app, /method: "needsYouCount"/);
+  assert.match(app, /const count = q.data \?\? 0/);
   assert.match(app, /const queue = ownerQueue\(needs.data\)/);
   assert.match(app, /<ProjectsView queue=\{queue\}/);
   assert.match(app, /<NeedsYouView queue=\{queue\}/);

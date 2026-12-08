@@ -1,13 +1,10 @@
-// The sidebar's metadata line under a role agent's thread, drawn (app/row-meta.tsx feeds it the agents RPC). No bb SDK
-// here, so node --test renders it (test/row-line.test.ts). Plain inline styles: the sidebar is outside the app's
-// [data-orch] scope, so the app's CSS doesn't reach it.
-import type { Agents } from "../contract.ts";
+import type { Roster } from "../contract.ts";
 import { isShiny } from "../mons.ts";
 import { rowName, spriteMon } from "./faces.ts";
 import { PRIORITY_TONES, ROLE_TONES, css, roleOf, tint, type Priority } from "./palette.ts";
 import { accentText } from "./accent.ts";
 
-type Agent = Agents[number];
+type Agent = Roster[number];
 
 const ROLE_LABEL: Record<string, string> = { cos: "Chief of Staff", steward: "Steward", lead: "Lead", thread: "Thread" };
 

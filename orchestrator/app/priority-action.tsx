@@ -1,14 +1,11 @@
-// Requested 2026-11-13: "I need to be able to change priority on projects" from the sidebar, where each lead's row shows
-// its project's priority. A thread action on lead rows: right-click (or the row's menu) → Priority → urgent, high,
-// normal or low. The same write as the Projects tab's menu.
 import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
 import type { PluginThreadActionRegistration } from "@get-bb/plugin-sdk/app";
 import type { z } from "zod";
-import { WRITES, rpcContract, type Agents, type priorityBody } from "../contract.ts";
+import { WRITES, rpcContract, type Roster, type priorityBody } from "../contract.ts";
 import { PRIORITIES, PRIORITY_TONES, type Priority } from "./palette.ts";
 import { write } from "./store.ts";
 
-type Data = { leads: ReadonlyMap<string, Agents[number]>; refetch: () => void };
+type Data = { leads: ReadonlyMap<string, Roster[number]>; refetch: () => void };
 
 export const PRIORITY_ICON = "orchestrator-priority";
 

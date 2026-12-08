@@ -67,6 +67,7 @@ async function host() {
   const sdk = {
     threads: {
       get: async ({ threadId }: { threadId: string }) => ({ id: threadId, title: titles[threadId] ?? null, archivedAt: null, status: "idle" }),
+      list: async ({threadIds}: {threadIds: string[]}) => threadIds.map(id => ({id, title: titles[id] ?? null})),
       context: async () => null,
       send: async ({ threadId, input }: { threadId: string; input: { text: string }[] }) => (sends.push({ threadId, text: input[0]!.text }), { delivery: "sent" }),
       interactions: { list: async () => [] },
@@ -113,7 +114,7 @@ async function host() {
   const events = (project: string, kind: string) => raw.prepare(`SELECT address, thread_id, value, note, ref FROM events WHERE project = ? AND kind = ? ORDER BY at, seq`).all(project, kind) as { address: string; thread_id: string | null; value: string; note: string; ref: string }[];
   const board = (project: string) => raw.prepare(`SELECT kind, title, body FROM board WHERE project = ? AND kind = 'notice' ORDER BY at, rowid`).all(project) as { kind: string; title: string; body: string }[];
   const projects = async () => (await rpc.projects!(null)) as Projects;
-  const agents = async () => (await rpc.agents!(null)) as Agents;
+  const agents = async () => (await rpc.projectAgents!(null)) as Agents;
   const scope = async () => (await rpc.scope!(null)) as Scope;
   return { raw, pre, post, tool, sends, items, events, board, projects, agents, scope, lead, scout, stray };
 }

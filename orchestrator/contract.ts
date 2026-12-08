@@ -284,6 +284,9 @@ export const agentsSchema = z.array(
     scopeTask: z.object({ id: z.string(), name: z.string() }).nullable().optional(),
   }),
 );
+const rosterSchema = agentsSchema.element.pick({ threadId: true, address: true, role: true, project: true,
+  priority: true, status: true, mon: true, monType: true, persona: true, level: true, form: true, formDex: true, unread: true }).array();
+export type Roster = z.infer<typeof rosterSchema>;
 export type Agents = z.infer<typeof agentsSchema>;
 
 export const projectHistorySchema = z.object({
@@ -650,11 +653,15 @@ export type ViewPrefBody = z.infer<typeof viewPrefBody>;
 export const rpcContract = defineRpcContract({
   config: { input: z.null(), output: configSchema },
   howItWorks: { input: z.null(), output: z.object({ markdown: z.string() }) },
+  needsYouCount: { input: z.null(), output: z.number() },
   needsYou: { input: z.object({ zone: z.string().max(64) }).strict(), output: needsYouSchema },
   board: { input: z.null(), output: boardSchema },
   projects: { input: z.null(), output: projectsSchema },
   plans: { input: z.null(), output: plansSchema },
-  agents: { input: z.null(), output: agentsSchema },
+  agents: { input: z.null(), output: rosterSchema },
+  projectAgents: { input: z.null(), output: agentsSchema },
+  agentDetail: { input: z.object({ threadId: z.string() }), output: agentsSchema.element.pick({ model: true, usedTokens: true, contextWindow: true }).nullable() },
+  chatNav: { input: z.null(), output: z.object({ cos: z.object({ threadId: z.string() }).nullable(), directUnread: z.boolean() }) },
   projectHistory: { input: z.object({ slug: z.string().min(1).max(40) }).strict(), output: projectHistorySchema },
   projectBook: { input: z.object({ slug: z.string().min(1).max(40), dayStart: z.number().optional() }).strict(), output: projectBookSchema },
   searchCards: { input: z.object({ q: z.string().max(80) }).strict(), output: cardHitsSchema },

@@ -1,3 +1,4 @@
+import { useVisibleRefresh } from "./change-listener.ts";
 // The CodeRabbit review queue's page (2026-11-18, from a contributor's public PR, redrawn on app/ui): one component,
 // ReviewQueueView, mounted as the CodeRabbit tab (app.tsx).
 // What it shows: the queued PRs in order (CI from required checks, unresolved threads, approvals on the head, the head
@@ -7,7 +8,7 @@
 // a confirm naming the PR and the exact comment, and posts only on that click. Queue settings hold the GitHub machine and
 // the optional model picker (off until a provider is chosen); the status says who picked the last run's PR.
 // Every change is a page write (store.ts write to REVIEW_QUEUE_WRITE), never an RPC. Reorder: drag, or the ↑ ↓ buttons.
-import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
+import { useEffect, useState, type DragEvent } from "react";
 import { ChevronDown, ChevronUp, GripVertical, ListOrdered } from "lucide-react";
 import { experimental_useRpcQuery, useRealtime } from "@get-bb/plugin-sdk/app";
 import { assess, INTERVALS, type Entry, type QueueConfig } from "../core/review-queue.ts";
@@ -37,9 +38,7 @@ const NO_PICKER = "off";
 
 function useQueue() {
   const q = experimental_useRpcQuery({ contract: queueContract, method: "reviewQueue", input: null });
-  const refetch = useRef(q.refetch);
-  refetch.current = q.refetch;
-  const again = useCallback(() => void refetch.current(), []);
+  const again = useVisibleRefresh(q.refetch);
   useRealtime(QUEUE_CHANNEL, again);
   useEffect(() => {
     const t = setInterval(again, 15_000);

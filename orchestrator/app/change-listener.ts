@@ -1,35 +1,58 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useMemo, useEffect, useRef } from "react";
 import { useRealtime } from "@get-bb/plugin-sdk/app";
 import { CHANGED_CHANNEL } from "../contract.ts";
 import { mergeNotices } from "../change-notice.ts";
 
 const hidden = () => typeof document !== "undefined" && document.visibilityState === "hidden";
 
-/**
- * `onNotice` for each change notice while the page is shown; the ones that came while it was hidden, once, when it is
- * shown. `whileHidden`: every notice at once, hidden or not.
- */
-export function useChangeNotice(onNotice: (notice: unknown) => void, opts: { whileHidden?: boolean } = {}): void {
-  const live = opts.whileHidden === true;
+export function noticeDelivery(onNotice: (notice: unknown) => void, isHidden: () => boolean, live = false, refreshOnShow = false) {
+  let missed: { notice: unknown } | null = null;
+  let wasHidden = isHidden();
+  return {
+    receive(n: unknown) {
+      if (!live && isHidden()) {
+        wasHidden = true;
+        missed = { notice: missed ? mergeNotices(missed.notice, n) : n };
+      } else onNotice(n);
+    },
+    visibility() {
+      if (isHidden()) {
+        wasHidden = true;
+        return;
+      }
+      const refresh = !live && (missed || (refreshOnShow && wasHidden));
+      wasHidden = false;
+      const notice = refreshOnShow ? null : missed?.notice;
+      missed = null;
+      if (refresh) onNotice(notice);
+    },
+  };
+}
+
+export function useChangeNotice(onNotice: (notice: unknown) => void, opts: { whileHidden?: boolean; refreshOnShow?: boolean } = {}): void {
   const latest = useRef(onNotice);
   latest.current = onNotice;
-  const missed = useRef<{ notice: unknown } | null>(null);
-  useRealtime(
-    CHANGED_CHANNEL,
-    useCallback((n: unknown) => {
-      if (!live && hidden()) missed.current = { notice: missed.current ? mergeNotices(missed.current.notice, n) : n };
-      else latest.current(n);
-    }, [live]),
-  );
+  const delivery = useMemo(() => noticeDelivery(n => latest.current(n), hidden, opts.whileHidden, opts.refreshOnShow), [opts.whileHidden, opts.refreshOnShow]);
+  useRealtime(CHANGED_CHANNEL, delivery.receive);
+  useResume(delivery.visibility, !opts.whileHidden);
+}
+
+export function useVisibleRefresh(refresh: () => void, enabled = true) {
+  const latest = useRef(refresh);
+  latest.current = refresh;
+  const delivery = useMemo(() => noticeDelivery(() => { if (enabled) latest.current(); }, hidden, false, true), [enabled]);
+  useResume(delivery.visibility, enabled);
+  return useMemo(() => () => delivery.receive(null), [delivery]);
+}
+
+function useResume(resume: () => void, enabled: boolean) {
   useEffect(() => {
-    if (live || typeof document === "undefined") return;
-    const back = () => {
-      if (hidden() || !missed.current) return;
-      const { notice } = missed.current;
-      missed.current = null;
-      latest.current(notice);
+    if (!enabled || typeof document === "undefined") return;
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("focus", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("focus", resume);
     };
-    document.addEventListener("visibilitychange", back);
-    return () => document.removeEventListener("visibilitychange", back);
-  }, [live]);
+  }, [resume, enabled]);
 }

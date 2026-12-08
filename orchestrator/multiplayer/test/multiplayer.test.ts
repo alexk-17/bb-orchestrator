@@ -52,7 +52,7 @@ async function host(opts: { slackToken?: string; reviews?: Record<string, Review
   const ghCalls: string[] = [];
   const noop: any = new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : noop), apply: () => noop });
   const sdk = {
-    threads: { get: async ({ threadId }: { threadId: string }) => ({ id: threadId, title: null, archivedAt: null, status: "idle", environmentId: opts.env ? "env-1" : null }), context: async () => null, send: async () => ({ delivery: "sent" }), interactions: { list: async () => [] } },
+    threads: { list: async () => [], get: async ({ threadId }: { threadId: string }) => ({ id: threadId, title: null, archivedAt: null, status: "idle", environmentId: opts.env ? "env-1" : null }), context: async () => null, send: async () => ({ delivery: "sent" }), interactions: { list: async () => [] } },
     hosts: { list: async () => [{ id: "m1", name: "box", type: "persistent", lifecycle: { phase: "active" }, status: "connected" }] },
     environments: { get: async () => ({ path: root, hostId: "m1" }) },
   };

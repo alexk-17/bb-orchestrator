@@ -270,3 +270,37 @@ test("enabling batching preserves already queued legacy INFO before queue reconc
   assert.equal(upgraded.items().find((i) => i.id === copy.id)!.state, "closed");
   assert.match(upgraded.batch.read(s.cos).text, /copy for cos/);
 });
+
+test("only legacy ticks select delivered mail for resend", () => {
+  const { db, e } = setup();
+  const prepare = db.prepare.bind(db);
+  let scans = 0;
+  db.prepare = sql => {
+    if (sql.includes("SELECT recheck_item FROM owner_actions") && sql.includes("needs_ack = 1")) scans++;
+    return prepare(sql);
+  };
+  e.tick();
+  assert.equal(scans, 0);
+  e.settings = { ...e.settings, batchInbox: false };
+  e.tick();
+  assert.equal(scans, 1);
+});
+
+test("post-dispatch wake probes search partial indexes", () => {
+  const { db, e } = setup();
+  const prepare = db.prepare.bind(db);
+  const plans = new Map<string, string>();
+  db.prepare = sql => {
+    if (sql.includes("inbox_wake_log")) {
+      const plan = prepare("EXPLAIN QUERY PLAN " + sql).all(...Array(sql.split("?").length - 1).fill(null));
+      plans.set(sql, plan.map(row => row.detail).join(" "));
+    }
+    return prepare(sql);
+  };
+  e.batch.queuedOn("thread");
+  e.batch.dispatched("queue");
+  e.batch.unqueued("queue");
+  e.batch.cancelled("queue");
+  assert.equal(plans.size, 4);
+  for (const plan of plans.values()) assert.match(plan, /SEARCH inbox_wake_log USING (?:COVERING )?INDEX inbox_wake_(thread|queued|nudged)/);
+});

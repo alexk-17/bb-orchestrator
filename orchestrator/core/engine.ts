@@ -6982,28 +6982,7 @@ export class Engine {
     for (const { id } of due) this.personReturn(id, null, "engine");
     // 3. mail to an address no live agent holds (a retired holder's at once; one no agent ever held after a grace)
     this.deadLetterOrphans();
-    // 4. unacked items whose recipient has been idle long enough: one resend, then a dead letter
-    const open = (this.db.prepare(`SELECT * FROM items WHERE state = 'delivered' AND needs_ack = 1 AND id NOT IN (SELECT recheck_item FROM owner_actions WHERE recheck_item IS NOT NULL)`).all() as ItemRow[]).map(toItem);
-    for (const it of open) {
-      if (this.settings.batchInbox) continue;
-      const external = this.db.prepare(`SELECT source FROM external_mail WHERE item_id = ?`).get(it.id) as { source: string } | undefined;
-      if (external && this.ports.externalEnabled?.(external.source, it.recipient) === false) continue;
-      const a = this.agentByAddress(it.recipient);
-      if (!a || a.status !== "idle" || a.idleAt === null) continue;
-      // on hold the owner's direct message waits without expiring: the lead answers it after the resume
-      if (it.kind === "owner.message" && a.project && this.project(a.project)?.heldAt) continue;
-      // the owner's message to the CoS never goes dead: its feed state says "no reply yet" and offers Resend
-      if (it.kind === "owner.cos") continue;
-      const since = Math.max(a.idleAt, it.deliveredAt ?? 0);
-      if (t - since < this.settings.resendMs) continue;
-      const newer = this.newerMail(it);
-      if (newer) {
-        this.closeItems(`id = ?`, [it.id], "superseded", `Not resent: ${it.sender} sent ${it.recipient} newer mail since (${newer}), which went out`);
-        continue;
-      }
-      if (it.attempts < 2) this.db.prepare(`UPDATE items SET state = 'pending' WHERE id = ?`).run(it.id);
-      else this.dead(it, `unacked after ${it.attempts} deliveries`);
-    }
+    if (!this.settings.batchInbox) this.resendDelivered(t);
     // 5. the CoS hears about new dead letters, once an hour at most
     this.dlqWake();
     // 6. answers bound to a PR that still isn't there remind their owner, once a day
@@ -7028,6 +7007,28 @@ export class Engine {
     if (this.settings.batchInbox && this.now() - this.stuckCheckedAt >= 60_000) {
       this.stuckCheckedAt = this.now();
       this.stuckInboxes();
+    }
+  }
+  private resendDelivered(t: number): void {
+    const open = (this.db.prepare(`SELECT * FROM items WHERE state = 'delivered' AND needs_ack = 1 AND id NOT IN (SELECT recheck_item FROM owner_actions WHERE recheck_item IS NOT NULL)`).all() as ItemRow[]).map(toItem);
+    for (const it of open) {
+      const external = this.db.prepare(`SELECT source FROM external_mail WHERE item_id = ?`).get(it.id) as { source: string } | undefined;
+      if (external && this.ports.externalEnabled?.(external.source, it.recipient) === false) continue;
+      const a = this.agentByAddress(it.recipient);
+      if (!a || a.status !== "idle" || a.idleAt === null) continue;
+      // on hold the owner's direct message waits without expiring: the lead answers it after the resume
+      if (it.kind === "owner.message" && a.project && this.project(a.project)?.heldAt) continue;
+      // the owner's message to the CoS never goes dead: its feed state says "no reply yet" and offers Resend
+      if (it.kind === "owner.cos") continue;
+      const since = Math.max(a.idleAt, it.deliveredAt ?? 0);
+      if (t - since < this.settings.resendMs) continue;
+      const newer = this.newerMail(it);
+      if (newer) {
+        this.closeItems(`id = ?`, [it.id], "superseded", `Not resent: ${it.sender} sent ${it.recipient} newer mail since (${newer}), which went out`);
+        continue;
+      }
+      if (it.attempts < 2) this.db.prepare(`UPDATE items SET state = 'pending' WHERE id = ?`).run(it.id);
+      else this.dead(it, `unacked after ${it.attempts} deliveries`);
     }
   }
   private outdatedCheckedAt = 0;

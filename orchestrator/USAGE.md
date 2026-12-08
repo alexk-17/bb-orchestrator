@@ -53,7 +53,7 @@ bar. Open **More** for Feed, Alerts, Reviews, and Tools. On desktop, **Open besi
 
 ## Projects view
 
-1. Open **Projects → Now**. Find the lead’s sprite beside the project name. Its background uses the project’s sidebar color. Read across for the lead’s status and tags showing whose move it is, how long it has waited, or how many tasks are blocked.
+1. Open **Projects → Now**. Each row starts with the project name. If your sidebar shows a picture for the lead, such as its Pokémon with `pokemon` on, the same picture sits before the name on the project’s sidebar color. Read across for the lead’s status and tags showing whose move it is, how long it has waited, or how many tasks are blocked.
 2. Type in **Message the lead…** on the row. Press Enter or select **Send**. The message goes to that project’s lead and the CoS gets a copy. When the row shows **Write a reply…**, sending answers the status question.
 3. Open **Your move** rows to answer cards or review proofs. **Home → Needs you** lists questions and owner actions. Deliverables are under **Home → Delivered**. The **Recently closed** section has been removed.
 4. Look for **Scoping** on a project or **Open Scope** followed by a task name. Select **Open Scope** to answer its questions and review its deliverables.

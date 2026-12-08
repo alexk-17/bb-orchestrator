@@ -1,9 +1,4 @@
 import { ownerQueue, projectReviews } from "./app/owner-queue.ts";
-// Orchestrator, the app: one destination in bb's navigation with views at sub-paths: Home (the default, the feed), Deliverables, Needs you,
-// Projects (each project with its own page), Board and Rules. Reads go over RPC (contract.ts); the owner's writes are plain POSTs through one page gate
-// (app/store.ts). The server publishes CHANGED_CHANNEL on every change, and the reads refetch on it: Needs you and the
-// Board always (the badge, and the Board's agents give Needs you its sprites), Projects only while shown
-// (its agents read asks bb about every agent's thread).
 import { styleHref } from "./app/style-href.ts";
 import { VisualBlocksStyle } from "./app/visual-blocks.tsx";
 import { CloudView } from "./cloud/app.tsx";
@@ -106,23 +101,10 @@ function useScope() {
   return experimental_useRpcQuery({ contract: rpcContract, method: "scope", input: null });
 }
 
-// The badge and the page read needsYou, deliverables and scope through bb's one query cache, and bb's refetch restarts
-// one in flight: while the page is mounted its refetch serves the badge too, so each goes to the server once.
-let pagesMounted = 0;
-
 function useOrchestratorBadge(): ExperimentalBadge | null {
-  const q = useNeedsYou();
-  const refetch = useRef(q.refetch);
-  refetch.current = q.refetch;
-  // live while the page is hidden too: the owner watches this badge from bb's other pages (change-listener.ts)
-  useChangeNotice(
-    useCallback((n: unknown) => {
-      if (pagesMounted > 0) return;
-      if (touches(n, "needsYou")) void refetch.current();
-    }, []),
-    { whileHidden: true },
-  );
-  const count = ownerQueue(q.data).length;
+  const q = experimental_useRpcQuery({ contract: rpcContract, method: "needsYouCount", input: null });
+  useChangeNotice(n => { if (touches(n, "needsYou")) void q.refetch(); }, { whileHidden: true });
+  const count = q.data ?? 0;
   return count ? { count, label: `${count} waiting on you` } : null;
 }
 
@@ -332,13 +314,9 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const shown = new Set(solo ? [findPane(layout, layout.focus)?.route.view] : panes(layout.root).map((p) => p.route.view));
 
   const needs = useNeedsYou();
-  useEffect(() => {
-    pagesMounted++;
-    return () => {
-      pagesMounted--;
-    };
-  }, []);
-  const board = experimental_useRpcQuery({ contract: rpcContract, method: "board", input: null });
+  const readBoard = shown.size !== 1 || !shown.has("chat");
+  const chatNav = experimental_useRpcQuery({ contract: rpcContract, method: "chatNav", input: null, enabled: shown.has("chat") });
+  const board = experimental_useRpcQuery({ contract: rpcContract, method: "board", input: null, enabled: readBoard });
   const config = experimental_useRpcQuery({ contract: rpcContract, method: "config", input: null });
   const feed = experimental_useRpcQuery({ contract: rpcContract, method: "feed", input: { cursor: null, filter: "all" } });
   const setupVisible = shown.has("home") && feed.data?.posts.length === 0;
@@ -348,7 +326,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const projectsData = useMemo(() => withPlans(projectsRead.data, plans.data), [projectsRead.data, plans.data]);
   const projects = useMemo(() => ({ ...projectsRead, data: projectsData }), [projectsRead, projectsData]);
   // the Projects tab's lanes read the agents too
-  const agents = experimental_useRpcQuery({ contract: rpcContract, method: "agents", input: null, enabled: shown.has("projects") });
+  const agents = experimental_useRpcQuery({ contract: rpcContract, method: "projectAgents", input: null, enabled: shown.has("projects") });
   const deliverables = useDeliverables();
   // the list's slim rows as Deliverables (app/deliverable-data.ts): a card opened reads its deliverable whole
   const deliverablesAll = useMemo(() => expand(deliverables.data), [deliverables.data]);
@@ -398,8 +376,8 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const reviewCount = reviews.length;
   const scopeWaiting = (scope.data?.projects ?? []).reduce((total, p) =>
     total + p.cards.length + (deliverablesAll ?? []).filter(d => d.project === p.slug && d.scope && d.state === "review" && !d.board).length, 0);
-  const latest = useRef({ needs, board, projects, plans, agents, shown, readProjects, deliverables, config, scope });
-  latest.current = { needs, board, projects, plans, agents, shown, readProjects, deliverables, config, scope };
+  const latest = useRef({ needs, board, projects, plans, agents, shown, readProjects, readBoard, chatNav, deliverables, config, scope });
+  latest.current = { needs, board, projects, plans, agents, shown, readProjects, readBoard, chatNav, deliverables, config, scope };
   // a change notice refetches the reads it touches (change-notice.ts); a write's own refresh (refetchAll) all of them
   const refetchBadge = useCallback((n: unknown) => {
     const l = latest.current;
@@ -410,10 +388,11 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const refetchRest = useCallback((n: unknown) => {
     const l = latest.current;
     if (touches(n, "config")) void l.config.refetch();
-    if (touches(n, "board")) void l.board.refetch();
+    if (l.shown.has("chat") && touches(n, "board")) void l.chatNav.refetch();
+    if (l.readBoard && touches(n, "board")) void l.board.refetch();
     if (l.readProjects && touches(n, "projects")) void l.projects.refetch();
     if (l.readProjects && touches(n, "plans")) void l.plans.refetch();
-    if (l.shown.has("projects") && touches(n, "agents")) void l.agents.refetch();
+    if (l.shown.has("projects") && touches(n, "projectAgents")) void l.agents.refetch();
   }, []);
   const refetchAll = useCallback(() => {
     refetchBadge(null);
@@ -423,10 +402,9 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const mons = useMemo(() => new Map((board.data?.agents ?? []).map((a) => [a.address, { mon: a.mon, dex: a.dex, persona: a.persona }] as const)), [board.data]);
   // each project's accent type (accent.ts), from its agents: none with the pokemon setting off
   const accents = useMemo(() => new Map((board.data?.agents ?? []).filter((a) => a.project && a.monType).map((a) => [a.project!, a.monType] as const)), [board.data]);
-  useChangeNotice(refetchBadge, { whileHidden: true });
-  useChangeNotice(refetchRest);
+  useChangeNotice(n => { refetchBadge(n); refetchRest(n); }, { refreshOnShow: true });
   // a first board or a first CodeRabbit setup shows its tab without a reload
-  const refetchConfig = useCallback(() => void latest.current.config.refetch(), []);
+  const refetchConfig = useCallback(() => { if (!document.hidden) void latest.current.config.refetch(); }, []);
   useRealtime(MULTIPLAYER_CHANNEL, refetchConfig);
   useRealtime(QUEUE_CHANNEL, refetchConfig);
 
@@ -514,7 +492,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const counts: Record<string, number | string | undefined> = {
     // what waits in its Scoping group (every unanswered card and deliverable to review, whole projects and tasks alike), else
     // a lead's note you haven't opened (PLAN 3.4); never a phone notification
-    projects: scopeWaiting || (board.data?.directUnread?.length ? "•" : undefined),
+    projects: scopeWaiting || ((readBoard ? board.data?.directUnread?.length : chatNav.data?.directUnread) ? "•" : undefined),
   };
   const focused = findPane(layout, layout.focus) ?? panes(layout.root)[0]!;
   const focusedView = focused.route.view;
@@ -774,7 +752,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
         );
       }
       case "chat":
-        return <CosChat agents={board.data?.agents} width={width} />;
+        return <CosChat cos={chatNav.data?.cos} width={width} />;
       case "projects":
         return <ProjectsView queue={queue} reviews={reviews} showBoard={config.data?.showBoard === true} q={projects} refetchAll={refetchAll} agents={board.data?.agents} moves={board.data?.moves} lanesFrom={agents.data} needs={needs.data} needsFailed={!!needs.error} openCard={openCard} detail={route.path[0] ?? null} picked={route.params.open ?? null} onPick={(slug) => to({ view: "projects", path: [], params: slug ? { open: slug } : {} })} onDetail={(slug) => to({ view: "projects", path: slug ? [slug] : [], params: {} })} refs={refs} scope={scope} scopeOpen={route.params.scope ?? null} onScope={(key) => to({ view: "projects", path: [], params: key ? { scope: key } : {} })} pathwaysOpen={route.params.pathways === "1"} deliverables={deliverablesAll} mons={mons} accents={accents} board={route.params.board ? { project: route.params.in ?? null, task: route.params.task ?? null } : null} onBoard={(b, how) => to({ view: "projects", path: [], params: b ? { board: "1", ...(b.project ? { in: b.project } : {}), ...(b.task ? { task: b.task } : {}) } : {} }, how)} left={route.params.left === "1"} onLeft={(how) => to({ view: "projects", path: [], params: { left: "1" } }, how)} />;
       case "open-prs":

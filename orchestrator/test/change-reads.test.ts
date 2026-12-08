@@ -73,7 +73,11 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown; githubLogin?: st
     },
     send: async () => ({ delivery: "sent" }),
     updatePluginMetadata: async () => ({}),
-    list: async () => ({ threads: [] }),
+    list: async ({threadIds = []}: {threadIds?: string[]}) => {
+      sdkCalls.push("list:" + threadIds.join(","));
+      await (threadIds.some(id => slowThreads.has(id)) ? settle(600) : tick());
+      return threadIds.map(id => ({id, status: "idle", title: `Made-up ${id}`, hasPendingInteraction: !!prompts.get(id)?.length}));
+    },
   };
   const noop: any = new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : noop), apply: () => noop });
   const sdk: any = { threads };
@@ -174,6 +178,7 @@ const INPUTS: Record<ChangeRead, unknown> = {
   projects: null,
   plans: null,
   agents: null,
+  projectAgents: null,
   scope: null,
   deliverables: null,
   deliverable: null,
@@ -301,9 +306,9 @@ test("a second agents read asks bb nothing; bb's news of one thread re-reads onl
   await h.announce();
   await h.calm();
   h.sdkCalls.length = 0;
-  const live = (await h.read("agents")) as unknown[];
+  const live = (await h.read("agents")) as { threadId: string }[];
   assert.ok(live.length >= 30, `${live.length} agents`);
-  assert.equal(h.sdkCalls.length, 2 * live.length, "the first read: each thread and its context");
+  assert.deepEqual(h.sdkCalls, ["list:" + live.map(a => a.threadId).join(",")]);
   h.sdkCalls.length = 0;
   await h.read("agents");
   assert.deepEqual(h.sdkCalls, [], "kept: no bb call");
@@ -313,7 +318,7 @@ test("a second agents read asks bb nothing; bb's news of one thread re-reads onl
     await h.calm();
     h.sdkCalls.length = 0;
     await h.read("agents");
-    assert.deepEqual(h.sdkCalls.sort(), [`context:${t}`, `get:${t}`], `after ${ev}`);
+    assert.deepEqual(h.sdkCalls.sort(), [`list:${t}`], `after ${ev}`);
   }
   await h.events.get("thread.archived")!({ thread: { id: t } });
   await h.calm();
@@ -335,20 +340,22 @@ test("a new prompt shows on Needs you at once, and the owner's answer takes it o
   h.prompts.set(t, [ask]);
   await h.events.get("interaction.pending")!({ thread: { id: t }, interaction: ask });
   const shown = ((await h.read("needsYou", { zone: "UTC" })) as { interactions: { id: string }[] }).interactions;
+  assert.equal(await h.read("needsYouCount"), ((await h.read("needsYou", { zone: "UTC" })) as NeedsYou).badge);
   assert.deepEqual(shown.map((i) => i.id), ["ix-1"]);
   await h.post(WRITES.interactionAnswer, { threadId: t, interactionId: "ix-1", answers: { q1: { selected: ["a"] } } });
   assert.deepEqual(((await h.read("needsYou", { zone: "UTC" })) as { interactions: unknown[] }).interactions, []);
   h.stop.abort();
 });
 
-test("a lead's prompt answered in bb itself leaves the feed: Needs you's read tells the feed", async () => {
+for (const read of ["needsYou", "needsYouCount"])
+test(`a lead's prompt answered in bb leaves the feed when ${read} refreshes`, async () => {
   const h = await host();
   await h.announce();
   const lead = h.seeded.leads[1]!.threadId;
   const ask = { id: "ix-feed", status: "pending", kind: "prompt", createdAt: Date.now(), payload: { kind: "prompt" } };
   h.prompts.set(lead, [ask]);
   await h.events.get("interaction.pending")!({ thread: { id: lead }, interaction: ask });
-  await h.read("needsYou", { zone: "UTC" });
+  await h.read(read, read === "needsYou" ? { zone: "UTC" } : null);
   await h.quiet();
   assert.ok(JSON.stringify(await h.read("feed", INPUTS.feed)).includes("ix-feed"), "the lead's prompt is on the feed");
   h.notices.length = 0;
@@ -359,26 +366,26 @@ test("a lead's prompt answered in bb itself leaves the feed: Needs you's read te
   const flip = h.notices.at(-1) as { tables: string[] };
   assert.ok(touches(flip, "needsYou") && !touches(flip, "feed"), JSON.stringify(flip));
   h.notices.length = 0;
-  await h.read("needsYou", { zone: "UTC" });
+  await h.read(read, read === "needsYou" ? { zone: "UTC" } : null);
   await h.quiet();
   assert.ok(h.notices.some((n) => touches(n, "feed")), `a notice the feed refetches on: ${JSON.stringify(h.notices)}`);
   assert.ok(!JSON.stringify(await h.read("feed", INPUTS.feed)).includes("ix-feed"), "gone from the feed");
   h.notices.length = 0;
-  await h.read("needsYou", { zone: "UTC" });
+  await h.read(read, read === "needsYou" ? { zone: "UTC" } : null);
   await h.quiet();
   assert.deepEqual(h.notices, []);
   h.stop.abort();
 });
 
-test("concurrent reads of the same RPC wait on one computation: one bb call per thread", async () => {
+test("concurrent reads of the same RPC wait on one computation: one batched bb call", async () => {
   const h = await host();
   const [a, b, c] = await Promise.all([h.read("agents"), h.read("agents"), h.read("agents")]);
   assert.deepEqual(a, b);
   assert.deepEqual(b, c);
-  assert.equal(h.sdkCalls.length, 2 * (a as unknown[]).length);
+  assert.equal(h.sdkCalls.length, 1);
   h.sdkCalls.length = 0;
   await Promise.all([h.read("needsYou", { zone: "UTC" }), h.read("needsYou", { zone: "UTC" })]);
-  assert.equal(h.sdkCalls.filter((x) => x.startsWith("interactions:")).length, (a as unknown[]).length);
+  assert.deepEqual(h.sdkCalls, []);
   h.stop.abort();
 });
 
@@ -612,21 +619,21 @@ test("which change refetches which read", () => {
   assert.deepEqual(touched({ tables: null }), Object.keys(READS));
   assert.deepEqual(touched({ tables: [] }), ["projectBook"], "Delivered's file lists read again on each opening, not on every notice");
   assert.deepEqual(touched({ tables: ["outputs"] }), reads("outputs"));
-  assert.deepEqual(touched({ tables: [STATUS] }), reads("needsYou", "board", "projects", "agents", "scope", "projectHistory", "workBoard", "whatsLeft"));
+  assert.deepEqual(touched({ tables: [STATUS] }), reads("needsYou", "board", "projects", "agents", "projectAgents", "scope", "projectHistory", "workBoard", "whatsLeft"));
   assert.deepEqual(touched({ tables: ["deliverables"] }), reads("projects", "scope", "deliverables", "deliverable", "deliverableIndex", "deliverableFolders", "feed", "feedThread", "workBoard", "boardSince", "boardShipped"));
   assert.deepEqual(touched({ tables: ["decisions"] }), reads("needsYou", "board", "projects", "scope", "projectHistory", "feed", "feedThread", "workBoard", "boardSince", "whatsLeft"), "an owner card on a PR is its wait");
-  assert.deepEqual(touched({ tables: [BB] }), reads("needsYou", "agents", "scope", "feed"));
+  assert.deepEqual(touched({ tables: [BB] }), reads("needsYou", "agents", "projectAgents", "scope", "feed"));
   assert.deepEqual(touched({ tables: ["items"] }), reads("board", "projects", "directHistory", "projectHistory", "feedLeftOut"), "mail: Delivered only on a next move's, the Feed's list only on the owner's");
   assert.deepEqual(touched({ tables: ["inbox_entries"] }), reads());
   assert.deepEqual(touched({ tables: [NEXT_MOVES] }), reads("deliverables", "deliverable"));
   assert.deepEqual(touched({ tables: [OWNER_MAIL] }), reads("feed", "feedThread"), "an open conversation shows the owner's mail too");
-  assert.deepEqual(touched({ tables: ["prs"] }), reads("needsYou", "board", "projects", "agents", "scope", "deliverables", "deliverable", "projectHistory", "workBoard", "boardSince", "boardShipped", "whatsLeft"));
-  assert.deepEqual(touched({ tables: ["xp"] }), reads("board", "projects", "agents"), "Delivered shows a lead's persona, which no XP changes");
+  assert.deepEqual(touched({ tables: ["prs"] }), reads("needsYou", "board", "projects", "projectAgents", "scope", "deliverables", "deliverable", "projectHistory", "workBoard", "boardSince", "boardShipped", "whatsLeft"));
+  assert.deepEqual(touched({ tables: ["xp"] }), reads("board", "projects", "agents", "projectAgents"), "Delivered shows a lead's persona, which no XP changes");
   assert.deepEqual(touched({ tables: ["pr_readings"] }), reads("board", "workBoard", "boardSince", "boardShipped", "whatsLeft"), "a PR read merged can ship a card off the board, and its count with it, and moves it to What's left's merged line");
   assert.deepEqual(touched({ tables: ["tasks", "task_moves"] }), reads("plans", "workBoard", "boardSince", "boardShipped", "whatsLeft"), "a task's column moves its project's plan, not the whole Projects read");
   assert.deepEqual(touched({ tables: ["task_prs", "task_pr_owners"] }), reads("workBoard", "boardSince", "boardShipped", "whatsLeft"));
   assert.deepEqual(touched({ tables: ["task_moves"] }), reads("boardSince", "boardShipped"));
-  assert.deepEqual(touched({ tables: [STATUS, LIVE] }), reads("needsYou", "board", "projects", "agents", "scope", "deliverables", "deliverable", "projectHistory", "feed", "feedThread", "workBoard", "whatsLeft"));
+  assert.deepEqual(touched({ tables: [STATUS, LIVE] }), reads("needsYou", "board", "projects", "agents", "projectAgents", "scope", "deliverables", "deliverable", "projectHistory", "feed", "feedThread", "workBoard", "whatsLeft"));
 });
 
 test("mail between agents moves the Feed's count and leaves its list; the owner's mail, its answer and its receipt refetch the list", async (tc) => {

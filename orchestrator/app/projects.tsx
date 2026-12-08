@@ -818,7 +818,7 @@ export function ProjectsView({
   for (const sp of scoping) kidsBy.set(sp.slug, entries.filter((e) => e.slug === sp.slug).map((entry) => ({ entry, waiting: scopeWaitingIn(sp, entry, deliverables), deliverables: scopeDeliveredIn(sp, entry, deliverables) })));
   const kidsOf = (p: Project) => kidsBy.get(p.slug) ?? [];
   const byAttention = attentionOrder(lanes, now, (p) => needCount(p, lanes.get(p.slug)) + scopeExtra(kidsOf(p)));
-  if (!legacy) return q.data ? <MoveProjects projects={q.data} scopeChildren={kidsBy} onScope={onScope} mons={mons} accents={accents} queue={queue} reviews={reviews} needs={needs} now={now} cos={cosTitle} after={refetchAll} openProject={onDetail} picked={picked} onPick={onPick} /> : q.error ? <ReadState q={q} what="the projects" /> : <MoveSkeleton />;
+  if (!legacy) return q.data ? <MoveProjects projects={q.data} scopeChildren={kidsBy} onScope={onScope} roster={lanesFrom} queue={queue} reviews={reviews} needs={needs} now={now} cos={cosTitle} after={refetchAll} openProject={onDetail} picked={picked} onPick={onPick} /> : q.error ? <ReadState q={q} what="the projects" /> : <MoveSkeleton />;
   if (toBoard) return null;
   if (left)
     return (

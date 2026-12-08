@@ -37,7 +37,7 @@
 // Grouped by project (2026-11-18, the owner: easy to see which project each PR belongs to): one group per project the PR
 // already carries, by name, then Unassigned, each with its count and a collapse kept per viewer (pr-groups.ts). In the
 // table a group's header is a row spanning the drawn columns, so every group shares the one header and its handles.
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
+import { Fragment, memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { experimental_useRpcQuery, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { CHANGED_CHANNEL } from "../contract.ts";
@@ -70,7 +70,7 @@ import { GROUPS_KEY, groupPrs, useCollapsed, type PrGroup } from "./pr-groups.ts
 import { Label } from "./ui/label.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.tsx";
 import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group.tsx";
-import { useChangeNotice } from "./change-listener.ts";
+import { useChangeNotice, useVisibleRefresh } from "./change-listener.ts";
 
 type Filter = "needs" | "first" | "rereview" | "approved" | "all";
 /** The filters, what each one means, and what it says when empty. Needs review, First review and Re-review have an ask. */
@@ -104,11 +104,9 @@ const LINK = { color: css(SLACK_TONES.link) };
 /** The read, refetched when a GitHub read lands, on any orchestrator change, and each minute while the tab is shown. */
 function useOpenPrs() {
   const q = experimental_useRpcQuery({ contract: openPrsContract, method: "openPrs", input: null });
-  const refetch = useRef(q.refetch);
-  refetch.current = q.refetch;
-  const again = useCallback(() => void refetch.current(), []);
+  const again = useVisibleRefresh(q.refetch);
   useRealtime(OPEN_PRS_CHANNEL, again);
-  useChangeNotice(again);
+  useChangeNotice(again, { whileHidden: true });
   useEffect(() => {
     const t = setInterval(again, 60_000);
     return () => clearInterval(t);

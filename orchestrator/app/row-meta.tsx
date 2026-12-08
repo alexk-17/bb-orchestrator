@@ -1,35 +1,36 @@
-// The sidebar's metadata line under each role agent's thread (2026-11-13: "make the sidebar prettier, more
-// colors"): a role chip in the role's colour, its Pokémon's name and a lead's
-// priority, drawn by app/row-line.tsx; the sprite itself replaces the row's provider icon (useRowIcons). bb draws the line only with the threadRowMetadata experiment on and Organize → Rows → Metadata checked.
-// Plain inline styles: the sidebar is outside the app's [data-orch] scope, so the app's CSS doesn't reach it.
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalThreadRowMetadataProps } from "@get-bb/plugin-sdk/app";
-import { rpcContract, type Agents } from "../contract.ts";
+import { rpcContract, type Roster } from "../contract.ts";
 import { touches } from "../change-notice.ts";
 import { rowIconCss } from "./faces.ts";
 import { sectionCss } from "./accent.ts";
 import { RowLine } from "./row-line.tsx";
-import { useChangeNotice } from "./change-listener.ts";
+import { useChangeNotice, useVisibleRefresh } from "./change-listener.ts";
 
-type Agent = Agents[number];
+type Agent = Roster[number];
 export type RowData = Map<string, Agent>;
 
 /** One agents query for the whole sidebar, refreshed when the orchestrator changes. */
 export function useRowData(): RowData {
   const q = experimental_useRpcQuery({ contract: rpcContract, method: "agents", input: null });
-  const refetch = q.refetch;
-  // the agents read asks bb about every agent's thread: at most one refresh per 15 s however busy the orchestrator is
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refetch = useVisibleRefresh(() => {
+    if (timer.current) clearTimeout(timer.current);
+    timer.current = null;
+    void q.refetch();
+  });
   useEffect(() => () => void (timer.current && clearTimeout(timer.current)), []);
   useChangeNotice(
     useCallback((n: unknown) => {
       if (!touches(n, "agents")) return;
+      if (document.hidden) return;
       timer.current ??= setTimeout(() => {
         timer.current = null;
         void refetch();
       }, 15_000);
     }, [refetch]),
+    { whileHidden: true },
   );
   const map = useMemo(() => new Map((q.data ?? []).map((a) => [a.threadId, a])), [q.data]);
   useRowIcons(map);

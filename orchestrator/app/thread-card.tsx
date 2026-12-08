@@ -1,14 +1,9 @@
-// The thread card (2026-11-17, proposal 3): one lead or thread, one unit, two lines. The title first (what it works on);
-// then its state chip (a wait on the owner is a chip that opens the card), its PR and its PR's chips, and one context
-// meter. Idle threads with nothing to merge recede; five show, then "all N". The order is kit.ts threadCards.
-// 1.16.0: the threads are rows in their section's card, split by a hairline (a card in a card drew two edges); the ⋯
-// and the picker keep the same steps.
-// 2026-11-17 (the shadcn pass): the ⋯ is app/ui's DropdownMenu, the picker a RadioGroup with an Input, the face and the
-// title ghost Buttons.
+import { touches } from "../change-notice.ts";
+import { useChangeNotice } from "./change-listener.ts";
 import { useState, type MouseEvent } from "react";
 import type { z } from "zod";
-import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { WRITES, type Projects, type projectModeBody, type scopeThreadBody, type unscopeThreadBody } from "../contract.ts";
+import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { rpcContract, WRITES, type Projects, type projectModeBody, type scopeThreadBody, type unscopeThreadBody } from "../contract.ts";
 import { Ellipsis } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
 import { Button } from "./ui/button.tsx";
@@ -175,11 +170,19 @@ export function PrLink({ pr }: { pr: Pr }) {
   );
 }
 
+function AgentContext({ threadId }: { threadId: string }) {
+  const q = experimental_useRpcQuery({ contract: rpcContract, method: "agentDetail", input: { threadId } });
+  useChangeNotice(n => { if (touches(n, "agents")) void q.refetch(); }, { refreshOnShow: true });
+  if (!q.data) return <span>{q.isLoading ? "Loading context…" : "Context unavailable"}</span>;
+  return <span>{q.data.model} <CtxMeter used={q.data.usedTokens} window={q.data.contextWindow} /></span>;
+}
+
 function ThreadCard({ t, openCard, ctl }: { t: ThreadSpec; openCard: OpenCard; ctl?: ScopingCtl }) {
   const nav = useBbNavigate();
   const [picking, setPicking] = useState(false);
   const { lane: l, chip, rest } = t;
   const a = l.agent;
+  const [details, setDetails] = useState(false);
   const lead = a.role === "lead";
   const mon = a.form ?? a.mon;
   // 2026-11-18: a lead with a persona is its person, by name ("Pilot Vesna"), with its level as before
@@ -218,7 +221,8 @@ function ThreadCard({ t, openCard, ctl }: { t: ThreadSpec; openCard: OpenCard; c
           {who}
         </span>
         {a.pr ? <PrLink pr={a.pr} /> : null}
-        <CtxMeter used={a.usedTokens} window={a.contextWindow} />
+        <Button variant="ghost" size="xs" aria-expanded={details} onClick={() => setDetails(!details)}>Context</Button>
+        {details ? <AgentContext threadId={a.threadId} /> : null}
       </div>
       {ctl && picking ? <ScopePicker a={a} title={title} ctl={ctl} onDone={() => setPicking(false)} /> : null}
       {ctl && gate.error?.where === `scope:${a.threadId}` ? (

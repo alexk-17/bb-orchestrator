@@ -51,6 +51,18 @@ export function partyOf<T extends Pick<Agent, "address" | "role" | "project" | "
 /** "+2 in the box", or nothing. */
 export const boxedText = (n: number): string | null => (n > 0 ? `+${n} in the box` : null);
 
+/** The face the sidebar draws for an agent: a Pokémon (its form now), or a person and maybe its partner. Null: none. */
+export type SidebarFace = { kind: "mon"; mon: Mon; shiny: boolean } | { kind: "person"; image: string; partner: Mon | null; shiny: boolean };
+
+export function sidebarFace(a: Pick<Agent, "role" | "mon" | "form" | "formDex" | "persona">): SidebarFace | null {
+  const p = a.persona ?? null;
+  const shiny = isShiny(a.role);
+  // the person's image is checked by the server (personas.ts: https, nothing that ends a url() early); checked again
+  if (p && /^https:\/\/[^\s"'()\\<>]+$/.test(p.image)) return { kind: "person", image: p.image, partner: p.partner ? spriteMon(p.partner, a.formDex) : null, shiny };
+  const mon = spriteMon(a.form ?? a.mon, a.formDex);
+  return mon ? { kind: "mon", mon, shiny } : null;
+}
+
 /**
  * The sidebar's row icons (requested 2026-11-13: "move the sprites to the claude icons"). bb has no per-thread row icon
  * slot, so one stylesheet swaps the provider mark of each role agent's row (found by its thread link's
@@ -64,23 +76,20 @@ export function rowIconCss(agents: Iterable<Pick<Agent, "threadId" | "role" | "m
   const out: string[] = [];
   for (const a of agents) {
     if (!/^[\w-]+$/.test(a.threadId)) continue;
-    const p = a.persona ?? null;
-    const m = spriteMon(a.form ?? a.mon, a.formDex);
-    const partner = p?.partner ? spriteMon(p.partner, a.formDex) : null;
-    // the person's image is checked by the server (personas.ts: https, nothing that ends a url() early); checked again
-    const image = p && /^https:\/\/[^\s"'()\\<>]+$/.test(p.image) ? p.image : null;
-    if (!image && !m) continue;
+    const f = sidebarFace(a);
+    if (!f) continue;
     // the standing agents and leads stand out; their threads stay smaller. The icon sits on the title line: moved down to
     // the middle of the two-line row, or its top is cut off by the row above, and kept clear of the sidebar's left edge
     const px = a.role === "thread" ? 30 : 38;
     // the exact chain bb draws (link, then its title span, then the icon): a looser match leaks into a neighbour row
     const row = `a[data-sidebar-thread-id="${a.threadId}"] + span > span > [data-sidebar-thread-provider]`;
     const box = `width: ${px}px; height: ${px}px; margin: -${(px - 16) / 2}px 4px -${(px - 16) / 2}px -${px - 30}px; position: relative; top: 9px;`;
-    const bg = image
-      ? partner
-        ? `background: url("${monSprite(partner, true, isShiny(a.role))}") right bottom / 60% no-repeat, url("${image}") left top / 85% no-repeat;`
-        : `background: url("${image}") center / contain no-repeat;`
-      : `background: url("${monSprite(m!, true, isShiny(a.role))}") center / contain no-repeat;`;
+    const bg =
+      f.kind === "person"
+        ? f.partner
+          ? `background: url("${monSprite(f.partner, true, f.shiny)}") right bottom / 60% no-repeat, url("${f.image}") left top / 85% no-repeat;`
+          : `background: url("${f.image}") center / contain no-repeat;`
+        : `background: url("${monSprite(f.mon, true, f.shiny)}") center / contain no-repeat;`;
     out.push(`${row} > * { display: none !important; }`, `${row} { ${box} ${bg} image-rendering: pixelated; }`);
   }
   return out;

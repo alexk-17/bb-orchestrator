@@ -1,3 +1,4 @@
+import { useVisibleRefresh } from "../app/change-listener.ts";
 // Cloud Switch, the orchestrator's Cloud tab: one machine's AWS profiles and GCP configurations, which one the switch has made active, who
 // each is logged in as, and the Entra PIM group that gates it. Use sets AWS_PROFILE / CLOUDSDK_ACTIVE_CONFIG_NAME in bb's
 // machine environment (Off unsets it), Log in opens the login in a bb terminal on that machine (AWS: the device-code
@@ -187,15 +188,17 @@ function ConfigState({ config }: { config: ListingView["config"] }) {
 
 function PendingLogin({ p, rpc, onDone, onClose }: { p: Pending; rpc: Rpc; onDone: (status: string) => void; onClose: () => void }) {
   const nav = useBbNavigate();
+  const waiting = p.status === "waiting";
+  const poll = useVisibleRefresh(() => {
+    void rpc.call("cs.loginStatus", { terminalId: p.terminalId }).then(s => {
+      if (s.status === "exited" || s.status === "disconnected") onDone(s.exitCode === 0 ? "done" : `ended (exit ${s.exitCode ?? "?"})`);
+    }, () => undefined);
+  }, waiting);
   useEffect(() => {
-    if (p.status !== "waiting") return;
-    const timer = setInterval(() => {
-      rpc.call("cs.loginStatus", { terminalId: p.terminalId }).then((s) => {
-        if (s.status === "exited" || s.status === "disconnected") onDone(s.exitCode === 0 ? "done" : `ended (exit ${s.exitCode ?? "?"})`);
-      }, () => undefined);
-    }, 3000);
+    if (!waiting) return;
+    const timer = setInterval(poll, 3000);
     return () => clearInterval(timer);
-  }, [p.terminalId, p.status, rpc, onDone]);
+  }, [poll, waiting]);
   return (
     <Card data-login={`${p.cloud}:${p.name}`} className="mt-4 gap-0 rounded-lg p-4 text-sm shadow-none">
       <div className="flex items-center justify-between gap-3">

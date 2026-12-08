@@ -1,13 +1,13 @@
-import { accentText, ACCENT_VAR } from "./accent.ts";
-import { css as toneCss, projectTone } from "./palette.ts";
+import { ACCENT_VAR, sectionColor } from "./accent.ts";
 import type { CSSProperties } from "react";
 import { childWaiting, type ScopeChild } from "./kit.ts";
-import { AgentFace, type Face } from "./face.tsx";
+import { sidebarFace, type SidebarFace } from "./faces.ts";
+import { monSprite } from "../mons.ts";
 import { useTouchPhone } from "./phone.ts";
 import { OwnerReply } from "./owner-reply.tsx";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { rpcContract, type BoardShipped, type BoardTask, type NeedsYou, type Projects } from "../contract.ts";
+import { rpcContract, type BoardShipped, type BoardTask, type NeedsYou, type Projects, type Roster } from "../contract.ts";
 import { lastWeekday } from "../core/since.ts";
 import type { OwnerAsk, OwnerItem, ProjectReview } from "./owner-queue.ts";
 import { GROUPS, delayedNudge, moveOf, type Nudge } from "./move-model.ts";
@@ -32,11 +32,10 @@ import { storage } from "./column-widths.ts";
 
 type Props = {
   projects: Projects;
-  mons?: ReadonlyMap<string, Face>;
+  roster?: Roster;
   phone?: boolean;
   scopeChildren?: ReadonlyMap<string, ScopeChild[]>;
   onScope?: (key: string) => void;
-  accents?: ReadonlyMap<string, string | null>;
   queue: OwnerAsk[];
   reviews: ProjectReview[];
   needs?: NeedsYou;
@@ -70,7 +69,9 @@ const css = `
 .move-row{display:grid;grid-template-columns:minmax(120px,.6fr) minmax(160px,1.2fr) minmax(200px,1.1fr);gap:8px 16px;align-items:start;padding:12px;overflow-wrap:anywhere}
 .move-row+.move-row{border-top:1px solid var(--border)}
 .move-identity{min-width:0}
-.move-face{display:inline-flex;flex:none;border-radius:var(--radius);background:color-mix(in srgb,var(--orch-project-accent) 18%,transparent)}
+.move-face{position:relative;display:inline-flex;flex:none;border-radius:var(--radius);background:color-mix(in srgb,var(--orch-project-accent) 18%,transparent)}
+.move-face>img{object-fit:contain;image-rendering:pixelated}
+.move-face>img+img{position:absolute;right:0;bottom:0;width:60%;height:60%}
 .move-status-age{display:block}
 .move-row>div>div.move-meta{margin-top:4px}
 .move-clamp{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
@@ -262,6 +263,18 @@ function ShippedTask({ task }: { task: Task }) {
   );
 }
 
+function LeadFace({ face, color, size }: { face: SidebarFace; color: string; size: number }) {
+  const id = face.kind === "mon" ? monSprite(face.mon, true, face.shiny) : face.image;
+  const [failed, setFailed] = useState<string | null>(null);
+  if (failed === id) return null;
+  const img = (src: string, s: number) => <img src={src} alt="" width={s} height={s} draggable={false} referrerPolicy="no-referrer" onError={() => setFailed(id)} />;
+  return (
+    <span className="move-face" style={{ [ACCENT_VAR]: color, width: size, height: size } as CSSProperties} aria-hidden="true">
+      {face.kind === "mon" ? img(monSprite(face.mon, true, face.shiny), size) : face.partner ? <>{img(face.image, Math.round(size * 0.85))}{img(monSprite(face.partner, true, face.shiny), Math.round(size * 0.6))}</> : img(face.image, size)}
+    </span>
+  );
+}
+
 function OwnerControl({ current, arming, props }: { current: OwnerItem; arming: ReturnType<typeof useArming>; props: Props }) {
   const after = props.after;
   const act = cardActions(arming, after);
@@ -360,6 +373,8 @@ function ProjectRow({
   const scopes = props.scopeChildren?.get(p.slug) ?? [];
   const waiting = childWaiting(scopes);
   const where = st?.update?.at || st?.goal || p.summary?.last?.text;
+  const lead = p.lead ? props.roster?.find((a) => a.threadId === p.lead!.threadId) : undefined;
+  const face = lead ? sidebarFace(lead) : null;
   return (
     <div className="move-row" data-move-row={p.slug}>
       <div className="move-identity">
@@ -372,9 +387,7 @@ function ProjectRow({
             if (!open) markSeen(p, after);
           }}
         >
-          <span className="move-face" style={{ [ACCENT_VAR]: accentText(props.accents?.get(p.slug) ?? p.monType, toneCss(projectTone(p.slug))) } as CSSProperties} aria-hidden="true">
-            <AgentFace address={p.lead?.address ?? `lead:${p.slug}`} face={props.mons?.get(`lead:${p.slug}`) ?? p.lead} size={props.phone ? 28 : 24} boost={false} />
-          </span>
+          {face && <LeadFace face={face} color={sectionColor(p.slug, lead?.monType)} size={props.phone ? 28 : 24} />}
           <span className="min-w-0">{p.slug}</span>
         </Button>
         <div className="move-meta" title={st ? `Updated ${whenAgo(st.updatedAt, now)}` : "No lead update"}>

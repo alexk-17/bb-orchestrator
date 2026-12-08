@@ -1,3 +1,4 @@
+import { useVisibleRefresh } from "./change-listener.ts";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { select } from "d3-selection";
 import { zoom, zoomIdentity, type ZoomBehavior } from "d3-zoom";
@@ -1085,11 +1086,12 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
     else if (refreshSeen.current) setRefresh(false);
   }, [refresh, q.isFetching]);
   const refreshing = q.data?.refreshing === true;
+  const poll = useVisibleRefresh(q.refetch, refreshing);
   useEffect(() => {
     if (!refreshing) return;
-    const timer = window.setInterval(() => void q.refetch(), 1500);
+    const timer = window.setInterval(poll, 1500);
     return () => window.clearInterval(timer);
-  }, [refreshing]);
+  }, [refreshing, poll]);
   const map = q.data?.map;
   const tickets = new Map(
     map?.tickets.map((ticket) => [ticket.identifier, ticket]) ?? [],

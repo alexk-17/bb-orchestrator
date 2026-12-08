@@ -15,7 +15,7 @@ const { TooltipProvider } = await importTsx<Record<string, Any>>("app/ui/tooltip
 
 const pane = (id: string, view: string) => ({ kind: "pane", id, route: { view, path: [], params: {} } });
 const layout = (focus: string) => ({ v: 2, focus, root: { kind: "split", id: "s", dir: "row", sizes: [0.5, 0.5], children: [pane("p-chat", "chat"), pane("p-lead", "projects")] } });
-const agents = [{ address: "cos", threadId: "thr-cos" }];
+const cos = { threadId: "thr-cos" };
 
 function draw(solo: boolean, focus: string): string {
   const noop = () => {};
@@ -25,7 +25,7 @@ function draw(solo: boolean, focus: string): string {
         layout: layout(focus),
         solo,
         title: (r: { view: string }) => r.view,
-        render: ({ route }: { route: { view: string } }) => (route.view === "chat" ? h(CosChat!, { agents, width: 390 }) : h(ThreadBox!, { threadId: "thr-lead", label: "lead:alpha" })),
+        render: ({ route }: { route: { view: string } }) => (route.view === "chat" ? h(CosChat!, { cos, width: 390 }) : h(ThreadBox!, { threadId: "thr-lead", label: "lead:alpha" })),
         fill: (v: string) => v === "chat",
         onFocus: noop, onClose: noop, onSplit: noop, icon: () => null, onView: noop, onSizes: noop, onDock: noop, canDock: () => true,
       })),
@@ -44,5 +44,5 @@ test("desktop, both panes drawn: both transcripts stay mounted", () => {
 });
 
 test("a transcript outside any pane still draws", () => {
-  assert.match(renderToStaticMarkup(h(CosChat!, { agents, width: 390 })), /data-stub-thread-chat="thr-cos"/);
+  assert.match(renderToStaticMarkup(h(CosChat!, { cos, width: 390 })), /data-stub-thread-chat="thr-cos"/);
 });

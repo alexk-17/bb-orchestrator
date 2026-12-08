@@ -100,6 +100,10 @@ export class BatchInbox {
       id INTEGER PRIMARY KEY AUTOINCREMENT, recipient TEXT NOT NULL, thread_id TEXT NOT NULL, token TEXT NOT NULL,
       attempt INTEGER NOT NULL, at INTEGER NOT NULL, delivery TEXT NOT NULL, queued_id TEXT, items INTEGER NOT NULL, actionable INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS inbox_wake_log_by ON inbox_wake_log(recipient, at);
+      CREATE INDEX IF NOT EXISTS inbox_wake_thread ON inbox_wake_log(thread_id, queued_id)
+        WHERE delivery IN ('queued','nudged') AND queued_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS inbox_wake_queued ON inbox_wake_log(queued_id) WHERE delivery='queued' AND queued_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS inbox_wake_nudged ON inbox_wake_log(queued_id) WHERE delivery='nudged' AND queued_id IS NOT NULL;
       CREATE TABLE IF NOT EXISTS inbox_wake_rearms (
         recipient TEXT NOT NULL, thread_id TEXT NOT NULL, at INTEGER NOT NULL, token TEXT, immediate_through_seq INTEGER);
       CREATE INDEX IF NOT EXISTS inbox_wake_rearms_by ON inbox_wake_rearms(recipient, thread_id, at);

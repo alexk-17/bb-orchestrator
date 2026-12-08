@@ -1,12 +1,10 @@
-// A thread action on lead rows, beside bb's own Archive: right-click (or the row's menu) → Archive project → confirm.
-// The same write as the Projects tab's Archive….
 import type { PluginThreadActionRegistration } from "@get-bb/plugin-sdk/app";
 import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
 import type { z } from "zod";
-import { WRITES, rpcContract, type Agents, type archiveProjectBody } from "../contract.ts";
+import { WRITES, rpcContract, type Roster, type archiveProjectBody } from "../contract.ts";
 import { showError, write } from "./store.ts";
 
-type Data = { leads: ReadonlyMap<string, Agents[number]>; threads: ReadonlyMap<string, number>; refetch: () => void };
+type Data = { leads: ReadonlyMap<string, Roster[number]>; threads: ReadonlyMap<string, number>; refetch: () => void };
 
 export const ARCHIVE_PROJECT_ICON = "orchestrator-archive-project";
 
