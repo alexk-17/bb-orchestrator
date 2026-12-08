@@ -374,7 +374,7 @@ test("moving a lead starts the successor in the same folder with the lead's sett
   assert.deepEqual(s.threads.get("T-new1")!.metadata, { role: "lead", project: "demo", successorOf: "T-lead", address: "lead:demo" });
 });
 
-test("a lead moved to Codex on purpose stays on Codex with its model and reasoning, whatever the configured default", async () => {
+test("a lead on Codex moves to the configured provider with its configured model and reasoning", async () => {
   const s = await server();
   s.threads.get("T-lead")!.providerId = "codex";
   s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
@@ -382,7 +382,7 @@ test("a lead moved to Codex on purpose stays on Codex with its model and reasoni
   const r = await s.move("T-lead");
   assert.ok(r.ok, JSON.stringify(r));
   const sp = s.spawns[0]!;
-  assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel], ["codex", "gpt-6-astra", "xhigh"]);
+  assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel], ["claude-code", "claude-opus-5-5", "high"], "not back onto a capped Codex");
 });
 
 test("when the old thread's model can't be read, the move falls back to the configured model and reasoning", async () => {
@@ -397,12 +397,23 @@ test("when the old thread's model can't be read, the move falls back to the conf
   }
 });
 
-test("config fills only what the old thread doesn't say, and never another provider's model", () => {
+test("a configured provider that differs from the old thread's wins, with its own model and reasoning", () => {
   const cfg = { provider: "claude-code", model: "claude-opus-5-5", reasoning: "high" };
-  assert.deepEqual(moveSelection("codex", { model: "gpt-6-astra", reasoningLevel: "xhigh" }, cfg), { provider: "codex", model: "gpt-6-astra", reasoning: "xhigh" });
-  assert.deepEqual(moveSelection("codex", null, cfg), { provider: "codex", model: "", reasoning: "" }, "codex's own default, not claude-opus-5-5");
+  assert.deepEqual(moveSelection("codex", { model: "gpt-6-astra", reasoningLevel: "xhigh" }, cfg), cfg, "never codex's model on claude-code");
+  assert.deepEqual(moveSelection("codex", null, cfg), cfg);
+});
+
+test("on the configured provider, config fills only what the old thread doesn't say", () => {
+  const cfg = { provider: "claude-code", model: "claude-opus-5-5", reasoning: "high" };
   assert.deepEqual(moveSelection("claude-code", { model: "claude-sonnet-5-5", reasoningLevel: null }, cfg), { provider: "claude-code", model: "claude-sonnet-5-5", reasoning: "high" });
+  assert.deepEqual(moveSelection("claude-code", { model: "claude-sonnet-5-5", reasoningLevel: "max" }, cfg), { provider: "claude-code", model: "claude-sonnet-5-5", reasoning: "max" });
   assert.deepEqual(moveSelection(null, { model: "gpt-6-astra", reasoningLevel: "xhigh" }, cfg), cfg, "no provider read: all of config");
+});
+
+test("with no provider configured, the old thread's provider and what it ran carry over", () => {
+  const none = { provider: "", model: "", reasoning: "" };
+  assert.deepEqual(moveSelection("codex", { model: "gpt-6-astra", reasoningLevel: "xhigh" }, none), { provider: "codex", model: "gpt-6-astra", reasoning: "xhigh" });
+  assert.deepEqual(moveSelection("codex", null, none), { provider: "codex", model: "", reasoning: "" });
 });
 
 test("after the move a child's orch_report and orch_ask reach the new lead thread", async () => {

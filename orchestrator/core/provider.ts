@@ -59,6 +59,16 @@ export async function spawnSelection(providers: Providers, target: Target, choic
   }
 }
 
+/**
+ * Whether a catalog model runs on `providerId`. A model with no route is the provider's own. A routed model runs on it
+ * when the route names the provider itself, or when the route is the model id's own prefix: the SDK's ACP bridge sets
+ * `routeProviderId` that way for a provider that reaches upstream hosts (pi's `baseten/zai-org/GLM-5.4` is route
+ * `baseten`), so it is a sub-route of this provider's catalog, not another bb provider. Any other route stays refused.
+ */
+function servedBy(m: { id: string; routeProviderId?: string }, providerId: string): boolean {
+  return !m.routeProviderId || m.routeProviderId === providerId || m.id.startsWith(`${m.routeProviderId}/`);
+}
+
 async function checked(providers: Providers, target: Target, c: ReturnType<typeof norm>, { configuredReasoning, modelDefaultReasoning, permissionMode }: SelectionOptions) {
   const { provider: providerId, model, reasoning: reasoningLevel } = c;
   const options = await providers.models({ ...target, providerId, preferCached: false });
@@ -73,7 +83,7 @@ async function checked(providers: Providers, target: Target, c: ReturnType<typeo
       throw new EngineError("bad_state", `threadPermissionMode ${permissionMode} exceeds the machine's permission limit (${ceiling})`);
     }
   }
-  const selected = model ? options.models.find((m) => (m.id === model || m.model === model) && (!m.routeProviderId || m.routeProviderId === providerId)) : options.models.find((m) => m.isDefault && (!m.routeProviderId || m.routeProviderId === providerId));
+  const selected = model ? options.models.find((m) => (m.id === model || m.model === model) && servedBy(m, providerId)) : options.models.find((m) => m.isDefault && servedBy(m, providerId));
   if (!selected) throw new EngineError("bad_state", model ? `model ${model} is unavailable for ${providerId}` : `no default model for ${providerId}; select one explicitly`);
   const supportsReasoning = (level: string) => selected.supportedReasoningEfforts.some((r) => r.reasoningEffort === level);
   if (reasoningLevel && selected.reasoningDiscovery === "known" && !supportsReasoning(reasoningLevel)) throw new EngineError("invalid", `reasoning ${reasoningLevel} is unsupported by ${providerId}/${model ?? selected.model}`);

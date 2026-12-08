@@ -45,12 +45,14 @@ export function restorePrompt(brief: string, folder: string): string {
 type Selection = { provider: string; model: string; reasoning: string };
 
 /**
- * The successor runs on the old thread's provider, model and reasoning. Config fills only what can't be read: all of
- * it without a provider, and model or reasoning on the configured provider. On another provider an unread model or
- * reasoning is left empty, so that provider's default applies.
+ * A configured provider wins: when it differs from the old thread's (say Codex hit its cap and config moved the lead to
+ * Claude), the successor takes the configured provider, model and reasoning. On the same provider, or with none
+ * configured, it keeps the model and reasoning the old thread ran, and config fills only what can't be read: all of it
+ * without an old provider, and model or reasoning on the configured provider. On an unconfigured provider an unread
+ * model or reasoning is left empty, so that provider's default applies.
  */
 export function moveSelection(oldProvider: string | null | undefined, ran: { model?: string | null; reasoningLevel?: string | null } | null, fallback: Selection): Selection {
-  if (!oldProvider) return fallback;
+  if (!oldProvider || (fallback.provider && oldProvider !== fallback.provider)) return fallback;
   const same = oldProvider === fallback.provider;
   return { provider: oldProvider, model: ran?.model || (same ? fallback.model : ""), reasoning: ran?.reasoningLevel || (same ? fallback.reasoning : "") };
 }

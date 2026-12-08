@@ -36,6 +36,23 @@ test("a model routed to another provider is not a silent provider fallback", asy
   await assert.rejects(spawnSelection(c.providers, { projectId: "p" }, { provider: "codex", model: "gpt-6-astra" }), /unavailable/);
 });
 
+// pi lists its upstream hosts' models as `<route>/<model>` with `routeProviderId: "<route>"` (the SDK's ACP bridge
+// derives it from the id's prefix): a sub-route of pi's own catalog, not another bb provider.
+test("a pi model on one of pi's own routes is accepted, explicitly and as the default", async () => {
+  const glm = { id: "baseten/zai-org/GLM-5.4", model: "baseten/zai-org/GLM-5.4", routeProviderId: "baseten", isDefault: false, reasoningDiscovery: "known", supportedReasoningEfforts: [{ reasoningEffort: "high" }] };
+  const def = { ...glm, id: "baseten/deepseek-ai/DeepSeek-V4.1-Flash", model: "baseten/deepseek-ai/DeepSeek-V4.1-Flash", isDefault: true };
+  const c = catalog({ providers: [{ id: "pi", available: true }], models: [def, glm] });
+  assert.deepEqual(await spawnSelection(c.providers, { projectId: "p" }, { provider: "pi", model: "baseten/zai-org/GLM-5.4" }), { providerId: "pi", model: "baseten/zai-org/GLM-5.4" });
+  assert.deepEqual(await spawnSelection(c.providers, { projectId: "p" }, { provider: "pi", model: "baseten/zai-org/GLM-5.4", reasoning: "high" }), { providerId: "pi", model: "baseten/zai-org/GLM-5.4", reasoningLevel: "high" });
+  assert.equal((await spawnSelection(c.providers, { projectId: "p" }, { provider: "pi" })).model, "baseten/deepseek-ai/DeepSeek-V4.1-Flash");
+});
+
+test("a routed model whose id doesn't carry its route is still refused", async () => {
+  const c = catalog({ providers: [{ id: "pi", available: true }], models: [{ id: "zai-org/GLM-5.4", model: "zai-org/GLM-5.4", routeProviderId: "baseten", isDefault: true, reasoningDiscovery: "known", supportedReasoningEfforts: [] }] });
+  await assert.rejects(spawnSelection(c.providers, { projectId: "p" }, { provider: "pi", model: "zai-org/GLM-5.4" }), /unavailable for pi/);
+  await assert.rejects(spawnSelection(c.providers, { projectId: "p" }, { provider: "pi" }), /select one explicitly/);
+});
+
 // A catalog that can't be read must not stop the owner's ordinary starts (the Projects tab's Start buttons, a lead's
 // plan threads without a choice): those spawn as they did before the check, with a warning. Only a choice someone made
 // is held to what the catalog confirms.
