@@ -1,12 +1,7 @@
-// The lead's status (2026-11-16, core/status.ts), drawn two ways: the step bar at the top of a project's page (numbered
-// steps with the current one lit, "Step 3 of 5: <title>", what it waits on, linked where it can be, its blockers and
-// when it was published) and one line on the Projects list ("step 3/5 · waiting on PR 1301"). Both say "stale" once
-// the lead hasn't published for 2 h; a minute timer keeps that true on a page left open. 2026-11-17: a shadcn Card,
-// its chips the shared Kind badges, its links ghost Buttons.
 import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import type { Projects } from "../contract.ts";
-import { isStale, position, statusLine, stepHeadline, waitTarget } from "../core/status.ts";
+import { isStale, planOf, planWords, statusLine, waitTarget, type Plan } from "../core/status.ts";
 import { Button } from "./ui/button.tsx";
 import { Card } from "./ui/card.tsx";
 import { KIND_TONES, css, tint } from "./palette.ts";
@@ -49,10 +44,11 @@ function Updated({ s, now }: { s: Status; now: number }) {
 }
 
 /** One step: a numbered dot (a tick when done, a dash when skipped) and, from tablet width, its title under it. */
-function Step({ n, step, last }: { n: number; step: Status["steps"][number]; last: boolean }) {
-  const cur = step.state === "current";
-  const done = step.state === "done";
-  const skipped = step.state === "skipped";
+function Step({ n, step, plan, last }: { n: number; step: Status["steps"][number]; plan: Plan; last: boolean }) {
+  const state = plan.steps.find((x) => x.i === n - 1)?.state ?? "skipped";
+  const cur = plan.current?.i === n - 1;
+  const done = state === "done";
+  const skipped = state === "skipped";
   const tone = cur ? CURRENT : done ? DONE : null;
   const dot: CSSProperties = cur
     ? { background: css(CURRENT), color: "Canvas", boxShadow: `0 0 0 3px ${tint(CURRENT)}` }
@@ -60,13 +56,13 @@ function Step({ n, step, last }: { n: number; step: Status["steps"][number]; las
       ? { background: tint(DONE), color: css(DONE), border: `1.5px solid ${css(DONE)}` }
       : { color: "var(--orch-muted)", border: `1.5px ${skipped ? "dashed" : "solid"} var(--orch-muted)` };
   return (
-    <li data-step={n} data-step-state={step.state} aria-current={cur ? "step" : undefined} className="flex min-w-0 flex-1 flex-col items-center gap-1">
+    <li data-step={n} data-step-state={state} aria-current={cur ? "step" : undefined} className="flex min-w-0 flex-1 flex-col items-center gap-1">
       <div className="flex w-full items-center">
         <span aria-hidden className="h-px flex-1" style={{ background: n === 1 ? "transparent" : "var(--orch-line)" }} />
         <span
           className="flex size-6 shrink-0 items-center justify-center rounded-full text-xs font-semibold tabular-nums"
           style={dot}
-          title={`${n}. ${step.title} (${step.state})`}
+          title={`${n}. ${step.title} (${state})`}
         >
           {done ? "✓" : skipped ? "–" : n}
         </span>
@@ -127,7 +123,7 @@ function Waiting({ s, ownerName, lanes, openCard }: { s: Status; ownerName: stri
 }
 
 /** The step bar at the top of a project's page. Without a status, one quiet line says so. */
-export function StatusBar({ status, ownerName, lanes, openCard }: { status: Status | null; ownerName: string; lanes: Lane[] | undefined; openCard: OpenCard }) {
+export function StatusBar({ status, plan: given, ownerName, lanes, openCard }: { status: Status | null; plan: Plan | null | undefined; ownerName: string; lanes: Lane[] | undefined; openCard: OpenCard }) {
   const now = useMinute();
   if (!status) {
     return (
@@ -136,20 +132,21 @@ export function StatusBar({ status, ownerName, lanes, openCard }: { status: Stat
       </p>
     );
   }
-  const p = position(status);
-  const headline = stepHeadline(status) || status.goal;
+  const plan = given ?? planOf(status, () => null);
+  const words = planWords(plan);
+  const headline = words ? (plan.current && plan.done < plan.total ? `${words} · ${plan.current.title}` : words) : status.goal;
   const stale = isStale(status, now);
   return (
     <Card
       role="region"
       data-status-bar=""
-      data-status-step={p.kind === "none" ? "" : `${p.at}/${p.total}`}
+      data-status-step={plan.total ? `${plan.done}/${plan.total}` : ""}
       aria-label="Lead status"
       className={cx("min-w-0 gap-2 px-4 py-3 shadow-none", stale && "border-dashed")}
       style={stale ? { borderColor: `color-mix(in srgb, ${css(STALE)} 60%, transparent)` } : undefined}
     >
       <div className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
-        <h2 data-status-headline="" className="m-0 min-w-0 text-base font-semibold [overflow-wrap:anywhere]" style={p.kind === "current" ? { color: css(CURRENT) } : undefined}>
+        <h2 data-status-headline="" className="m-0 min-w-0 text-base font-semibold [overflow-wrap:anywhere]" style={plan.current && plan.done < plan.total ? { color: css(CURRENT) } : undefined}>
           {headline}
         </h2>
         <Updated s={status} now={now} />
@@ -158,7 +155,7 @@ export function StatusBar({ status, ownerName, lanes, openCard }: { status: Stat
       {status.steps.length ? (
         <ol data-status-steps="" aria-label="Steps" className="m-0 flex w-full min-w-0 list-none p-0">
           {status.steps.map((s, i) => (
-            <Step key={i} n={i + 1} step={s} last={i === status.steps.length - 1} />
+            <Step key={i} n={i + 1} step={s} plan={plan} last={i === status.steps.length - 1} />
           ))}
         </ol>
       ) : null}

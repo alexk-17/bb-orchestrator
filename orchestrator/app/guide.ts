@@ -5,6 +5,7 @@ export const GUIDE_SECTIONS = [
   "starter-prompts",
   "verify-setup",
   "where-to-work",
+  "projects-view",
   "scoping-mode",
   "tuning-deliverables",
   "tuning-needs-you-cards",

@@ -576,7 +576,7 @@ export function ProjectDetail({ project, lanes, onBack, openCard, ownerName, pat
       {/* the one region that scrolls; 2 px each side so a card's edge or a focus ring isn't clipped, and a kept gutter so
           the timeline's measured width doesn't change when the scrollbar comes */}
       <div className="-mx-0.5 flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-0.5 pb-8 [scrollbar-gutter:stable]" data-detail-scroll={project.slug}>
-        <StatusBar status={project.status} ownerName={ownerName} lanes={lanes} openCard={openCard} />
+        <StatusBar status={project.status} plan={project.plan} ownerName={ownerName} lanes={lanes} openCard={openCard} />
         <AllWaits waits={project.summary?.waits ?? []} now={now} cos={cosTitle} />
         <ProjectSections project={project} lanes={lanes} openCard={openCard} ownerName={ownerName} />
         <PathwaysPart slug={project.slug} open={pathwaysOpen} />

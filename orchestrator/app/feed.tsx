@@ -121,7 +121,8 @@ function useHeldOrder(live: Feed | undefined, filter: FeedFilter) {
   return { posts, waiting, adopt, mine };
 }
 
-export function FeedView({ q, filter, item, onItem, body, onItemOpen, width, agents, projects, needs, deliverables, refetch, refetchAll, onOpenProject, onChat, onProjects, onGuide }: {
+export function FeedView({ ownerCount, q, filter, item, onItem, body, onItemOpen, width, agents, projects, needs, deliverables, refetch, refetchAll, onOpenProject, onChat, onProjects, onGuide }: {
+  ownerCount: number;
   q: FeedQuery;
   filter: FeedFilter;
   /** The opened post (its key), from the pane's route, so a reload and Back restore it */
@@ -200,7 +201,7 @@ export function FeedView({ q, filter, item, onItem, body, onItemOpen, width, age
   const openedPost = opened ? (posts.find((p) => p.key === opened) ?? allPosts.find((p) => p.key === opened) ?? null) : null;
   const firstRead = posts.findIndex((p) => !p.isNew);
 
-  const count = (f: FeedFilter) => (f === "all" ? q.data?.newCount : f === "needs" ? needs?.badge : f === "delivered" ? inReview(deliverables).length : q.data?.counts.alerts);
+  const count = (f: FeedFilter) => (f === "all" ? undefined : f === "needs" ? ownerCount : f === "delivered" ? inReview(deliverables).length : q.data?.counts.alerts);
   const label = FILTERS.find((f) => f.id === filter)?.label ?? "All";
   const shown = filter === "all" ? (q.data && q.data.newCount > 0 ? `${q.data.newCount >= 50 ? "50+" : q.data.newCount} new` : null) : count(filter) || null;
   const alone = !body && filter === "all" && !!view && posts.length === 0;

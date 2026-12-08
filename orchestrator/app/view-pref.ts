@@ -1,11 +1,17 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { experimental_useRpcQuery, useRealtime } from "@get-bb/plugin-sdk/app";
-import { FOCUS_CHANNEL, PROJECTS_VIEWS, WRITES, rpcContract, type ProjectsViewPick, type ViewPrefBody, type ViewPrefs } from "../contract.ts";
+import { FOCUS_CHANNEL, PROJECTS_VIEWS, WRITES, rpcContract, type BoardGroup, type BoardLanes, type ProjectsViewPick, type ViewPrefBody, type ViewPrefs } from "../contract.ts";
 import { storage } from "./column-widths.ts";
 import { keepPref, type Outcome } from "./store.ts";
 import { useFreshRead } from "./fresh-read.ts";
 
-export const prefKey = (b: ViewPrefBody) => ("projectsView" in b ? "view" : "focusPick" in b ? `focus:${b.focusPick.slug}` : `folds:${b.board}`);
+export const prefKey = (b: ViewPrefBody): string => {
+  if ("projectsView" in b) return "view";
+  if ("focusPick" in b) return `focus:${b.focusPick.slug}`;
+  if ("boardGroup" in b) return "group";
+  if ("lanes" in b) return "lanes";
+  return `folds:${b.board}`;
+};
 
 const revOf = (result: unknown): number | null => {
   const rev = (result as { rev?: unknown } | null | undefined)?.rev;
@@ -86,7 +92,21 @@ export function viewWord(prefs: ViewPrefs | undefined, own: ReadonlyMap<string, 
 export function foldWord(prefs: ViewPrefs | undefined, own: ReadonlyMap<string, ViewPrefBody>, board: string): readonly string[] | null | undefined {
   const mine = own.get(`folds:${board}`);
   if (mine && "folded" in mine) return mine.folded;
-  return prefs === undefined ? undefined : (prefs.boardFolds[board] ?? null);
+  if (prefs === undefined) return undefined;
+  const kept = Object.hasOwn(prefs.boardFolds, board) ? prefs.boardFolds[board] : null;
+  return Array.isArray(kept) ? kept : null;
+}
+
+export function groupWord(prefs: ViewPrefs | undefined, own: ReadonlyMap<string, ViewPrefBody>): BoardGroup | null | undefined {
+  const mine = own.get("group");
+  if (mine && "boardGroup" in mine) return mine.boardGroup;
+  return prefs === undefined ? undefined : (prefs.boardGroup ?? null);
+}
+
+export function lanesWord(prefs: ViewPrefs | undefined, own: ReadonlyMap<string, ViewPrefBody>): BoardLanes | null | undefined {
+  const mine = own.get("lanes");
+  if (mine && "lanes" in mine) return mine.lanes;
+  return prefs === undefined ? undefined : (prefs.boardLanes ?? null);
 }
 
 export function useViewPrefs(afterShow?: () => void): { prefs: ViewPrefs | undefined; own: ReadonlyMap<string, ViewPrefBody>; fetching: boolean; keep: (b: ViewPrefBody) => void } {

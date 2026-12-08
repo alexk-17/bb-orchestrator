@@ -172,6 +172,7 @@ export interface Decision {
     /** The work-board task it is about (core/tasks.ts); absent: it follows its thread's. A plan card's threads get it. */
     task?: string;
     /** `cleared_at` is the owner blocker card's release time. */
+    status_ask?: boolean;
     owner_blocker?: { task: string; cleared_at: string | null } | null;
   };
 }

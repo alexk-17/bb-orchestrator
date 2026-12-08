@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
 import { BOARD_COLUMNS, type BoardColumn } from "../contract.ts";
-import { FOLDED_FIRST, boardOf, boardRows, drawnFolds, foldCopyKey, loadFoldCopy, resolveFolds, saveFoldCopy } from "../app/board-fold.ts";
+import { FOLDED_FIRST, GROUP_COPY_KEY, LANES_COPY_KEY, NO_LANE_OPEN, boardOf, boardRows, drawnFolds, foldCopyKey, loadFoldCopy, loadGroupCopy, loadLanesCopy, resolveFolds, resolvePick, saveFoldCopy, saveGroupCopy, saveLanesCopy } from "../app/board-fold.ts";
 
 function memory(seed: Record<string, string> = {}) {
   const m = new Map(Object.entries(seed));
@@ -83,5 +83,32 @@ test("a picked count pill opens the folded columns holding its cards while it is
   const src = readFileSync(new URL("../app/work-board.tsx", import.meta.url), "utf8");
   assert.match(src, /drawnFolds\(folded, cols, !!lens\?\.pick\)/, "the board draws the folds a picked pill leaves");
   assert.match(src, /folded=\{drawn\.has\(c\.column\)\}/, "a column is drawn folded from those, not from the kept folds");
-  assert.match(src, /onFold=\{lens\?\.pick && c\.tasks\.length \? undefined : toggle\}/, "while a pill is picked, no column holding its cards has a fold toggle: a fold there would be kept but not drawn, and leave no way back");
+  assert.match(src, /onFold=\{lens\?\.pick && c\.tasks\.length \+ c\.rows\.length \? undefined : toggle\}/, "while a pill is picked, no column holding its cards or rows has a fold toggle: a fold there would be kept but not drawn, and leave no way back");
+});
+
+test("the board opens grouped by Project with no lane open until the viewer picks; the pick comes back after a reload", () => {
+  assert.equal(resolvePick({ server: undefined, copy: null }, "project"), "project", "the first paint, nothing known");
+  assert.deepEqual(resolvePick({ server: null, copy: null }, NO_LANE_OPEN), { open: null, quiet: false });
+  const store = memory();
+  saveGroupCopy("stage", store);
+  saveLanesCopy({ open: "kite-app", quiet: true }, store);
+  assert.equal(loadGroupCopy(store), "stage");
+  assert.deepEqual(loadLanesCopy(store), { open: "kite-app", quiet: true });
+  assert.equal(resolvePick({ server: undefined, copy: loadGroupCopy(store) }, "project"), "stage", "before the plugin's read lands: this browser's copy");
+  assert.equal(resolvePick({ server: "project", copy: "stage" }, "project"), "project", "the plugin's word wins once it lands");
+  assert.equal(resolvePick({ server: "stage", copy: "project" }, "project"), "stage", "a pick made in another pane since, once read, wins over this page's older one");
+});
+
+test("blocked or junk storage is no copy of the grouping or the open lane", () => {
+  assert.equal(loadGroupCopy(blocked), null);
+  assert.equal(loadLanesCopy(blocked), null);
+  assert.equal(loadGroupCopy(memory({ [GROUP_COPY_KEY]: "grid" })), null);
+  for (const junk of ["{", "null", '{"open":7,"quiet":false}', '{"open":null}', JSON.stringify({ open: "x".repeat(65), quiet: false })]) assert.equal(loadLanesCopy(memory({ [LANES_COPY_KEY]: junk })), null, junk);
+  saveGroupCopy("stage", blocked);
+  saveLanesCopy(NO_LANE_OPEN, blocked);
+});
+
+test("a pick that matches only a waiting row still unfolds Waiting on you", () => {
+  const cols = [{ column: "waiting" as BoardColumn, tasks: [], rows: [{}] }];
+  assert.deepEqual([...drawnFolds(new Set<BoardColumn>(["waiting"]), cols, true)], []);
 });

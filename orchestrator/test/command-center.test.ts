@@ -162,9 +162,9 @@ test("a quiet row with a status still names the latest finished thing and its ag
   const { quietLine } = await import("../app/command-center.ts");
   const p = project("q", { status: status() });
   const done = { ...p, summary: { ...p.summary!, last: { text: "Shipped the export", at: NOW - 2 * H } } };
-  assert.equal(quietLine(done, NOW), "step 1 of 1: Build · Shipped the export · 2h ago");
+  assert.equal(quietLine(done, NOW), "0 of 1 done: Build · Shipped the export · 2h ago");
   const odd = { ...done, summary: { ...done.summary!, statusOutOfDate: true } };
-  assert.equal(quietLine(odd, NOW), "step 1 of 1: Build · Shipped the export · 2h ago · status out of date: asked the lead to refresh");
+  assert.equal(quietLine(odd, NOW), "0 of 1 done: Build · Shipped the export · 2h ago · status out of date: asked the lead to refresh");
   assert.equal(quietLine(project("n"), NOW), "idle", "no status, nothing finished, no idle time");
 });
 

@@ -2,6 +2,7 @@ import type { BoardColumn, BoardTask, WorkBoard } from "../contract.ts";
 import type { Db } from "./db.ts";
 import { PR_URL_RE } from "./open-prs.ts";
 import { addressTask, followMerge, linkPr, linkRetained, prKey, refile, type TaskRow, taskRow, TaskError, type Unfiled } from "./tasks.ts";
+import { decodeStatus } from "./status.ts";
 import { deriveColumn, readBoard } from "./work-board.ts";
 
 export const TIDY_ACTIONS = ["list", "merge", "restore", "file", "confirm"] as const;
@@ -385,13 +386,14 @@ export function tidyList(db: Db, now: number, project: string | null): string {
   const out: string[] = [];
   // from the tasks, not the board's week of Shipped, but only those the board shows (the filing guard reads the board):
   // dated, or an undated one still in its lead's list
-  const onBoard = `project = ? AND state = 'shipped' AND (shipped_at IS NOT NULL OR id IN (SELECT json_extract(s.value, '$.id') FROM lead_status l, json_each(iif(json_valid(l.json), l.json, NULL), '$.steps') s))`;
+  const listed = JSON.stringify((db.prepare(`SELECT json FROM lead_status`).all() as { json: string }[]).flatMap((r) => decodeStatus(r.json)?.steps.flatMap((x) => (x.id ? [x.id] : [])) ?? []));
+  const onBoard = `project = ? AND state = 'shipped' AND (shipped_at IS NOT NULL OR id IN (SELECT value FROM json_each(?)))`;
   const newestShipped = db.prepare(`SELECT id, title, shipped_at FROM tasks WHERE ${onBoard} ORDER BY shipped_at IS NULL, shipped_at DESC, created_at DESC LIMIT ?`);
   const shippedCount = db.prepare(`SELECT COUNT(*) AS n FROM tasks WHERE ${onBoard}`);
   for (const p of board.projects) {
     const u = p.unfiled;
     const unfiled = u.threads.length + u.prs.length + u.deliverables.length + u.cards.length;
-    const shipped = Number((shippedCount.get(p.slug) as { n: number | bigint }).n);
+    const shipped = Number((shippedCount.get(p.slug, listed) as { n: number | bigint }).n);
     if (!p.dropped.length && !unfiled && !shipped && !project) continue;
     out.push(`## ${p.slug}`);
     if (p.dropped.length) {
@@ -408,7 +410,7 @@ export function tidyList(db: Db, now: number, project: string | null): string {
     const open = p.tasks.filter((t: BoardTask) => t.state === "open");
     out.push(open.length ? `Open tasks: ${open.map((t) => `${t.id} ${q(t.title)} [${COL[t.column]}]`).join("; ")}` : "No open tasks.");
     if (shipped) {
-      const shown = (newestShipped.all(p.slug, SHIPPED_LISTED) as { id: string; title: string; shipped_at: number | null }[]).map(
+      const shown = (newestShipped.all(p.slug, listed, SHIPPED_LISTED) as { id: string; title: string; shipped_at: number | null }[]).map(
         (t) => `${t.id} ${q(t.title)} [Shipped${t.shipped_at === null ? "" : ` ${new Date(t.shipped_at).toISOString().slice(0, 10)}`}]`,
       );
       const older = shipped - shown.length;

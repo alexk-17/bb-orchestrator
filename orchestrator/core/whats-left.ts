@@ -1,6 +1,6 @@
 import { FOCUS_MAX, type WhatsLeft, type WhatsLeftWait } from "../contract.ts";
 import type { Db } from "./db.ts";
-import { waitsOf, type LeadStatus, type Wait } from "./status.ts";
+import { decodeStatus, waitsOf, type Wait } from "./status.ts";
 import { addressTasks, prKey } from "./tasks.ts";
 import { liveUnfiledPrs, prHolderProject, prStates } from "./work-board.ts";
 
@@ -114,12 +114,8 @@ export function readWhatsLeft(db: Db, o: { projects: string[]; since: ReadonlyMa
   const declared = new Map<string, Wait[]>();
   for (const r of db.prepare(`SELECT project, json FROM lead_status`).all() as { project: string; json: string }[]) {
     if (!live.has(r.project)) continue;
-    let s: LeadStatus;
-    try {
-      s = JSON.parse(r.json) as LeadStatus;
-    } catch {
-      continue;
-    }
+    const s = decodeStatus(r.json);
+    if (!s) continue;
     for (const w of waitsOf(s)) if (w.ref) declared.set(prKey(w.ref), [...(declared.get(prKey(w.ref)) ?? []), w]);
   }
   const cards = new Map<string, { id: string; title: string }[]>();

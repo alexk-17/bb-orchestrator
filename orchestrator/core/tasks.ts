@@ -11,7 +11,7 @@
 // MIGRATIONS' (core/db.ts). Only types come from db.ts: it imports seedTasks from here. No node: imports either, since
 // db.ts reaches the app's bundle (through core/history.ts).
 import type { Db } from "./db.ts";
-import { type LeadStatus, normTitle, type StepState, waitsOf } from "./status.ts";
+import { decodeStatus, type LeadStatus, normTitle, type StepState, waitsOf } from "./status.ts";
 import { PR_URL_RE } from "./open-prs.ts";
 import { settleColumns } from "./work-board.ts";
 
@@ -110,11 +110,7 @@ export function assignTasks(db: Db, project: string, steps: LeadStatus["steps"],
   // is never matched, so a recurring title doesn't reopen an old ship
   const stored = new Map<string, string>();
   const prev = db.prepare(`SELECT json FROM lead_status WHERE project = ?`).get(project) as { json: string } | undefined;
-  try {
-    for (const st of prev ? ((JSON.parse(prev.json) as LeadStatus).steps ?? []) : []) if (st.id && byId.has(st.id) && !stored.has(normTitle(st.title))) stored.set(normTitle(st.title), st.id);
-  } catch {
-    /* a broken stored status matches nothing */
-  }
+  for (const st of prev ? (decodeStatus(prev.json)?.steps ?? []) : []) if (st.id && byId.has(st.id) && !stored.has(normTitle(st.title))) stored.set(normTitle(st.title), st.id);
   const newest = (a: TaskRow, b: TaskRow) => (b.dropped_at ?? 0) - (a.dropped_at ?? 0);
   // a title match brings a dropped task back only within REVIVE_DROPPED_MS, on every path (a skipped step left in the
   // list too); a step still skipped revives nothing, so it keeps its task at any age
@@ -435,13 +431,8 @@ export function resolveTaskRef(db: Db, project: string | null, ref: string): Tas
 export function seedTasks(db: Db, now: number): void {
   const statuses = db.prepare(`SELECT project, json FROM lead_status`).all() as { project: string; json: string }[];
   for (const r of statuses) {
-    let s: LeadStatus;
-    try {
-      s = JSON.parse(r.json) as LeadStatus;
-    } catch {
-      continue;
-    }
-    if (!Array.isArray(s.steps) || !s.steps.length) continue;
+    const s = decodeStatus(r.json);
+    if (!s?.steps.length) continue;
     const seen = new Set<string>();
     s.steps = s.steps.map((st) => {
       const state = stateOf(st.state);

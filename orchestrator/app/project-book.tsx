@@ -10,7 +10,7 @@ import type { z } from "zod";
 import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { WRITES, rpcContract, type NeedsYou, type ProjectBook as Book, type Projects, type pinBody } from "../contract.ts";
 import { touches } from "../change-notice.ts";
-import { position } from "../core/status.ts";
+import { planOf, planWords } from "../core/status.ts";
 import { outOfDateLine, statusStale, waitLine } from "./command-center.ts";
 import { INLINE_LINK, RefText, RefsContext } from "./ref-text.tsx";
 import { openInBb, plainClick, type Openable } from "./open-proof.ts";
@@ -125,7 +125,7 @@ function AllButton({ n, open, onClick, ...data }: { n: number; open: boolean; on
 const shortDay = (t: number) => new Date(t).toLocaleString([], { weekday: "short", hour: "2-digit", minute: "2-digit" });
 const stamp = (t: number) => new Date(t).toLocaleString([], { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 
-/** The goal, a step meter with "7 of 7 · the step", and on the right the status's age (amber when old) and Ask for status. */
+/** The goal, the plan meter with "4 of 8 done · the step", and on the right the status's age (amber when old) and Ask for status. */
 function Goal({ p, now, askStatus }: { p: Project; now: number; askStatus: (() => void) | null }) {
   const s = p.status;
   const out = outOfDateLine(p);
@@ -144,19 +144,19 @@ function Goal({ p, now, askStatus }: { p: Project; now: number; askStatus: (() =
         <div className="k-side">{ask}</div>
       </div>
     );
-  const pos = position(s);
+  const plan = p.plan ?? planOf(s, () => null);
   return (
     <div className="k-goal" data-goal-row="">
       <div className="k-g">
         <div data-goal="">
           <RefText text={s.goal} />
         </div>
-        {pos.total ? (
-          <div className="k-step">
-            <Steps at={pos.kind === "done" ? pos.total : pos.at} total={pos.total} />
+        {plan.total ? (
+          <div className="k-step" data-plan={`${plan.done}/${plan.total}`}>
+            <Steps at={plan.done} total={plan.total} />
             <span>
-              {pos.at} of {pos.total}
-              {pos.title && pos.kind !== "done" ? ` · ${pos.title}` : ""}
+              {planWords(plan)}
+              {plan.current && plan.done < plan.total ? ` · ${plan.current.title}` : ""}
             </span>
           </div>
         ) : null}

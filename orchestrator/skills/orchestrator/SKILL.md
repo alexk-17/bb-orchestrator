@@ -148,6 +148,7 @@ from the app's Needs you page, and write to a lead only from its Projects row (a
 - **A lead publishes its status** with `orch_status` when it starts, at each step change and whenever what it waits on
   changes: goal, numbered steps (at most one `current`), `waiting_on` and blockers. It is the step bar on the project
   page; after 2 h without one it shows as stale, and the lead is reminded once per change in its project since then.
+- In `update.needs`, an ask addressed to the owner (for example, “Owner: which day works?”) can file a Needs you card. Clear the line when the ask passes. Use `orch_ask` for options and mark a step blocker for a task that needs the owner.
 - **An owner blocker** is a current or next step's blocker that only the owner's access or go clears. Set
   `steps[].blocker = {text, owner: true}` to file one card on Needs you, or in Scope while the project scopes.
   The answer goes to the lead. A project can have two standing cards, including held cards and cards already

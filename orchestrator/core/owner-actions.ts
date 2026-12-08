@@ -58,7 +58,7 @@ export function ownerActions(db: Db, project?: string) {
   return rows.map(readAction);
 }
 
-export function changeOwnerAction(db: Db, id: string, rev: number, state: OwnerAction["state"] | "confirm", actor: string, note: string, project?: string, now = Date.now()) {
+export function changeOwnerAction(db: Db, id: string, rev: number, state: OwnerAction["state"] | "confirm" | "reply", actor: string, note: string, project?: string, now = Date.now()) {
   return tx(db, () => {
     const row = db.prepare(`SELECT ${actionColumns} FROM owner_actions WHERE id = ?`).get(id) as OwnerActionRow | undefined;
     if (!row || (project !== undefined && row.project !== project)) throw new EngineError("not_found", "Action not found in this project");
@@ -67,13 +67,20 @@ export function changeOwnerAction(db: Db, id: string, rev: number, state: OwnerA
     if (row.state === "done" && !(actor === "owner" && state === "accepted")) throw new EngineError("bad_state", "The owner can reopen a completed action");
     if (row.state === "agent" && state === "agent" && row.actor !== actor) throw new EngineError("conflict", "Another agent is already working on this");
     if (row.state === "withdrawn") throw new EngineError("bad_state", "This action was withdrawn");
+    if (actor === "owner" && note && (state === "reply" || state === "done")) {
+      const action = readAction(row);
+      if (action.action?.kind === "paste" || action.human_only === "secrets_paste" || action.action_unavailable) {
+        throw new EngineError("invalid", "Use the Secrets form for this action.");
+      }
+    }
     if (state === "withdrawn" && (!note.trim() || (actor === "owner" && !row.stale))) throw new EngineError("bad_state", "Withdrawal needs a reason and owner dismissal requires a stale action");
     if (state === "confirm" || state === "withdrawn" || state === "done" || row.state === "done") {
       resetRecheck(db, row, actor, now, state === "confirm");
     }
     const result = state === "confirm"
       ? db.prepare(`UPDATE owner_actions SET confirmed_at=?, updated=?, rev=rev+1 WHERE id=? RETURNING ${actionColumns}`).get(now, now, id)
-      : db.prepare(`UPDATE owner_actions SET state=?, actor=?, note=?, updated=?, rev=rev+1 WHERE id=? RETURNING ${actionColumns}`).get(state, actor, note, now, id);
+      : db.prepare(`UPDATE owner_actions SET state=?, actor=?, note=?, updated=?, rev=rev+1 WHERE id=? RETURNING ${actionColumns}`)
+        .get(state === "reply" ? row.state : state, state === "reply" ? row.actor : actor, note || row.note, now, id);
     return readAction(result as OwnerActionRow);
   });
 }

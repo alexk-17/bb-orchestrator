@@ -1,3 +1,5 @@
+import { MoveProjects, MoveSkeleton } from "./move-projects.tsx";
+import type { OwnerAsk, ProjectReview } from "./owner-queue.ts";
 import { styleHref } from "./style-href.ts";
 import { useElementWidth, usePaneFits } from "./panes.tsx";
 import { usePaneId } from "./key-state.ts";
@@ -205,7 +207,6 @@ function ArchiveConfirm({ project, open, busy, refetchAll, onDone }: { project: 
   );
 }
 
-/** The owner's "Move to a fresh thread" for the CoS or a lead, after a confirm that says what it does and needs. */
 function MoveConfirm({ address, threadId, open, busy, where, refetchAll, onDone }: { address: string; threadId: string; open: boolean; busy: boolean; where: string; refetchAll: () => void; onDone: () => void }) {
   const move = () => {
     onDone();
@@ -683,12 +684,14 @@ const SHORT_FILTER_WORD: Partial<Record<Filter, string>> = { waits: "Waits" };
 type ScopeQuery = { data: Scope | undefined; error: { message: string } | null; refetch: () => Promise<void> };
 
 export function ProjectsView({
+  queue, reviews, showBoard,
   q,
   refetchAll,
   agents,
   moves,
   lanesFrom,
   needs,
+  needsFailed = false,
   openCard,
   detail,
   onDetail,
@@ -707,12 +710,16 @@ export function ProjectsView({
   left = false,
   onLeft = () => {},
 }: {
+  queue: OwnerAsk[];
+  reviews: ProjectReview[];
+  showBoard: boolean;
   q: Query;
   refetchAll: () => void;
   agents: Board["agents"] | undefined;
   moves?: Board["moves"];
   lanesFrom: Agents | undefined;
   needs: NeedsYou | undefined;
+  needsFailed?: boolean;
   openCard: OpenCard;
   detail: string | null;
   picked: string | null;
@@ -747,7 +754,6 @@ export function ProjectsView({
     setToggled((t) => leftEntry(t, scopeOpen));
   }, [scopeOpen]);
   const [width, root] = useElementWidth();
-  // a second Projects pane must not scroll with this one
   const pane = usePaneId();
   const here = pane ? `[data-pane="${CSS.escape(pane)}"]` : "[data-orch]";
   const phone = useTouchPhone();
@@ -757,10 +763,12 @@ export function ProjectsView({
   const [opening, setOpening] = useState<Opening>("waiting");
   const at: OpenAt = left ? "left" : board ? (board.project === null && board.task === null ? "board" : "other") : !detail && !picked && !scopeOpen && !pathwaysOpen ? "list" : "other";
   const step = openStep(opening, kept, at);
-  const toBoard = !!step.move && step.move !== "list" && at === "list";
+  const legacy = showBoard || !!scopeOpen || !!detail || !!board?.task;
+  const toBoard = legacy && !!step.move && step.move !== "list" && at === "list";
   const goTo = (v: ProjectsViewPick, how?: "push" | "replace") => (v === "left" ? onLeft(how) : onBoard(v === "board" ? { project: null, task: null } : null, how));
   // after this mount's effects: the app's own, in a parent, settles the URL first, and a move made before it would be undone
   useEffect(() => {
+    if (!showBoard) return;
     if (step.next === opening && !step.move) return;
     const t = setTimeout(() => {
       setOpening(step.next);
@@ -768,9 +776,8 @@ export function ProjectsView({
       if (step.move) goTo(step.move, "replace");
     });
     return () => clearTimeout(t);
-  }, [opening, step.next, step.move]);
-  // only the list's root fits the pane ([data-fits-pane]): the board and web project page return before it
-  const listShown = !toBoard && !left && !board && !!q.data && !(detail && !phone && q.data.some((p) => p.slug === detail));
+  }, [showBoard, opening, step.next, step.move]);
+  const listShown = legacy && !toBoard && !left && !board && !!q.data && !(detail && !phone && q.data.some((p) => p.slug === detail));
   usePaneFits(wide && listShown);
   const now = useMinute();
   const busy = gate.lock !== null;
@@ -804,6 +811,14 @@ export function ProjectsView({
       </ToggleGroupItem>
     </ToggleGroup>
   );
+  const lanes = buildLanes(lanesFrom, needs);
+  const scoping = scope.data?.projects ?? [];
+  const entries = scopeEntries(scoping);
+  const kidsBy = new Map<string, ScopeChild[]>();
+  for (const sp of scoping) kidsBy.set(sp.slug, entries.filter((e) => e.slug === sp.slug).map((entry) => ({ entry, waiting: scopeWaitingIn(sp, entry, deliverables), deliverables: scopeDeliveredIn(sp, entry, deliverables) })));
+  const kidsOf = (p: Project) => kidsBy.get(p.slug) ?? [];
+  const byAttention = attentionOrder(lanes, now, (p) => needCount(p, lanes.get(p.slug)) + scopeExtra(kidsOf(p)));
+  if (!legacy) return q.data ? <MoveProjects projects={q.data} scopeChildren={kidsBy} onScope={onScope} mons={mons} accents={accents} queue={queue} reviews={reviews} needs={needs} now={now} cos={cosTitle} after={refetchAll} openProject={onDetail} picked={picked} onPick={onPick} /> : q.error ? <ReadState q={q} what="the projects" /> : <MoveSkeleton />;
   if (toBoard) return null;
   if (left)
     return (
@@ -817,13 +832,13 @@ export function ProjectsView({
         <BoardView place={board} onPlace={(p, how) => onBoard(p, how)} switcher={switcher}
           since={(project, onLens, shown) => <BoardSince project={project} onLens={onLens} shown={shown} />}
           movedChip={(move, now) => <MovedChip move={move} now={now} />}
-          reads={{ needs, scope: scope.data, deliverables, projects: q.data, refetchAll }}
+          reads={{ needs, needsFailed, scope: scope.data, deliverables, projects: q.data, refetchAll }}
+          order={(q.data ?? []).filter((p) => p.archivedAt === null).sort(byAttention).map((p) => p.slug)}
         />
       </div>
     );
   const all = q.data;
   if (!all) return <ReadState q={q} what="the projects" />;
-  const lanes = buildLanes(lanesFrom, needs);
   const open = (slug: string | null) => {
     const p = slug ? all.find((x) => x.slug === slug) : undefined;
     if (p && phone) markSeen(p, refetchAll);
@@ -833,17 +848,12 @@ export function ProjectsView({
   if (linked && !phone) return <ProjectDetail project={linked} lanes={lanes.get(linked.slug)} onBack={() => open(null)} openCard={openCard} ownerName={you.name} pathwaysOpen={pathwaysOpen} />;
   const cards = needs?.cards ?? [];
   const live = all.filter((p) => p.archivedAt === null);
-  const scoping = scope.data?.projects ?? [];
-  const entries = scopeEntries(scoping);
-  const kidsBy = new Map<string, ScopeChild[]>();
-  for (const sp of scoping) kidsBy.set(sp.slug, entries.filter((e) => e.slug === sp.slug).map((entry) => ({ entry, waiting: scopeWaitingIn(sp, entry, deliverables), deliverables: scopeDeliveredIn(sp, entry, deliverables) })));
-  const kidsOf = (p: Project) => kidsBy.get(p.slug) ?? [];
   const fits = (f: Filter, p: Project) => matchesWithScope(f, matches(f, p, lanes.get(p.slug)), kidsOf(p));
   const count = (f: Filter) => live.filter((p) => fits(f, p)).length;
   const hits = found.trim() ? searchLoaded(live, lanes, cards, found, (w) => waitLine(w, now, cosTitle).text) : [];
   const filtered = live.filter((p) => fits(filter, p));
   const searched = new Set(searchedProjects(filtered, hits, found).map((p) => p.slug));
-  const shown = filtered.filter((p) => searched.has(p.slug) || childHits(kidsOf(p), found).length > 0).sort(attentionOrder(lanes, now, (p) => needCount(p, lanes.get(p.slug)) + scopeExtra(kidsOf(p))));
+  const shown = filtered.filter((p) => searched.has(p.slug) || childHits(kidsOf(p), found).length > 0).sort(byAttention);
   const taskHits: TaskHit[] = found.trim() ? shown.flatMap((p) => childHits(kidsOf(p), found).map((k) => ({ project: p.slug, key: k.entry.key, name: k.entry.task!.name }))) : [];
   const quietOne = (p: Project) => quietWithScope(isQuiet(p, lanes.get(p.slug), now), kidsOf(p));
   const main = shown.filter((p) => !quietOne(p));
@@ -880,7 +890,6 @@ export function ProjectsView({
   const scopePage = scopeOpen ? <ScopeView q={scope} projects={all} deliverables={deliverables} refetchAll={refetchAll} mons={mons} accents={accents} focus={scopeOpen} entryOnly fits={wide} /> : null;
   const styles = (
     <>
-      {/* a changed block gets a new href: React keeps a style by its href */}
       <style href={styleHref("orch-cc", ccCss)} precedence="default">
         {ccCss}
       </style>

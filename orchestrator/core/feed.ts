@@ -1,7 +1,7 @@
 // The Feed tab's read (D2-D6): one paged list of posts by latest agent activity, reply counts from one grouped query.
 import { type Db, prepareHinted } from "./db.ts";
 import { replacementFields, type Decision, type Deliverable } from "./model.ts";
-import type { LeadStatus } from "./status.ts";
+import { decodeStatus } from "./status.ts";
 import { DROPPED } from "./batch-inbox.ts";
 import { DERIVED, OWNER_MAIL } from "../change-notice.ts";
 
@@ -354,8 +354,8 @@ export function feedPage(source: FeedSource, opts: { cursor: string | null; filt
     // the Lead status card: one post per project, replaced as the lead updates it
     const rows = db.prepare(`SELECT s.project, s.address, s.json, s.updated_at FROM lead_status s JOIN projects p ON p.slug = s.project WHERE p.archived_at IS NULL`).all() as { project: string; address: string; json: string; updated_at: number }[];
     for (const r of rows) {
-      const s = JSON.parse(r.json) as LeadStatus;
-      if (!s.update) continue;
+      const s = decodeStatus(r.json);
+      if (!s?.update) continue;
       const at = s.update.updateAt ?? r.updated_at;
       const cur = s.steps.findIndex((x) => x.state === "current");
       add({
@@ -488,7 +488,7 @@ function candFor(db: Db, src: FeedSource, key: string): Cand | null {
   }
   if (key.startsWith("status:")) {
     const r = db.prepare(`SELECT s.json, s.updated_at FROM lead_status s JOIN projects p ON p.slug = s.project WHERE s.project = ? AND p.archived_at IS NULL`).get(id) as { json: string; updated_at: number } | undefined;
-    const s = r ? (JSON.parse(r.json) as LeadStatus) : null;
+    const s = r ? decodeStatus(r.json) : null;
     if (!r || !s?.update) return null;
     const at = s.update.updateAt ?? r.updated_at;
     return { key, at, build: () => ({ ...blank, key, kind: "status", author: `lead:${id}`, project: id, line: `lead:${id}`, title: s.update!.workingOn[0] ?? s.goal, text: s.update!.workingOn.slice(1).join(" · "), at, status: { steps: s.steps.map((x) => ({ title: x.title, state: x.state })), needs: s.update!.needs || null } }) };

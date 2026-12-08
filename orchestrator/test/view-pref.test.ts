@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync } from "node:fs";
-import { PrefWrites, VIEW_COPY_KEY, foldWord, loadViewCopy, openStep, pickSave, saveViewCopy, viewWord, type OpenAt, type Opening } from "../app/view-pref.ts";
+import { PrefWrites, VIEW_COPY_KEY, foldWord, groupWord, lanesWord, loadViewCopy, openStep, pickSave, prefKey, saveViewCopy, viewWord, type OpenAt, type Opening } from "../app/view-pref.ts";
 import type { ProjectsViewPick, ViewPrefBody, ViewPrefs } from "../contract.ts";
 import type { Outcome } from "../app/store.ts";
 
@@ -293,4 +293,15 @@ test("a click on the view already kept writes nothing; a pick that differs from 
   assert.deepEqual(pickSave("list", viewWord({ projectsView: null, boardFolds: {}, focus: [], rev: 0 }, none, false)), { projectsView: "list" }, "none kept: written");
   const src = readFileSync(new URL("../app/view-pref.ts", import.meta.url), "utf8");
   assert.match(src, /saveViewCopy\(v\);\n\s+const save = pickSave\(v, server\);\n\s+if \(save\) keep\(save\);/, "the toggle keeps this browser's copy always, and writes the plugin only for a change");
+});
+
+test("each kind of save has its own key, so a Group by or lane save never stands in for a board's folds", () => {
+  const keys = [{ projectsView: "list" as const }, { focusPick: { slug: "kite-app", selected: true } }, { boardGroup: "stage" as const }, { lanes: { open: null, quiet: false } }, { board: "-", folded: [] }].map(prefKey);
+  assert.deepEqual(keys, ["view", "focus:kite-app", "group", "lanes", "folds:-"]);
+  const own = new Map<string, ViewPrefBody>([["group", { boardGroup: "stage" }]]);
+  const kept: ViewPrefs = { projectsView: "board", boardFolds: {}, focus: [], boardGroup: "project", boardLanes: { open: "kite-app", quiet: false }, rev: 2 };
+  assert.equal(groupWord(kept, own), "stage", "this page's pick until a read holds it");
+  assert.deepEqual(lanesWord(kept, own), { open: "kite-app", quiet: false });
+  assert.equal(groupWord(undefined, new Map()), undefined, "not read yet");
+  assert.equal(lanesWord({ ...kept, boardLanes: undefined }, new Map()), null, "read: none kept");
 });

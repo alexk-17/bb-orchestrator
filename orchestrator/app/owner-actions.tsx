@@ -1,13 +1,14 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { UrlLink, useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 import { Check, ChevronDown, ChevronRight, Copy } from "lucide-react";
-import { WRITES, type OwnerAction } from "../contract.ts";
+import { WRITES, type OwnerAction, type OwnerActionWrite } from "../contract.ts";
 import { ownerActionCwd } from "../owner-action-schema.ts";
 import { Btn, Section, Tag, ago } from "./ui.tsx";
 import { gate, showError, write } from "./store.ts";
 import { canOpenOwnerActionTerminal, openOwnerActionTerminal } from "./owner-action-terminal.ts";
 import { PANEL_PATH } from "./open-proof.ts";
 import { focusQuietly } from "./panes.tsx";
+import { OwnerReply } from "./owner-reply.tsx";
 
 const DONE_PREF = "orchestrator.myActions.doneOpen";
 const categoryLabels = {
@@ -81,6 +82,7 @@ function OwnerActionRow({ row, now, check, isArmed, refetch, moved }: RowControl
   const { terminals, hosts } = useSdk();
   const navigate = useBbNavigate();
   const [expanded, setExpanded] = useState(false);
+  const [draft, setDraft] = useState("");
   const [terminalFailed, setTerminalFailed] = useState(false);
   const [working, setWorking] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -122,7 +124,7 @@ function OwnerActionRow({ row, now, check, isArmed, refetch, moved }: RowControl
   const link = action?.kind === "link" ? action.url : null;
   const ageFrom = timestamp(row.confirmed_at ?? requestedAt(row));
 
-  const record = (body: { id: string; rev: number; state: "done" | "accepted" | "withdrawn" }) => {
+  const record = (body: OwnerActionWrite) => {
     if (!check(body.id, body.rev)) {
       showError(row.id, "This action moved. Try again.");
       return Promise.resolve(null);
@@ -130,6 +132,15 @@ function OwnerActionRow({ row, now, check, isArmed, refetch, moved }: RowControl
     return write(WRITES.ownerAction, body, { kind: "other", where: row.id, after: refetch });
   };
   const update = (state: "accepted" | "done" | "withdrawn") => record({ id: row.id, rev: row.rev, state });
+
+  const send = async (state: "reply" | "done") => {
+    const result = await record({ id: row.id, rev: row.rev, state, note: draft.trim() });
+    if (result?.ok) {
+      setDraft("");
+      if (state === "done") moved(row);
+      else setExpanded(true);
+    }
+  };
 
   const run = async (fromRow = false) => {
     if (disabled) return;
@@ -182,7 +193,7 @@ function OwnerActionRow({ row, now, check, isArmed, refetch, moved }: RowControl
     <li data-card={row.id} data-rev={row.rev} className="border-b last:border-b-0">
       <div className="flex min-h-12 items-center gap-2 py-1.5 sm:gap-3">
         <Btn ref={titleRef} data-owner-title={row.id} tone="ghost" size="sm" aria-expanded={expanded} aria-controls={detailsId}
-          onClick={() => setExpanded(!expanded)} className="h-auto min-w-0 flex-1 justify-start gap-2 px-0 py-1 text-left hover:underline">
+          onClick={() => setExpanded(!expanded)} className="h-auto min-w-0 flex-1 justify-start gap-2 px-0! py-1 text-left hover:underline">
           <Chevron className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           <span className="min-w-0">
             <span className={`block whitespace-normal wrap-anywhere sm:truncate sm:[@media(pointer:coarse)]:line-clamp-2 sm:[@media(pointer:coarse)]:whitespace-normal ${done ? "text-muted-foreground" : ""}`} title={row.title}>{row.title}</span>
@@ -206,6 +217,11 @@ function OwnerActionRow({ row, now, check, isArmed, refetch, moved }: RowControl
             if ((await update("withdrawn"))?.ok) moved(row);
           }}>Not needed</Btn></>}
       </div>}
+      {!done && (action?.kind === "paste" || row.human_only === "secrets_paste"
+        ? <p className="m-0 pb-2 pl-6 text-xs text-muted-foreground">Enter secrets in the Secrets form in the asker’s thread.</p>
+        : !row.action_unavailable && <OwnerReply className="pl-6" label={`Reply to ${row.title}`} value={draft} setValue={setDraft} maxLength={600} disabled={disabled} armed={armed==="true"} send={()=>void send("reply")}
+          hintId={`${detailsId}-hint`} hint={<p id={`${detailsId}-hint`} className="m-0 text-xs text-muted-foreground">Don’t paste secrets here. Use the Secrets form.</p>}
+          actions={<Btn size="sm" className="[@media(pointer:coarse)]:min-h-11" disabled={disabled || !draft.trim()} data-armed={armed} onClick={() => void send("done")}>Send and mark done</Btn>}/>)}
       {expanded && (
         <div id={detailsId} className="flex flex-col gap-3 pb-3 pl-6">
           <div className="text-xs text-muted-foreground">Asked by: {row.requester || "unknown"}
@@ -223,13 +239,12 @@ function OwnerActionRow({ row, now, check, isArmed, refetch, moved }: RowControl
           {action?.kind === "paste" && (
             <div className="flex flex-col gap-2 text-sm">
               <div>Secrets request <code className="wrap-anywhere rounded-md bg-muted px-2 py-1">{action.name}</code></div>
-              <p className="m-0 text-xs text-muted-foreground">Use the Add secrets form above the composer in the asker’s thread. This page only shows the request name.</p>
             </div>
           )}
           {action?.kind === "bb" && <div className="text-sm">{action.step}</div>}
           {action?.undo && <div className="text-sm"><span className="font-medium">Undo</span> {action.undo}</div>}
           {row.manual && <div className="text-sm">{row.manual}</div>}
-          {row.note && <div className="text-sm">{row.note}</div>}
+          {row.note && <div className="whitespace-pre-wrap wrap-anywhere text-sm">{row.note}</div>}
           {row.url && !link && <UrlLink href={row.url} className="text-sm underline">Source</UrlLink>}
           <div className="flex flex-wrap items-center gap-2">
             {shell && canAct && !unavailable && <Btn size="sm" tone="primary" disabled={disabled || pendingCwd} data-armed={armed} onClick={() => void run()}>Type in terminal again</Btn>}
@@ -249,7 +264,7 @@ function OwnerActionRow({ row, now, check, isArmed, refetch, moved }: RowControl
   );
 }
 
-export function OwnerActionList({ actions, closed, ...controls }: RowControls & { actions: OwnerAction[]; closed: OwnerAction[] }) {
+export function OwnerActionList({ actions, ...controls }: RowControls & { actions: OwnerAction[] }) {
   const [doneOpen, setDoneOpen] = useState(() => {
     try {
       return localStorage.getItem(DONE_PREF) === "true";
@@ -272,8 +287,7 @@ export function OwnerActionList({ actions, closed, ...controls }: RowControls & 
     const timer = setInterval(() => setNow(Date.now()), 60_000);
     return () => clearInterval(timer);
   }, []);
-  const recent = closed.filter(row => row.updated >= now - 7 * 86_400_000);
-  if (!actions.length && !recent.length) return null;
+  if (!actions.length) return null;
   const open = actions.filter((row) => row.state !== "done" && row.state !== "withdrawn").sort((a, b) => requestedAt(a) - requestedAt(b) || a.id.localeCompare(b.id));
   const done = actions.filter((row) => row.state === "done");
   const rows = (list: OwnerAction[]) => <ul className="m-0 list-none p-0">{list.map((row, i) =>
@@ -284,14 +298,6 @@ export function OwnerActionList({ actions, closed, ...controls }: RowControls & 
     <Section title="My actions">
       <div ref={root}>
         {open.length ? rows(open) : <p className="m-0 py-2 text-sm text-muted-foreground">Nothing open.</p>}
-        {recent.length > 0 && <div className="border-t py-2">
-          <h3 className="my-1 text-sm font-medium">Recently closed</h3>
-          <ul className="m-0 max-h-72 list-none overflow-y-auto p-0">{recent.map(row => <li key={row.id} className="py-1 text-sm wrap-anywhere">
-            {row.title} <span className="text-xs text-muted-foreground">· {ago(row.confirmed_at ?? requestedAt(row), now)}</span>
-            <div className="text-xs text-muted-foreground">{row.actor} · {row.note}</div>
-            <span className="text-xs text-muted-foreground"><Deadline value={row.due_at} /></span>
-          </li>)}</ul>
-        </div>}
         {done.length > 0 && <div className="border-t">
           <Btn ref={header} size="sm" tone="ghost" aria-expanded={doneOpen} className="my-1 gap-2 px-0" onClick={() => {
             const next = !doneOpen;

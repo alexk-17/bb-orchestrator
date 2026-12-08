@@ -1,3 +1,4 @@
+import { projectTrails } from "./core/project-trail.ts";
 import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, sep } from "node:path";
 import { execFile } from "node:child_process";
@@ -6,7 +7,7 @@ import { randomUUID } from "node:crypto";
 import { cliRun, setupSidebar } from "./core/sidebar.ts";
 import { chmodSync, closeSync, cpSync, createReadStream, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
 import { Readable } from "node:stream";
-import { approveBody, type DeliverableFolders, type DeliverableRows, PROOF_ROUTE, type ProjectOrder, requestChangesBody, secretBody, type Pathways, type PathwaysErrorKind } from "./contract.ts";
+import { approveBody, type DeliverableFolders, type DeliverableRows, GUIDE_IMAGE, PROOF_ROUTE, type ProjectOrder, requestChangesBody, secretBody, type Pathways, type PathwaysErrorKind } from "./contract.ts";
 import { projectIssues, pathwaysAhead, pathwaysMap, linkPathwaysDecisions, attachPathwaysPreflight, draftPathwaysDecision, summarizePathwaysRetro, pathwaysDecisionKey, submitPathwaysDecision, mapPathwaysLimited, selectPathwaysMap, type PathwaysCard, type PathwaysIssue } from "./core/pathways.ts";
 import { collectPathwaysProofRecords, reducePathwaysPr, reducePathwaysProof, reducePathwaysWaitLane } from "./core/pathways-pr.ts";
 import { createPathwaysSnapshots, type PathwaysSnapshot, type PathwaysView } from "./core/pathways-snapshot.ts";
@@ -16,7 +17,8 @@ import { type DeliverPlace, type OutputPlace, type ProofInput, SCOPING_SUMMARY_M
 import { inboxToolResult as ok, NUDGE_RE } from "./core/batch-inbox.ts";
 import { deliverBlocks, deliverPoints, fromJson, inputBlocksSchema, lessTextRefusal, looksLikeCode } from "./blocks.ts";
 import { CARD_CAPS, DELIVER_BUDGET, deliverBudgetRefusal } from "./core/caps.ts";
-import { ignoredTopLevelUpdate, statusParams, statusLine } from "./core/status.ts";
+import { ignoredTopLevelUpdate, planOf, statusParams, statusLine } from "./core/status.ts";
+import { SHIPPED_DAYS } from "./core/work-board.ts";
 import { type DirectImage, MAX_IMAGE_BYTES, imageInput, safeName, sniff } from "./core/direct-images.ts";
 import { checkAnswers, toQuestions } from "./interactions.ts";
 import { BB, type ChangeNotice, KNOWN_TABLES } from "./change-notice.ts";
@@ -50,6 +52,7 @@ import {
   cosImageBody,
   directSeenBody,
   priorityBody,
+  type Plans,
   type Projects,
   deferBody,
   type NeedsYou,
@@ -136,7 +139,7 @@ import { baseBranchOf, EXEMPT_NOTE, remoteBase, remoteBranchFor, worktreeVerdict
 import { DEFAULT_CONFIG_PATH as DEFAULT_CLOUD_CONFIG } from "./cloud/core/config.ts";
 import { type ChildLevel, type NotifySaved, SAVED_KEY as NOTIFY_SAVED, serialReconcile } from "./core/notify-only.ts";
 
-import { agentOwnerAction, changeOwnerAction, ownerActionParams, ownerActions } from "./core/owner-actions.ts";
+import { agentOwnerAction, ownerActionParams, ownerActions } from "./core/owner-actions.ts";
 
 const TOOLS_BY_ROLE: Record<Role, string[]> = {
   thread: ["orch_owner_action", "orch_ask", "orch_ack", "orch_send", "orch_inbox", "orch_report", "orch_output"],
@@ -211,6 +214,7 @@ export default async function plugin(bb: BbPluginApi) {
     activityRetentionDays: { type: "number", label: "Delete activity-log entries (the project pages' history) older than (days); 0 = keep forever", default: 0 },
     linearWorkspace: { type: "string", label: "Linear workspace (the slug in linear.app/<slug>): Linear ids in the Projects tab link to their issues. Empty: they stay plain text", default: "" },
     linearTeams: { type: "string", label: "Linear team keys that link, comma-separated (empty: every key). Ids of other teams, and look-alikes such as model names, stay plain text", default: "" },
+    showBoard: { type: "boolean", label: "Show the board", default: false },
     hiddenTabs: { type: "string", label: "Pages to hide, comma-separated (ids or labels, e.g. gameboy, rules, activity). Multiplayer and CodeRabbit hide their section in Reviews. The four main pages and How it works stay available. needs-you and deliverables do nothing: Home's Needs you and Delivered filters never hide", default: "" },
     pageBackground: { type: "string", label: "Page background", description: "What fills the Orchestrator page behind its cards. Empty (the default): see-through, so bb's Ambient background shows behind it. theme: bb's own background colour. Anything else: one CSS colour, such as #1f2937, slategray, oklch(0.95 0.02 250) or a color-mix() of colours. Anything that is not one colour is ignored, and so are inherit, initial, unset, revert and var(), env() or attr().", default: "" },
     contentWidth: { type: "string", label: "Content width", description: "How wide the page's centred columns may grow (Projects, Scope and Deliverables in a narrow pane, and the chat column). Empty (the default): each keeps its own cap (Projects 1000 px, Scope 800 px, Deliverables 768 px, chat 760 px). full (or 100%): the whole pane. A percentage from 10% to 100%, such as 80%: that share of the pane. A width in px from 320 to 10000, such as 1400 or 1400px: at most that wide. Anything else is ignored. A phone keeps the default.", default: "" },
@@ -502,6 +506,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.background.service("memory", {
     async start(signal) {
       derived = new DerivedTables(engine.changePrints(), (name, e) => bb.log.warn(`change print ${name}: ${String(e)}`));
+      engine.reconcileStatusAsks();
       announcing = true;
       loop.start();
       changed(EVERYTHING);
@@ -2259,6 +2264,7 @@ export default async function plugin(bb: BbPluginApi) {
     question: d.ask?.question ?? d.request.question,
     context: d.ask?.context ?? d.request.context,
     options: (d.ask?.options ?? d.request.options).map((o, i) => ({ id: o.id, label: o.label, detail: o.detail, recommended: o.recommended ?? i === 0 })),
+    statusAsk: !!d.orchestrator.status_ask,
     allowText: d.ask?.allow_text ?? true,
     askedAt: d.ask?.at ?? d.created_at,
     escalated: d.orchestrator.triage.escalated_at !== null,
@@ -2342,6 +2348,7 @@ export default async function plugin(bb: BbPluginApi) {
         cosTitle: cosTitleOf(cfg.cosTitle),
         linearWorkspace: cfg.linearWorkspace.trim(),
         linearTeams: cfg.linearTeams.split(",").map((t) => t.trim()).filter(Boolean),
+        showBoard: cfg.showBoard,
         hiddenTabs: cfg.hiddenTabs.split(",").map((t) => t.trim().toLowerCase()).filter(Boolean),
         pageBackground: pageBackground(cfg.pageBackground),
         contentWidth: contentWidth(cfg.contentWidth),
@@ -2419,8 +2426,12 @@ export default async function plugin(bb: BbPluginApi) {
       const prs = engine.knownPrs();
       const handedOff = engine.handedOffPrs();
       const assigned = engine.personaAssignments();
-      return engine.projects().map((p) => {
+      const statuses = engine.leadStatuses();
+      const projects = engine.projects();
+      const trails = projectTrails(db, projects.filter(p => !p.archivedAt).map(p => p.slug));
+      return projects.map((p) => {
         const lead = agents.find((a) => a.role === "lead" && a.project === p.slug && a.status !== "archived");
+        const status = statuses.get(p.slug) ?? null;
         return {
           slug: p.slug,
           priority: p.priority,
@@ -2432,8 +2443,9 @@ export default async function plugin(bb: BbPluginApi) {
           monType: engine.accentType(p.slug),
           threads: agents.filter((a) => a.role === "thread" && a.project === p.slug).length,
           openPlans: engine.openPlans(p.slug),
-          status: engine.leadStatus(p.slug),
+          status,
           summary: summaries.get(p.slug) ?? null,
+          trail: trails.get(p.slug) ?? [],
           direct: direct.get(p.slug) ?? null,
           prs: prs.filter((x) => x.project === p.slug).map(({ project: _, ...x }) => x),
           handedOff: handedOff.get(p.slug) ?? [],
@@ -2674,6 +2686,14 @@ export default async function plugin(bb: BbPluginApi) {
     async boardSince(input) {
       return sinceRead(db, engine, await boardSince.cache(), cfg.githubLogin, input);
     },
+    plans(): Plans {
+      const statuses = engine.leadStatuses();
+      const cols = engine.taskColumns([...statuses.values()].flatMap((s) => s.steps.flatMap((x) => (x.id ? [x.id] : []))));
+      return [...statuses].map(([slug, s]) => ({ slug, at: s.updatedAt, plan: planOf(s, (id) => cols.get(id) ?? null) }));
+    },
+    boardShipped({ since, project, zone, before, limit }) {
+      return engine.boardShipped({ since, project: project ?? null, before: before ?? null, limit, days: (now) => shippedDays(zone, now) });
+    },
     viewPrefs() {
       return withPrefs((prefs) => ({ next: prefs, result: viewPrefsSchema.parse(prefs) }));
     },
@@ -2803,11 +2823,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (!p) throw new EngineError("invalid", `preset ${b.preset} isn't offered now`);
     return engine.personDefer(b.id, b.rev, b.preset, p.until ? Date.parse(p.until) : null, b.via).rev;
   });
-  write(WRITES.ownerAction, ownerActionBody, (b) => {
-    const action = changeOwnerAction(db, b.id, b.rev, b.state, "owner", b.state === "withdrawn" ? "The owner marked this action as no longer needed." : "");
-    changed(["owner_actions"]);
-    return action.rev;
-  });
+  write(WRITES.ownerAction, ownerActionBody, (b) => engine.recordOwnerAction(b));
   write(WRITES.return, returnBody, (b) => engine.personReturn(b.id, b.rev).rev);
   write(WRITES.ruleAdd, ruleAddBody, (b) =>
     engine.addRule({ text: b.text, project: b.project || null, kinds: b.kinds, expiresAt: b.expiresInDays ? Date.now() + b.expiresInDays * 86_400_000 : null, source: b.source }).id,
@@ -2834,7 +2850,14 @@ export default async function plugin(bb: BbPluginApi) {
       return { next: { ...was, focus, looks: ensureLooks(was.looks, focus, now), rev }, result: { rev } };
     }
     const rev = was.rev + 1;
-    const next = "projectsView" in b ? { ...was, projectsView: b.projectsView, rev } : { ...was, boardFolds: { ...was.boardFolds, [b.board]: b.folded }, rev };
+    const next =
+      "projectsView" in b
+        ? { ...was, projectsView: b.projectsView, rev }
+        : "boardGroup" in b
+          ? { ...was, boardGroup: b.boardGroup, rev }
+          : "lanes" in b
+            ? { ...was, boardLanes: b.lanes, rev }
+            : { ...was, boardFolds: { ...was.boardFolds, [b.board]: b.folded }, rev };
     return { next, result: { rev } };
   }));
   write(WRITES.whatsLeftShown, z.object({ shown: z.string().max(2048) }).strict(), ({ shown }) => {
@@ -2902,6 +2925,7 @@ export default async function plugin(bb: BbPluginApi) {
   write(WRITES.scopeThread, scopeThreadBody, (b) => engine.ownerScopeThread(b.threadId, { task: b.task ?? null, name: b.name ?? null }).task.id);
   write(WRITES.unscopeThread, unscopeThreadBody, (b) => engine.ownerUnscopeThread(b.threadId)?.id ?? null);
   // Read-only, so bb's "local" auth guards it (a same-origin <img>/<video> sends no Origin); never HTML or SVG, nothing sniffed or run.
+  bb.http.route("GET", GUIDE_IMAGE, () => new Response(readFileSync(join(import.meta.dirname, GUIDE_IMAGE)), { headers: { "content-type": "image/png" } }));
   bb.http.route("GET", PROOF_ROUTE, async (c) => {
     let f: ReturnType<typeof engine.proofFile>;
     try {
@@ -4217,39 +4241,51 @@ function sleep(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
-function zonedWallTime(zone: string, now: number, dayOffset: number, hour: number): number {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", hour12: false })
-      .formatToParts(new Date(now))
-      .map((p) => [p.type, p.value]),
-  ) as Record<string, string>;
-  const guess = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day) + dayOffset, hour);
+/** Wall-clock times in one IANA zone (UTC when `zone` isn't one), its formatter built once for the request. */
+function zoneClock(zone: string) {
+  const parts = { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false } as const;
+  let wall: Intl.DateTimeFormat;
+  try {
+    wall = new Intl.DateTimeFormat("en-US", { timeZone: zone, ...parts });
+  } catch {
+    wall = new Intl.DateTimeFormat("en-US", { timeZone: "UTC", ...parts });
+  }
+  /** The zone's wall time at `ms`, written as if it were UTC. */
   const asZone = (ms: number) => {
-    const q = Object.fromEntries(
-      new Intl.DateTimeFormat("en-US", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false })
-        .formatToParts(new Date(ms))
-        .map((p) => [p.type, p.value]),
-    ) as Record<string, string>;
+    const q = Object.fromEntries(wall.formatToParts(new Date(ms)).map((p) => [p.type, p.value])) as Record<string, string>;
     return Date.UTC(Number(q.year), Number(q.month) - 1, Number(q.day), Number(q.hour) % 24, Number(q.minute));
   };
-  return guess - (asZone(guess) - guess);
+  /** The instant the zone's clock reads `hour`:00 on the day `dayOffset` days from `now`'s. */
+  const at = (now: number, dayOffset: number, hour: number) => {
+    const today = new Date(asZone(now));
+    const guess = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate() + dayOffset, hour);
+    const first = guess - (asZone(guess) - guess);
+    const firstWall = asZone(first);
+    if (firstWall === guess) return first;
+    const second = guess - (firstWall - first);
+    if (asZone(second) === guess) return second;
+    // The clocks skip this wall time: the first instant after the gap.
+    return Math.max(first, second);
+  };
+  return { zone: wall.resolvedOptions().timeZone, at, hour: (now: number) => new Date(asZone(now)).getUTCHours() };
+}
+
+/** The starts of the last SHIPPED_DAYS days in `zone` (UTC when it isn't one), oldest first. */
+export function shippedDays(zone: string, now: number): number[] {
+  const c = zoneClock(zone);
+  return Array.from({ length: SHIPPED_DAYS }, (_, i) => c.at(now, i - SHIPPED_DAYS + 1, 0));
 }
 
 export function presets(zone: string, now: number): Preset[] {
-  let z = zone;
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: z });
-  } catch {
-    z = "UTC";
-  }
-  const hourNow = Number(new Intl.DateTimeFormat("en-US", { timeZone: z, hour: "2-digit", hour12: false }).format(new Date(now))) % 24;
-  const fmt = (ms: number) => new Intl.DateTimeFormat("en-GB", { timeZone: z, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(ms));
+  const c = zoneClock(zone);
+  const label = new Intl.DateTimeFormat("en-GB", { timeZone: c.zone, weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  const fmt = (ms: number) => label.format(new Date(ms));
   const out: Preset[] = [{ id: "1h", label: "1 hour", until: new Date(now + 3600_000).toISOString() }];
-  if (hourNow < 17) {
-    const ev = zonedWallTime(z, now, 0, 18);
+  if (c.hour(now) < 17) {
+    const ev = c.at(now, 0, 18);
     out.push({ id: "evening", label: `This evening (${fmt(ev)})`, until: new Date(ev).toISOString() });
   }
-  const tm = zonedWallTime(z, now, 1, 9);
+  const tm = c.at(now, 1, 9);
   out.push({ id: "tomorrow", label: `Tomorrow (${fmt(tm)})`, until: new Date(tm).toISOString() });
   out.push({ id: "manual", label: "Until I bring it back", until: null });
   return out;

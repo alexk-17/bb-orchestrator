@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { Engine } from "../core/engine.ts";
 import { DAY_MS, prune } from "../core/retention.ts";
-import { statusParams } from "../core/status.ts";
+import { decodeStatus, statusParams } from "../core/status.ts";
 import type { BoardTask } from "../contract.ts";
 
 const T0 = Date.parse("2026-11-27T10:00:00Z");
@@ -425,4 +425,92 @@ test("a lead can file independent owner actions with status and later replace it
   s.publish([{ title: "Ship", state: "next" }]);
   const rows = s.db.prepare("SELECT key, state FROM owner_actions ORDER BY key").all();
   assert.deepEqual(rows.map((r) => [r.key, r.state]), [["demo-grant", "requested"], ["demo-login", "requested"]]);
+});
+
+test("a stored owner mark that isn't true reads as no status, so a later publish can't turn it into a card", () => {
+  const status = (ownerBlocker: unknown) => JSON.stringify({ goal: "Ship", steps: [{ id: "t-1", title: "Get access", state: "current", blocker: "needs the key", ownerBlocker }], waitingOn: { kind: "none", ref: null, label: null }, blockers: [], updatedAt: 1, by: "lead:kite-app" });
+  assert.equal(decodeStatus(status(true))?.steps[0]?.ownerBlocker, true);
+  for (const junk of ["false", false, 1]) assert.equal(decodeStatus(status(junk)), null, JSON.stringify(junk));
+});
+
+test("an addressed status ask keeps its card until cleared, including after an answer", () => {
+  const { e, lead, publish } = setup();
+  const update = { working_on: ["Planning"], needs: "Owner: which day should we reserve the studio?" };
+  const first = publish([], { update }).askCard!;
+  assert.equal(e.needsYou().cards[0]?.id, first.id);
+  assert.equal(e.decision(first.id)?.ask?.question, update.needs);
+  assert.equal(publish([], { update }).askCard?.id, first.id);
+  e.personAnswer(first.id, e.decision(first.id)!.rev, null, "Friday", "desktop");
+  e.reconcileStatusAsks();
+  assert.equal(publish([], { update }).askCard?.id, first.id);
+  const other = publish([], { update: { ...update, needs: "Owner: choose a time" } }).askCard!;
+  assert.notEqual(other.id, first.id);
+  e.publishStatus(lead, { update: null });
+  assert.deepEqual(e.needsYou().cards, []);
+  assert.ok(e.decision(other.id)?.withdrawn?.moot);
+});
+
+test("a negative update, another person's wait or an existing review stays off the status-card queue", () => {
+  const { e, lead, publish } = setup();
+  for (const needs of [
+    "Nothing from the owner right now",
+    "Nothing else from you",
+    "Nothing until the chairs arrive",
+    "No review needed",
+    "Until the checks settle",
+    "The reviewer to merge the fix",
+  ]) {
+    publish([], { update: { working_on: ["Testing"], needs } });
+    assert.deepEqual(e.needsYou().cards, []);
+  }
+  publish([], { update: { working_on: ["Testing"], needs: "Owner: choose the window" } });
+  const d = e.needsYou().cards[0]!;
+  e.personAnswer(d.id, d.rev, "dismiss", "Ask the facilitator", "desktop");
+  assert.equal(e.decision(d.id)?.withdrawn?.moot, true);
+  assert.match(e.decision(d.id)!.withdrawn!.reason, /Ask the facilitator/);
+  assert.ok(e.items(30).some((item) => item.recipient === lead.address && item.ref === d.id && item.body.includes("Ask the facilitator")));
+  assert.deepEqual(e.publishStatus(lead, {}).askCard?.id, d.id);
+});
+
+test("an existing review holds the owner's request without a second card", () => {
+  const { e, lead, publish } = setup();
+  e.deliver(
+    lead,
+    { title: "Setup guide", summary: "Ready to read", proof: [{ kind: "link", caption: "Guide", url: "https://example.org/guide" }] },
+    { roots: [] },
+  );
+  publish([], { waiting_on: { kind: "owner" }, update: { working_on: ["Wrote the guide"], needs: "Owner: look over the setup guide" } });
+  assert.equal(e.needsYou().cards.length, 0);
+});
+
+test("an unrelated review never withdraws an already filed status ask", () => {
+  const { e, lead, publish } = setup();
+  const update = { working_on: ["Planning"], needs: "Owner: choose a day" };
+  const card = publish([], { update }).askCard!;
+  e.deliver(
+    lead,
+    { title: "Draft", summary: "For review", proof: [{ kind: "link", caption: "Draft", url: "https://example.org/draft" }] },
+    { roots: [] },
+  );
+  assert.equal(publish([], { update }).askCard?.id, card.id);
+  assert.equal(e.decision(card.id)?.state, "asked");
+});
+
+test("the direct reply and its acknowledgement belong to the same status card", () => {
+  const { e, lead, publish, at } = setup();
+  const card = publish([], { update: { working_on: ["Planning"], needs: "Owner: choose a day" } }).askCard!;
+  const answered = e.personAnswer(card.id, e.decision(card.id)!.rev, null, "Friday", "desktop");
+  const message = e.items(30).find((item) => item.id === answered.answer!.source)!;
+  assert.equal(message.kind, "owner.message");
+  assert.equal(message.about, "decision:" + card.id);
+  assert.ok(e.items(30).some((item) => item.recipient === "cos" && item.ref === message.id && !item.needsAck));
+  const when = { pr: "https://github.com/example/sample/pull/3", when: "green" };
+  const relay = e.send(lead, "cos", "The owner picked Friday", null, card.id);
+  for (const id of [card.id, message.id, relay.id]) {
+    assert.throws(() => e.ack(lead, id, "done", "Book it", when), /can.t be bound to a PR/);
+  }
+  at(1);
+  e.ack(lead, card.id, "done", "Friday is booked");
+  assert.equal(e.items(30).find((item) => item.id === message.id)?.state, "closed");
+  assert.equal(e.decision(card.id)?.ack?.note, "Friday is booked");
 });

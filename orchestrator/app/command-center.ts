@@ -2,8 +2,8 @@
 // JSX, so node --test checks it. One state word, the most pressing first; wait lines in plain words, ending with their
 // source; at most two of them, the lead's own first, then the longest live one; the rest folded into "+N more waits".
 // Rows are ordered by attention: needs you, blocked, the longest wait, moving, the rest.
-import type { AgentPersona, Projects, SummaryWait } from "../contract.ts";
-import { isStale, position } from "../core/status.ts";
+import type { AgentPersona, Plans, Projects, SummaryWait } from "../contract.ts";
+import { isStale, planOf, planWords, position } from "../core/status.ts";
 import { age, waitsOnOwner, type Lane } from "./lanes.ts";
 import { typeFamily } from "../mons.ts";
 
@@ -258,6 +258,16 @@ export function outOfDateLine(p: Project): string | null {
   return p.lead && p.heldAt === null ? "Status out of date: asked the lead to refresh" : "Status out of date";
 }
 
+/** Projects with each one's plan from the plans read; before it loads, readers fall back to the lead's ticks, and a plan built from another status than the one shown is dropped. */
+export function withPlans(projects: Projects | undefined, plans: Plans | undefined): Projects | undefined {
+  if (!projects || !plans) return projects;
+  const by = new Map(plans.map((p) => [p.slug, p]));
+  return projects.map((p) => {
+    const e = by.get(p.slug);
+    return { ...p, plan: e && e.at === p.status?.updatedAt ? e.plan : null };
+  });
+}
+
 /**
  * A quiet row's few words, never "no status from the lead": where its steps stand, then the
  * latest finished thing and its age, or since when the lead idles; a contradicted status says so, as on a full row.
@@ -266,8 +276,9 @@ export function quietLine(p: Project, now: number): string {
   if (p.archivedAt !== null) return `archived ${new Date(p.archivedAt).toLocaleDateString([], { day: "numeric", month: "short" })}`;
   if (!p.lead) return "no lead";
   const s = p.status;
-  const pos = s ? position(s) : null;
-  const step = !s || !pos ? null : pos.kind === "done" ? (pos.total === 1 ? "the step is done" : `all ${pos.total} steps done`) : pos.kind === "none" ? s.goal : `step ${pos.at} of ${pos.total}: ${pos.title}`;
+  const plan = s ? (p.plan ?? planOf(s, () => null)) : null;
+  const words = plan ? planWords(plan) : "";
+  const step = !s || !plan ? null : !plan.total ? s.goal : plan.current && plan.done < plan.total ? `${words}: ${plan.current.title}` : words.replace(/^./, (c) => c.toLowerCase());
   const parts = [step, quietWords(p, now), outOfDateLine(p)?.replace(/^Status/, "status")].filter((x): x is string => !!x && x !== "idle");
   return parts.join(" · ") || "idle";
 }

@@ -11,6 +11,44 @@ import type { OwnerAction } from "../contract.ts";
 const lead = { role: "lead", project: "demo", address: "lead:demo" } as Agent;
 const request = { human_only: "owner_permission", op: "request", key: "demo-preview-access", title: "Grant access to the demo preview" } as const;
 
+for (const role of ["lead", "cos"] as const) {
+  test(`owner replies replace the note and reach the asking ${role} once per revision`, () => {
+    const db = new DatabaseSync(":memory:");
+    const engine = new Engine(db, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror() {}, changed() {}, log() {} });
+    const requester = engine.register("requester", role, role === "lead" ? "demo" : null);
+    agentOwnerAction(db, requester, { ...request, project: "demo", manual: "The owner can confirm the date" });
+    const list = () => agentOwnerAction(db, requester, { op: "list", project: "demo" });
+    const [row] = ownerActions(db);
+    const target = { id: row!.id, rev: row!.rev };
+    const messages = () => engine.items(20).filter(item => item.ref === target.id);
+    engine.recordOwnerAction({ ...target, state: "reply", note: "Friday" });
+    assert.deepEqual(list(), [{ ...row, state: "requested", note: "Friday", rev: 1, updated: ownerActions(db)[0]!.updated }]);
+    assert.throws(() => engine.recordOwnerAction({ ...target, state: "done", note: "Stale" }), /changed/);
+    assert.deepEqual(messages().map(m => [m.recipient, m.body]), [[requester.address, `The owner replied to “${row!.title}”.\nFriday`]]);
+    engine.recordOwnerAction({ ...target, rev: 1, state: "reply", note: "Monday" });
+    assert.equal(ownerActions(db)[0]!.note, "Monday");
+    engine.recordOwnerAction({ ...target, rev: 2, state: "done", note: "Monday at noon" });
+    const done = ownerActions(db)[0]!;
+    assert.deepEqual([done.state, done.note, done.rev], ["done", "Monday at noon", 3]);
+    assert.equal(messages().length, 3);
+    assert.deepEqual(messages().filter(m => m.body.includes("Monday at noon")).map(m => [m.recipient, m.body]),
+      [[requester.address, `The owner marked done “${row!.title}”.\nMonday at noon`]]);
+    assert.throws(() => engine.recordOwnerAction({ ...target, rev: 3, state: "reply", note: "Late" }), /reopen/);
+  });
+}
+
+test("a paste action rejects both reply buttons before storing the note or messaging the requester", () => {
+  const db = new DatabaseSync(":memory:");
+  const engine = new Engine(db, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror() {}, changed() {}, log() {} });
+  agentOwnerAction(db, lead, { ...request, action: { kind: "paste", name: "Access code" } });
+  const [row] = ownerActions(db);
+  for (const state of ["reply", "done"] as const) {
+    assert.throws(() => engine.recordOwnerAction({ id: row!.id, rev: 0, state, note: "example" }), /Secrets form/);
+  }
+  assert.deepEqual(ownerActions(db), [row]);
+  assert.equal(engine.items(20).length, 0);
+});
+
 test("owner commitments survive agent takeover, return, completion, and request retries", () => {
   const db = new DatabaseSync(":memory:") as unknown as Db;
   migrate(db);

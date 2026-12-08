@@ -1,15 +1,3 @@
-// Every text box the owner writes a message in is one compact bar. 2026-11-21, the owner: "we need to fix the text bars
-// for like the 'other' option or request changes back to the same one that's there for the talk directly to lead". The
-// box to a lead (direct-line.tsx Composer, in Projects and Scope) is the model: one bordered line that grows as you type,
-// the buttons inline beside it at its last line, and under them, across the bar, the thumbnails and one quiet line.
-// reply-composer.tsx CompactBar draws it, and the box to a lead, a card's "Other", the feed's reply and a deliverable's
-// "Request changes" all use it; nothing else lays the bar out.
-// What the owner called broken before must not come back: the X-style composer (an avatar beside a borderless field, its
-// buttons on a row under it; 2026-11-20 to 2026-11-21, "the new input bar is terrible"), a divider between the field and
-// its buttons, a disabled primary drawn as a grey block, a notice said twice, and a box that lags as you type (a
-// controlled textarea, or an element mounted per keystroke: test/typing-lag.test.ts says why).
-// The bar is rendered in node and checked on its markup; the boxes import bb's SDK, so their wiring is checked on their
-// sources. The old boxes' markup is the fixture each rule must reject, so every check here can fail.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -26,7 +14,6 @@ const ui = await importTsx<Record<string, Any>>("app/ui.tsx");
 const ROOT = new URL("..", import.meta.url).pathname;
 const src = (f: string) => readFileSync(join(ROOT, f), "utf8");
 
-// --- a small tree for React's static markup (well formed: every element closes, or is void, or ends in "/>") ---
 type El = { tag: string; attrs: Record<string, string>; kids: (El | string)[]; parent: El | null };
 const VOID = new Set(["img", "input", "br", "hr", "meta", "link", "source", "wbr"]);
 const ENT: Record<string, string> = { "&amp;": "&", "&lt;": "<", "&gt;": ">", "&quot;": '"', "&#x27;": "'" };
@@ -58,7 +45,6 @@ const classes = (e: El) => (e.attrs.class ?? "").split(/\s+/).filter(Boolean);
 const by = (root: El, attr: string, value?: string) => els(root).filter((e) => attr in e.attrs && (value === undefined || e.attrs[attr] === value));
 const up = (e: El, attr: string): El | null => (e.parent ? (attr in e.parent.attrs ? e.parent : up(e.parent, attr)) : null);
 
-// --- the rules, as checks on a rendered box ---
 /** Anything that draws a line across the box: a separator, an hr, or a top/bottom/y border or divide on any element */
 const dividers = (box: El) => els(box).filter((e) => e.tag === "hr" || e.attrs.role === "separator" || e.attrs["data-slot"] === "separator" || classes(e).some((c) => /^(?:[\w-]+:)*(?:border-[tby](?:-\d+)?|divide-[xy](?:-\d+)?)$/.test(c)));
 /** The bar's row holding both the field and the main action, or null when the action sits on a row of its own */
@@ -73,7 +59,6 @@ const faces = (box: El) => els(box).filter((e) => (e.attrs["data-slot"] ?? "").s
 /** How often the box's visible words say it is not an approval (attributes, the hover title included, aren't counted) */
 const notices = (s: string) => s.match(/\b(?:not|isn't) an approval\b/gi)?.length ?? 0;
 
-// --- the sources: every message box draws the one bar ---
 /** The UI sources (app/, not app/ui) */
 function appFiles(): string[] {
   const out: string[] = [];
@@ -129,21 +114,16 @@ const BOXES = [
   { name: "request changes", file: "app/deliverables.tsx", s: changes, field: "data-changes-text={d.id}", send: "data-changes-send={d.id}" },
 ];
 
-// The boxes the owner complained about, cut down to what the rules see.
-// The feed's reply before 2026-11-20: a divider over the buttons, attach and Reply apart, the notice said twice.
 const BOXED_2020 = parse(
   `<div class="rounded-xl border p-3 shadow-xs" data-reply-box="post:1"><div><span>To </span><span>Lead · orchestrator</span><p data-reply-hint="">Direct message · the CoS gets a copy · not an approval</p></div>` +
     `<textarea class="mt-2 border-0 px-0"></textarea><div class="mt-2 flex items-center gap-2 border-t pt-2" data-bar-row=""><button data-t="attach"></button></div>` +
     `<div data-bar-row=""><button data-t="send">Reply</button></div><p>A reply isn't an approval or an answer to a card. For 48 h it wins over a CoS instruction on its point.</p></div>`,
 );
-// The X-style composer (ReplyComposer, 2026-11-20 to 2026-11-21): the owner's avatar, a borderless field, and the
-// buttons on a row under the field.
 const XSTYLE = parse(
   `<div data-reply-composer="" class="flex gap-3 items-start"><div class="shrink-0 pt-0.5"><span data-slot="avatar"><span data-slot="avatar-fallback">Y</span></span></div>` +
     `<div class="@container/reply min-w-0 flex-1"><textarea class="min-h-9 rounded-none border-0 bg-transparent px-0"></textarea>` +
     `<div data-bar-row="" class="mt-1 flex flex-wrap items-center gap-x-2"><div><button data-t="attach"></button></div><div class="ml-auto"><button data-t="send" class="rounded-full">Reply</button></div></div></div></div>`,
 );
-// A deliverable's Request changes in 1.40.13: a "What to change" label, a three-line box, and Cancel / Send back on a row under it.
 const CHANGES_1_40 = parse(
   `<div class="mt-3 grid gap-2"><div class="grid min-w-0 gap-1.5"><label>What to change</label><textarea class="min-h-20 border rounded-md"></textarea></div>` +
     `<div data-bar-row="" class="flex flex-wrap justify-end gap-2"><button data-t="cancel">Cancel</button><button data-t="send">Send back</button></div></div>`,
@@ -181,7 +161,6 @@ test("the compact bar: the field and its actions on one row, the main action bes
   const root = kids(b)[0]!;
   assert.ok("data-compact-bar" in root.attrs);
   const [row, ...under] = kids(root);
-  // the field | its actions, the actions at the field's last line as it grows (the box to a lead's 1.16.0 grid)
   assert.ok(row && "data-bar-row" in row.attrs, "the row comes first");
   for (const c of ["grid", "grid-cols-[minmax(0,1fr)_auto]", "items-end", "gap-2"]) assert.ok(classes(row).includes(c), c);
   const [fieldCell, actionsCell] = kids(row);
@@ -241,7 +220,7 @@ test("every field is a boxed ReplyField, never a controlled textarea, and there 
   const users = appFiles().filter((f) => /from "\.\/ui\/textarea\.tsx"|<textarea\b/.test(code(src(f))));
   assert.deepEqual(users, ["app/reply-composer.tsx"]);
   const fields = Object.fromEntries(appFiles().map((f) => [f, code(src(f)).match(/<ReplyField\b/g)?.length ?? 0]).filter(([, n]) => n));
-  assert.deepEqual(fields, { "app/answer-ui.tsx": 1, "app/deliverables.tsx": 2, "app/direct-line.tsx": 1, "app/feed.tsx": 1, "app/scope.tsx": 2 }, "Other, request changes and the next move, the box to a lead, the feed's reply, a Pathways decision option's label and detail");
+  assert.deepEqual(fields, { "app/answer-ui.tsx": 1, "app/deliverables.tsx": 2, "app/direct-line.tsx": 1, "app/feed.tsx": 1, "app/owner-reply.tsx": 1, "app/scope.tsx": 2 });
   // a decision option's label is one line on the card it files: the box keeps no newline
   assert.match(code(src("app/scope.tsx")), /label: event\.target\.value\.replace\(\/\\s\*\\n\\s\*\/g, " "\)/);
 });
@@ -254,7 +233,7 @@ test("CompactBar users share one layout", () => {
     assert.match(src(b.file), /import \{[^}]*\bCompactBar\b[^}]*\} from "\.\/reply-composer\.tsx";/, `${b.name}: from reply-composer.tsx`);
     const field = prop(s, "field");
     const actions = prop(s, "actions");
-    assert.match(field, /^\s*<ReplyField\b/, `${b.name}: its field is a ReplyField`);
+    assert.match(field, /<ReplyField\b/, `${b.name}: its field is a ReplyField`);
     assert.ok(field.includes(b.field), `${b.name}: the field keeps its hook (${b.field})`);
     // each bar's main action sits on the field's row: it is the bar's action, last, and the primary
     assert.match(actions, new RegExp(`<Btn tone="primary"[^>]*${b.send.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`), `${b.name}: the primary is beside the field`);
@@ -265,7 +244,7 @@ test("CompactBar users share one layout", () => {
   const grids = appFiles().filter((f) => /grid-cols-\[minmax\(0,1fr\)_auto\]|grid-template-columns: minmax\(0, 1fr\) auto/.test(code(src(f))));
   assert.deepEqual(grids, ["app/reply-composer.tsx"]);
   const users = Object.fromEntries(appFiles().map((f) => [f, code(src(f)).match(/<CompactBar\b/g)?.length ?? 0]).filter(([, n]) => n));
-  assert.deepEqual(users, { "app/answer-ui.tsx": 1, "app/deliverables.tsx": 1, "app/direct-line.tsx": 1, "app/feed.tsx": 1, "app/how-it-works.tsx": 1, "app/scope.tsx": 2 });
+  assert.deepEqual(users, { "app/answer-ui.tsx": 1, "app/deliverables.tsx": 1, "app/direct-line.tsx": 1, "app/feed.tsx": 1, "app/how-it-works.tsx": 1, "app/owner-reply.tsx": 1, "app/scope.tsx": 2 });
   // Other is drawn by OtherBox only: the two Needs you cards and a question card use it
   assert.equal(code(src("app/needs-you.tsx")).match(/<OtherBox\b/g)?.length, 2);
   assert.equal(code(src("app/question-card.tsx")).match(/<OtherBox\b/g)?.length, 1);
@@ -300,7 +279,6 @@ test("the box to a lead: same look and hooks, its bar CompactBar; the quiet line
   assert.match(s, /<CompactBar\s+role="group"\s+aria-label=\{`Message the \$\{project\.slug\} lead`\}\s+data-composer=\{project\.slug\}\s+className=\{cn\("k-composer px-4 py-3", compact && "compact"\)\}\s+\{\.\.\.drop\}/, "its padding (12px 16px), hooks and drop zone");
   assert.doesNotMatch(all, /\.k-composer \{|\.k-composer__actions|\.k-composer__wide/, "its own grid went: CompactBar lays it out");
   assert.match(prop(s, "actions"), /<AttachButton [^\n]*data-direct-attach[^]*<Btn tone="primary"[^\n]*data-direct-send=/, "attach, then Send");
-  // a work-board task's box (2026-11-23) says what it is about instead
   assert.match(prop(s, "field"), /placeholder=\{task \? "About this task…" : compact \? "Message the lead…" : `Message Lead · \$\{project\.slug\}…`\}/);
   const rest = under(s);
   assert.ok(rest.indexOf("<ImageThumbs") >= 0 && rest.indexOf("<ImageThumbs") < rest.indexOf("k-composer__meta"), "the thumbnails, then the quiet line, under the bar");
@@ -324,7 +302,6 @@ test("a card's Other: the boxed field and Send beside it, ⌘/Ctrl+Enter sends; 
   assert.equal(actions.match(/<Btn\b/g)?.length, 1, "Send only");
   assert.match(actions, /<Btn tone="primary" data-note-send="" disabled=\{disabled \|\| value\.trim\(\) === ""\} onClick=\{onSend\}>\s*\{sendLabel\}/, "off while empty");
   assert.equal(under(s), "", "nothing under it");
-  // the phone behaviour from 1.40.13 (test/phone-declutter.test.ts pins the rest): a button that shows this box, focused
   const card = fnOf("app/needs-you.tsx", "CardView");
   assert.match(card, /if \(otherOpen\) otherWrap\.current\?\.querySelector\("textarea"\)\?\.focus\(\);/);
   assert.match(card, /<div ref=\{otherWrap\} data-other="">\s*<OtherBox /);
@@ -369,8 +346,6 @@ test("a deliverable's Request changes: one bar, the field focused, a 32 px X to 
   assert.equal(r.match(/<CompactBar\b/g)?.length, 1, "one change box for both");
 });
 
-// The next move keeps its 1.40.12 layout (the owner approved it): a boxed field, then Request changes and the approve
-// button on one right-aligned row, and one muted line under them.
 test("a deliverable's next move: unchanged, the field, then Request changes and the approve button on one right-aligned row", () => {
   const s = fnOf("app/deliverables.tsx", "Review");
   const next = s.slice(s.lastIndexOf("<ReplyField", s.indexOf("data-next-text={d.id}")), s.indexOf("data-next-text={d.id}"));

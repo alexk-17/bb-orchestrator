@@ -403,7 +403,11 @@ function useWhole(d: Deliverable): Deliverable | null {
   const data = useCardRead(d.id, need);
   const whole = need ? (data ?? wholeSeen.get(d.id) ?? null) : d;
   if (whole) wholeSeen.set(d.id, whole);
-  return useMemo(() => (!need || !whole ? whole : { ...whole, ...d, revisions: whole.revisions }), [need, whole, d]);
+  return useMemo(() => {
+    if (!need || !whole) return whole;
+    if (d.state === "review" && !whole.revisions.some((r) => r.rev === d.rev)) return null;
+    return { ...whole, ...d, revisions: whole.revisions };
+  }, [need, whole, d]);
 }
 
 /** A card while its deliverable loads whole: its head as it will be, the body held by skeletons. */

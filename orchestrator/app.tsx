@@ -1,3 +1,4 @@
+import { ownerQueue, projectReviews } from "./app/owner-queue.ts";
 // Orchestrator, the app: one destination in bb's navigation with views at sub-paths: Home (the default, the feed), Deliverables, Needs you,
 // Projects (each project with its own page), Board and Rules. Reads go over RPC (contract.ts); the owner's writes are plain POSTs through one page gate
 // (app/store.ts). The server publishes CHANGED_CHANNEL on every change, and the reads refetch on it: Needs you and the
@@ -18,6 +19,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, u
 import type { ExperimentalBadge, PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 import { definePluginApp, experimental_useRpcQuery, useBbNavigate, useRealtime } from "@get-bb/plugin-sdk/app";
 import { CHANGED_CHANNEL, rpcContract } from "./contract.ts";
+import { withPlans } from "./app/command-center.ts";
 import { touches } from "./change-notice.ts";
 import { DEFAULT_IDENTITY, IdentityContext } from "./app/identity.ts";
 import { CosChat } from "./app/cos-chat.tsx";
@@ -32,7 +34,7 @@ import { DeliverablesView, inReview, inScope } from "./app/deliverables.tsx";
 import { expand } from "./app/deliverable-data.ts";
 import { ReviewsView } from "./app/reviews.tsx";
 import { ReviewQueueView } from "./app/review-queue.tsx";
-import { ownerCounts, ownerCountsLabel, scopeEntryOf } from "./app/kit.ts";
+import { scopeEntryOf } from "./app/kit.ts";
 import { pointerPressed } from "./app/store.ts";
 import { beside, besideOf, close, dock, dropAt, findPane, fits, fitSizes, land, panes, parse, setRoute, setSizes, single, split, type Edge, type Layout } from "./app/layout.ts";
 import { dragFrom } from "./app/drag.ts";
@@ -108,29 +110,20 @@ function useScope() {
 // one in flight: while the page is mounted its refetch serves the badge too, so each goes to the server once.
 let pagesMounted = 0;
 
-/** The rail badge: only the owner's items (cards + interactions, deliverables in review, and the Scope tab's cards), null at 0. */
 function useOrchestratorBadge(): ExperimentalBadge | null {
   const q = useNeedsYou();
-  const dq = useDeliverables();
-  const sq = useScope();
   const refetch = useRef(q.refetch);
   refetch.current = q.refetch;
-  const drefetch = useRef(dq.refetch);
-  drefetch.current = dq.refetch;
-  const srefetch = useRef(sq.refetch);
-  srefetch.current = sq.refetch;
   // live while the page is hidden too: the owner watches this badge from bb's other pages (change-listener.ts)
   useChangeNotice(
     useCallback((n: unknown) => {
       if (pagesMounted > 0) return;
       if (touches(n, "needsYou")) void refetch.current();
-      if (touches(n, "deliverables")) void drefetch.current();
-      if (touches(n, "scope")) void srefetch.current();
     }, []),
     { whileHidden: true },
   );
-  const c = ownerCounts(q.data, expand(dq.data), sq.data);
-  return c.total > 0 ? { count: c.total, label: ownerCountsLabel(c) } : null;
+  const count = ownerQueue(q.data).length;
+  return count ? { count, label: `${count} waiting on you` } : null;
 }
 
 const LAYOUT_KEY = "orchestrator.layout.v2";
@@ -350,7 +343,10 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const feed = experimental_useRpcQuery({ contract: rpcContract, method: "feed", input: { cursor: null, filter: "all" } });
   const setupVisible = shown.has("home") && feed.data?.posts.length === 0;
   const readProjects = shown.has("projects") || setupVisible;
-  const projects = experimental_useRpcQuery({ contract: rpcContract, method: "projects", input: null, enabled: readProjects });
+  const projectsRead = experimental_useRpcQuery({ contract: rpcContract, method: "projects", input: null, enabled: readProjects });
+  const plans = experimental_useRpcQuery({ contract: rpcContract, method: "plans", input: null, enabled: readProjects });
+  const projectsData = useMemo(() => withPlans(projectsRead.data, plans.data), [projectsRead.data, plans.data]);
+  const projects = useMemo(() => ({ ...projectsRead, data: projectsData }), [projectsRead, projectsData]);
   // the Projects tab's lanes read the agents too
   const agents = experimental_useRpcQuery({ contract: rpcContract, method: "agents", input: null, enabled: shown.has("projects") });
   const deliverables = useDeliverables();
@@ -397,15 +393,14 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   }, [feed.data, turnsIn, feedReads]);
   const cloud = experimental_useRpcQuery({ contract: pageContract, method: "cs.available", input: null, enabled: shown.has("cloud") });
   const cloudOn = cloud.data?.available === true;
-  // every count the page draws is a part of the rail badge's number (kit.ts ownerCounts), so they add up to it
-  const owner = ownerCounts(needs.data, deliverablesAll, scope.data);
-  const reviewCount = owner.delivered;
-  // what waits in the Scope tab, as it lists it: its open cards and its projects' scoping deliverables to review
-  const scopeWaiting = owner.scope;
-  const latest = useRef({ needs, board, projects, agents, shown, readProjects, deliverables, config, scope });
-  latest.current = { needs, board, projects, agents, shown, readProjects, deliverables, config, scope };
+  const queue = ownerQueue(needs.data);
+  const reviews = projectReviews(deliverablesAll);
+  const reviewCount = reviews.length;
+  const scopeWaiting = (scope.data?.projects ?? []).reduce((total, p) =>
+    total + p.cards.length + (deliverablesAll ?? []).filter(d => d.project === p.slug && d.scope && d.state === "review" && !d.board).length, 0);
+  const latest = useRef({ needs, board, projects, plans, agents, shown, readProjects, deliverables, config, scope });
+  latest.current = { needs, board, projects, plans, agents, shown, readProjects, deliverables, config, scope };
   // a change notice refetches the reads it touches (change-notice.ts); a write's own refresh (refetchAll) all of them
-  // the badge's reads (ownerCounts: Needs you, Delivered, Scope) stay live while the page is hidden, the rest wait for it
   const refetchBadge = useCallback((n: unknown) => {
     const l = latest.current;
     if (touches(n, "deliverables")) void l.deliverables.refetch();
@@ -417,6 +412,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     if (touches(n, "config")) void l.config.refetch();
     if (touches(n, "board")) void l.board.refetch();
     if (l.readProjects && touches(n, "projects")) void l.projects.refetch();
+    if (l.readProjects && touches(n, "plans")) void l.plans.refetch();
     if (l.shown.has("projects") && touches(n, "agents")) void l.agents.refetch();
   }, []);
   const refetchAll = useCallback(() => {
@@ -514,8 +510,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   });
   const views = visible.map((v) => ({ id: v.id, label: v.label }));
   // the nav's counts: Home's filters from the feed read, the rest as the tabs had them
-  const newCount = feed.data && feed.data.newCount > 0 ? (feed.data.newCount >= 50 ? "50+" : feed.data.newCount) : undefined;
-  const filterCounts = { all: newCount, needs: owner.needs || undefined, delivered: reviewCount || undefined, alerts: feed.data?.counts.alerts || undefined };
+  const filterCounts = { needs: queue.length || undefined, delivered: reviewCount || undefined, alerts: feed.data?.counts.alerts || undefined };
   const counts: Record<string, number | string | undefined> = {
     // what waits in its Scoping group (every unanswered card and deliverable to review, whole projects and tasks alike), else
     // a lead's note you haven't opened (PLAN 3.4); never a phone notification
@@ -757,12 +752,12 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
       case "home": {
         const filter = (route.params.filter ?? "all") as FeedFilter;
         return (
-          <FeedView
+          <FeedView ownerCount={queue.length}
             q={feed}
             filter={filter}
             item={route.params.item ?? null}
             onItem={(key) => to({ view: "home", path: [], params: { ...(route.params.filter ? { filter: route.params.filter } : {}), ...(key ? { item: key } : {}) } })}
-            body={filter === "needs" ? <NeedsYouView q={needs} refetchAll={refetchAll} mons={mons} threads={threads} accents={accents} /> : filter === "delivered" ? <DeliverablesView q={deliverables} refetchAll={refetchAll} files={route.params.files === "1"} /> : undefined}
+            body={filter === "needs" ? <NeedsYouView queue={queue} q={needs} refetchAll={refetchAll} mons={mons} threads={threads} accents={accents} /> : filter === "delivered" ? <DeliverablesView q={deliverables} refetchAll={refetchAll} files={route.params.files === "1"} /> : undefined}
             onItemOpen={onItemOpen(id)}
             width={width}
             agents={board.data?.agents}
@@ -781,7 +776,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
       case "chat":
         return <CosChat agents={board.data?.agents} width={width} />;
       case "projects":
-        return <ProjectsView q={projects} refetchAll={refetchAll} agents={board.data?.agents} moves={board.data?.moves} lanesFrom={agents.data} needs={needs.data} openCard={openCard} detail={route.path[0] ?? null} picked={route.params.open ?? null} onPick={(slug) => to({ view: "projects", path: [], params: slug ? { open: slug } : {} })} onDetail={(slug) => to({ view: "projects", path: slug ? [slug] : [], params: {} })} refs={refs} scope={scope} scopeOpen={route.params.scope ?? null} onScope={(key) => to({ view: "projects", path: [], params: key ? { scope: key } : {} })} pathwaysOpen={route.params.pathways === "1"} deliverables={deliverablesAll} mons={mons} accents={accents} board={route.params.board ? { project: route.params.in ?? null, task: route.params.task ?? null } : null} onBoard={(b, how) => to({ view: "projects", path: [], params: b ? { board: "1", ...(b.project ? { in: b.project } : {}), ...(b.task ? { task: b.task } : {}) } : {} }, how)} left={route.params.left === "1"} onLeft={(how) => to({ view: "projects", path: [], params: { left: "1" } }, how)} />;
+        return <ProjectsView queue={queue} reviews={reviews} showBoard={config.data?.showBoard === true} q={projects} refetchAll={refetchAll} agents={board.data?.agents} moves={board.data?.moves} lanesFrom={agents.data} needs={needs.data} needsFailed={!!needs.error} openCard={openCard} detail={route.path[0] ?? null} picked={route.params.open ?? null} onPick={(slug) => to({ view: "projects", path: [], params: slug ? { open: slug } : {} })} onDetail={(slug) => to({ view: "projects", path: slug ? [slug] : [], params: {} })} refs={refs} scope={scope} scopeOpen={route.params.scope ?? null} onScope={(key) => to({ view: "projects", path: [], params: key ? { scope: key } : {} })} pathwaysOpen={route.params.pathways === "1"} deliverables={deliverablesAll} mons={mons} accents={accents} board={route.params.board ? { project: route.params.in ?? null, task: route.params.task ?? null } : null} onBoard={(b, how) => to({ view: "projects", path: [], params: b ? { board: "1", ...(b.project ? { in: b.project } : {}), ...(b.task ? { task: b.task } : {}) } : {} }, how)} left={route.params.left === "1"} onLeft={(how) => to({ view: "projects", path: [], params: { left: "1" } }, how)} />;
       case "open-prs":
         return <ReviewsView shown={new Set(visible.map((v) => v.id))} multiplayer={() => <TeamBoards onOpen={(board) => to({ view: "multiplayer", path: [board], params: {} })} />} coderabbit={() => <ReviewQueueView />} />;
       case "multiplayer": {
@@ -868,7 +863,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
               onHintDone={hintDone}
             />
           </div>
-          {phoneNav ? <BottomBar nav={nav} view={focusedView} filter={focusedFilter ?? "all"} counts={{ needs: owner.needs, delivered: owner.delivered, projects: owner.scope }} onGo={go} onFilter={onFilter} /> : null}
+          {phoneNav ? <BottomBar nav={nav} view={focusedView} filter={focusedFilter ?? "all"} counts={{ needs: queue.length, delivered: reviewCount, projects: scopeWaiting }} onGo={go} onFilter={onFilter} /> : null}
         </div>
       </div>
     </div>

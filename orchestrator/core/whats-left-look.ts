@@ -34,7 +34,7 @@ type Receipt = { at: number; projects: [slug: string, since: number, version: nu
 export function snapshotLooks(prefs: KeptPrefs, projects: string[], at: number): Receipt {
   const entries: Receipt["projects"] = [];
   for (const slug of new Set(projects)) {
-    const look = prefs.looks[slug];
+    const look = Object.hasOwn(prefs.looks, slug) ? prefs.looks[slug] : undefined;
     if (look && prefs.focus.includes(slug)) entries.push([slug, cutoff(look, at), look.version]);
   }
   return { at, projects: entries };
@@ -64,7 +64,7 @@ export function shownLooks(prefs: KeptPrefs, receipt: Receipt, now: number) {
   if (receipt.at > now) return { looks, accepted: false };
   let accepted = true;
   for (const [slug, since, version] of receipt.projects) {
-    const was = prefs.looks[slug];
+    const was = Object.hasOwn(prefs.looks, slug) ? prefs.looks[slug] : undefined;
     if (!was || !prefs.focus.includes(slug) || was.version !== version || (since !== was.since && was.shownAt >= receipt.at)) {
       accepted = false;
       continue;

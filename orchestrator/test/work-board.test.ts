@@ -1108,3 +1108,38 @@ test("the settle's PR log read uses the PR partial index, not a scan of every ev
   assert.match(plan, /events_pr_ref_at/, plan);
   assert.doesNotMatch(plan, /SCAN events(?! USING)/, plan);
 });
+
+test("a shipped task stays on the board, whenever it shipped, while it still holds a review: marked done by the lead or moved by hand", () => {
+  const s = setup();
+  const [a, b, c] = s.publish([{ title: "Report", state: "current" }, { title: "Next", state: "next" }, { title: "Old", state: "next" }]).steps.map((x) => x.id!);
+  const d = s.e.deliver(s.lead, { title: "The report", summary: "Done.", proof, task: a }, place);
+  const byHand = s.e.deliver(s.lead, { title: "The other", summary: "Done.", proof, task: b }, place);
+  s.at(5);
+  s.publish([{ id: a, title: "Report", state: "done" }, { id: b, title: "Next", state: "current" }, { id: c, title: "Old", state: "done" }]);
+  s.e.boardMove(b, "shipped");
+  s.at(60);
+  const later = s.e.workBoard({ project: "demo", since: T0 + 30 * MIN }).projects[0]!;
+  assert.deepEqual(later.tasks.find((t) => t.id === a)?.deliverables.map((x) => x.id), [d.id], "marked done before the window, its review still waits");
+  assert.deepEqual(later.tasks.find((t) => t.id === b)?.deliverables.map((x) => x.id), [byHand.id], "moved to Shipped by hand, the same");
+  assert.equal(later.unfiled.deliverables.length, 0, "a filed review never shows as unfiled");
+  s.e.personApprove(d.id, 1, null);
+  const after = s.e.workBoard({ project: "demo", since: T0 + 30 * MIN }).projects[0]!;
+  assert.ok(!after.tasks.some((t) => t.id === a), "approved, the task leaves with its window");
+});
+
+test("the upgrade skips a damaged lead status instead of failing the plugin's start, and still seeds the healthy one beside it", () => {
+  const db = new DatabaseSync(":memory:");
+  const at = MIGRATIONS.findIndex((m) => m.startsWith("CREATE TABLE tasks ("));
+  db.exec(`CREATE TABLE _migrations (id INTEGER PRIMARY KEY)`);
+  MIGRATIONS.slice(0, at).forEach((sql, i) => {
+    db.exec(sql);
+    db.prepare(`INSERT INTO _migrations (id) VALUES (?)`).run(i);
+  });
+  const healthy = { goal: "g", steps: [{ title: "Now", state: "current" }], waitingOn: { kind: "none", ref: null, label: null }, blockers: [], updatedAt: 1, by: "lead:demo" };
+  const put = db.prepare(`INSERT INTO lead_status (project, address, thread_id, json, updated_at) VALUES (?, ?, 'T', ?, 1)`);
+  for (const slug of ["demo", "broken"]) db.prepare(`INSERT INTO projects (slug, created_at) VALUES (?, 1)`).run(slug);
+  put.run("demo", "lead:demo", JSON.stringify(healthy));
+  put.run("broken", "lead:broken", JSON.stringify({ ...healthy, steps: [null], by: "lead:broken" }));
+  migrate(db as never);
+  assert.deepEqual((db.prepare(`SELECT project, title FROM tasks`).all() as object[]).map((r) => ({ ...r })), [{ project: "demo", title: "Now" }]);
+});

@@ -8,7 +8,7 @@ import plugin from "../server.ts";
 import { Engine } from "../core/engine.ts";
 import { BB, DERIVED, KNOWN_TABLES, LIVE, NEXT_MOVES, OWNER_MAIL, READS, STATUS, touches, type ChangeRead, type DerivedTable } from "../change-notice.ts";
 import { statusParams } from "../core/status.ts";
-import { cardAnswer, FOCUS_CHANNEL, FOCUS_MAX, WRITES, type Feed, type NeedsYou, type ViewPrefs, type WhatsLeft } from "../contract.ts";
+import { cardAnswer, FOCUS_CHANNEL, FOCUS_MAX, rpcContract, WRITES, type Feed, type NeedsYou, type ViewPrefs, type WhatsLeft } from "../contract.ts";
 import { ChangeTables, DerivedTables, recordWrites } from "../core/write-log.ts";
 import { pr, seedBusy } from "./fixtures/busy-seed.ts";
 import { withinKinds } from "./fixtures/derived-sql.ts";
@@ -172,6 +172,7 @@ const INPUTS: Record<ChangeRead, unknown> = {
   needsYou: { zone: "UTC" },
   board: null,
   projects: null,
+  plans: null,
   agents: null,
   scope: null,
   deliverables: null,
@@ -188,6 +189,7 @@ const INPUTS: Record<ChangeRead, unknown> = {
   feedThread: null,
   workBoard: { since: 0, project: null },
   boardSince: { since: 0, project: null },
+  boardShipped: { since: 0, project: null, zone: "UTC" },
   viewPrefs: null,
   whatsLeft: { projects: ["kite-app"] },
 };
@@ -611,19 +613,19 @@ test("which change refetches which read", () => {
   assert.deepEqual(touched({ tables: [] }), ["projectBook"], "Delivered's file lists read again on each opening, not on every notice");
   assert.deepEqual(touched({ tables: ["outputs"] }), reads("outputs"));
   assert.deepEqual(touched({ tables: [STATUS] }), reads("needsYou", "board", "projects", "agents", "scope", "projectHistory", "workBoard", "whatsLeft"));
-  assert.deepEqual(touched({ tables: ["deliverables"] }), reads("projects", "scope", "deliverables", "deliverable", "deliverableIndex", "deliverableFolders", "feed", "feedThread", "workBoard", "boardSince"));
+  assert.deepEqual(touched({ tables: ["deliverables"] }), reads("projects", "scope", "deliverables", "deliverable", "deliverableIndex", "deliverableFolders", "feed", "feedThread", "workBoard", "boardSince", "boardShipped"));
   assert.deepEqual(touched({ tables: ["decisions"] }), reads("needsYou", "board", "projects", "scope", "projectHistory", "feed", "feedThread", "workBoard", "boardSince", "whatsLeft"), "an owner card on a PR is its wait");
   assert.deepEqual(touched({ tables: [BB] }), reads("needsYou", "agents", "scope", "feed"));
   assert.deepEqual(touched({ tables: ["items"] }), reads("board", "projects", "directHistory", "projectHistory", "feedLeftOut"), "mail: Delivered only on a next move's, the Feed's list only on the owner's");
   assert.deepEqual(touched({ tables: ["inbox_entries"] }), reads());
   assert.deepEqual(touched({ tables: [NEXT_MOVES] }), reads("deliverables", "deliverable"));
   assert.deepEqual(touched({ tables: [OWNER_MAIL] }), reads("feed", "feedThread"), "an open conversation shows the owner's mail too");
-  assert.deepEqual(touched({ tables: ["prs"] }), reads("needsYou", "board", "projects", "agents", "scope", "deliverables", "deliverable", "projectHistory", "workBoard", "boardSince", "whatsLeft"));
+  assert.deepEqual(touched({ tables: ["prs"] }), reads("needsYou", "board", "projects", "agents", "scope", "deliverables", "deliverable", "projectHistory", "workBoard", "boardSince", "boardShipped", "whatsLeft"));
   assert.deepEqual(touched({ tables: ["xp"] }), reads("board", "projects", "agents"), "Delivered shows a lead's persona, which no XP changes");
-  assert.deepEqual(touched({ tables: ["pr_readings"] }), reads("board", "workBoard", "boardSince", "whatsLeft"), "a PR read merged can ship a card off the board, and its count with it, and moves it to What's left's merged line");
-  assert.deepEqual(touched({ tables: ["tasks", "task_moves"] }), reads("workBoard", "boardSince", "whatsLeft"));
-  assert.deepEqual(touched({ tables: ["task_prs", "task_pr_owners"] }), reads("workBoard", "boardSince", "whatsLeft"));
-  assert.deepEqual(touched({ tables: ["task_moves"] }), reads("boardSince"));
+  assert.deepEqual(touched({ tables: ["pr_readings"] }), reads("board", "workBoard", "boardSince", "boardShipped", "whatsLeft"), "a PR read merged can ship a card off the board, and its count with it, and moves it to What's left's merged line");
+  assert.deepEqual(touched({ tables: ["tasks", "task_moves"] }), reads("plans", "workBoard", "boardSince", "boardShipped", "whatsLeft"), "a task's column moves its project's plan, not the whole Projects read");
+  assert.deepEqual(touched({ tables: ["task_prs", "task_pr_owners"] }), reads("workBoard", "boardSince", "boardShipped", "whatsLeft"));
+  assert.deepEqual(touched({ tables: ["task_moves"] }), reads("boardSince", "boardShipped"));
   assert.deepEqual(touched({ tables: [STATUS, LIVE] }), reads("needsYou", "board", "projects", "agents", "scope", "deliverables", "deliverable", "projectHistory", "feed", "feedThread", "workBoard", "whatsLeft"));
 });
 
@@ -727,6 +729,29 @@ test("the viewer's pick of Board and a board's folds are kept by the plugin and 
     assert.deepEqual(await again.read("viewPrefs"), { projectsView: null, boardFolds: {}, focus: [], rev: 0 }, "something unreadable is no choice, never an error");
   } finally {
     again.stop.abort();
+  }
+});
+
+test("the board's Group by and its open lane are kept per person beside the folds, and a junk value reads as no choice", async () => {
+  const kept = new Map<string, unknown>();
+  const kv = { get: async (k: string) => kept.get(k) ?? null, set: async (k: string, v: unknown) => void kept.set(k, structuredClone(v)), delete: async (k: string) => void kept.delete(k) };
+  const h = await host({ kv });
+  try {
+    await h.post(WRITES.viewPref, { board: "-", folded: ["shipped"] });
+    assert.deepEqual(await h.post(WRITES.viewPref, { boardGroup: "stage" }), { ok: true, result: { rev: 2 } });
+    assert.deepEqual(await h.post(WRITES.viewPref, { lanes: { open: "kite-app", quiet: true } }), { ok: true, result: { rev: 3 } });
+    const read = (await h.read("viewPrefs")) as ViewPrefs;
+    assert.deepEqual([read.boardGroup, read.boardLanes, read.boardFolds], ["stage", { open: "kite-app", quiet: true }, { "-": ["shipped"] }], "each save changes its own choice, never a board's folds");
+    assert.ok(!Object.keys((kept.get("viewPrefs") as { boardFolds: object }).boardFolds).includes("undefined"), "a Group by or lane save is never taken for a board's folds");
+    const long = `p${"-x".repeat(31)}a`;
+    assert.equal(long.length, 64, "folder discovery takes a slug up to 64 characters");
+    assert.deepEqual(await h.post(WRITES.viewPref, { lanes: { open: long, quiet: false } }), { ok: true, result: { rev: 4 } });
+    assert.equal(((await h.read("viewPrefs")) as ViewPrefs).boardLanes?.open, long, "the longest project slug's lane stays open");
+    kept.set("viewPrefs", { ...(kept.get("viewPrefs") as object), boardGroup: "grid", boardLanes: { open: 7 } });
+    const junk = (await h.read("viewPrefs")) as ViewPrefs;
+    assert.deepEqual([junk.boardGroup, junk.boardLanes, junk.boardFolds], [undefined, undefined, { "-": ["shipped"] }], "an unreadable choice is none, the rest stands");
+  } finally {
+    h.stop.abort();
   }
 });
 
@@ -1077,4 +1102,36 @@ test("a legacy ack and an owner dismissal retire the current recheck through the
   assert.ok(!closed.actions!.some(row => row.id === stale.id));
   assert.equal(closed.recentlyWithdrawn![0]?.actor, "owner");
   assert.match(closed.recentlyWithdrawn![0]!.note, /no longer needed/);
+});
+
+// A lead status is stored JSON a lead (or an old version) wrote; one damaged row must not take Projects or the board down
+// for every other project. Every reader treats it as no status.
+test("a damaged lead status reads as no status, and the healthy projects beside it still show on every read", async () => {
+  const h = await host();
+  const raw = h.raw as unknown as DatabaseSync;
+  const set = raw.prepare(`UPDATE lead_status SET json = ? WHERE project = ?`);
+  set.run(`{"goal":"Half wri`, "fjord-mobile");
+  set.run(JSON.stringify({ goal: "Ship", steps: null, waitingOn: { kind: "none", ref: null, label: null }, blockers: [], updatedAt: 1, by: "lead:pine-api" }), "pine-api");
+  set.run(JSON.stringify({ goal: "Ship", steps: [null], waitingOn: { kind: "none", ref: null, label: null }, blockers: [], updatedAt: 1, by: "lead:mesa-web" }), "mesa-web");
+  const healthy = JSON.parse((raw.prepare(`SELECT json FROM lead_status WHERE project = 'kite-app'`).get() as { json: string }).json);
+  set.run(JSON.stringify({ ...healthy, steps: [{ title: "Odd", state: "bogus" }] }), "harbor-docs");
+  set.run(JSON.stringify({ ...healthy, waits: [{ kind: "bogus", ref: null, label: null, who: null, since: 1 }] }), "otter-cli");
+  raw.prepare(`UPDATE projects SET archived_at = ? WHERE slug = 'mesa-web'`).run(Date.now());
+  for (const m of Object.keys(READS) as ChangeRead[]) {
+    const out = await h.read(m, inputOf(h, m));
+    const parsed = (rpcContract as unknown as Record<string, { output: { safeParse(v: unknown): { success: boolean; error?: unknown } } }>)[m]!.output.safeParse(out);
+    assert.ok(parsed.success, `${m} still reads and still matches its contract: ${String(parsed.error)}`);
+  }
+  const projects = (await h.read("projects", null)) as { slug: string; status: { goal: string } | null }[];
+  const bySlug = new Map(projects.map((p) => [p.slug, p]));
+  assert.equal(bySlug.get("kite-app")?.status?.goal, "Made-up goal 1", "the healthy project keeps its status");
+  for (const slug of ["fjord-mobile", "pine-api", "harbor-docs", "otter-cli"]) assert.equal(bySlug.get(slug)?.status, null, `${slug}'s damaged status reads as none`);
+  const plans = (await h.read("plans", null)) as { slug: string; plan: { total: number } }[];
+  assert.equal(plans.find((p) => p.slug === "kite-app")?.plan.total, 3);
+  assert.ok(!plans.some((p) => ["fjord-mobile", "pine-api", "mesa-web"].includes(p.slug)), "no plan from a damaged status");
+  const board = (await h.read("workBoard", INPUTS.workBoard)) as { projects: { slug: string; tasks: { step: unknown }[] }[] };
+  const kite = board.projects.find((p) => p.slug === "kite-app")!;
+  assert.ok(kite.tasks.some((t) => t.step !== null), "the healthy project's tasks keep their steps on the board");
+  assert.ok(board.projects.some((p) => p.slug === "fjord-mobile"), "the damaged project's tasks still show, without steps");
+  h.stop.abort();
 });

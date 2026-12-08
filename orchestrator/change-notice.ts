@@ -23,6 +23,7 @@ export const READS = {
   needsYou: ["owner_actions", "agents", STATUS, "decisions", "prs", BB],
   board: ["agents", STATUS, "board", "decisions", "events", "pr_readings", "prs", "projects", "role_moves", "rules", "waits", "xp", ...ITEMS],
   projects: ["agents", STATUS, "board", "decisions", "deliverables", "events", "handed_off_prs", "lead_status", "projects", "prs", "scoping_tasks", "spawns", "waits", "xp", ...ITEMS],
+  plans: ["lead_status", "tasks"],
   agents: ["agents", STATUS, "board", "projects", "prs", "scoping_tasks", "spawns", "xp", BB],
   scope: ["agents", STATUS, "board", "decisions", "deliverables", "projects", "prs", "scoping_tasks", "spawns", BB],
   deliverables: ["agents", LIVE, "deliverables", NEXT_MOVES, "projects", "prs"],
@@ -39,6 +40,7 @@ export const READS = {
   feedThread: ["cos_followups", "agents", LIVE, "decisions", "deliverables", OWNER_MAIL, "projects", "scoping_tasks", "direct_images", "cursors"],
   workBoard: ["agents", STATUS, "decisions", "deliverables", "events", "lead_status", "pr_readings", "prs", "projects", "spawns", "tasks", "task_pr_owners", "task_prs"],
   boardSince: ["agents", "cursors", "decisions", "deliverables", "events", "lead_status", "pr_readings", "projects", "prs", "spawns", "task_moves", "task_pr_owners", "task_prs", "tasks"],
+  boardShipped: ["deliverables", "events", "pr_readings", "projects", "prs", "task_moves", "task_prs", "tasks"],
   viewPrefs: ["projects"],
   whatsLeft: ["agents", STATUS, "decisions", "events", "lead_status", "pr_readings", "prs", "projects", "spawns", "task_pr_owners", "task_prs", "tasks"],
 } satisfies Record<string, readonly string[] | null>;

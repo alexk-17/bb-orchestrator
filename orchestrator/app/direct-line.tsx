@@ -1,11 +1,4 @@
-// The owner's direct line to a project's lead on its Projects row: "You:" lines with their state, the lead's ack note
-// under each, and the composer, always open wherever the project is open. Acked means taken, not finished: the note says
-// which. A dead message says it is with the CoS and offers Resend. Never a phone notification: the row's dot is the
-// signal. While the lead has a live thread, the chat draws that thread as the Chat tab draws the CoS's (lead-chat.ts
-// says when); otherwise it draws the direct-message log. One card: the head, the transcript and the composer are its
-// zones, split by a hairline. Both the log and the transcript open at the newest message, follow it while the owner is
-// there, and offer "Jump to latest" once they scroll up (stick-bottom.ts).
-import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { z } from "zod";
 import { Markdown, ThreadChat, experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
 import { WRITES, rpcContract, type Projects, type directSeenBody, type resendBody } from "../contract.ts";
@@ -14,6 +7,7 @@ import { chatOrder, chatPreview, directState, followUpOf, seenUpTo } from "./com
 import { directWrite, imageWrite, leadChatView, messageStates } from "./lead-chat.ts";
 import { admit, canSend, imageFiles } from "./lead-images.ts";
 import { AttachButton, ImageThumbs, attached, base64, useDrop, type Attached } from "./image-attach.tsx";
+import { Input } from "./ui/input.tsx";
 import { CompactBar, ReplyField, ReplyHint } from "./reply-composer.tsx";
 import { age } from "./lanes.ts";
 import { INLINE_LINK } from "./ref-text.tsx";
@@ -288,16 +282,6 @@ function ChatPage({ project, before, now, cos, busy, refetchAll, oldest, onOlder
   );
 }
 
-/**
- * Each project's draft, outside the rows, shared by every composer drawn for it: a new selection remounts the detail,
- * a resize across the wide layout swaps it for a row, a row moving to or from Quiet remounts, and a send can finish
- * after any of these; whichever composer is on screen shows the one draft, so a sent message never lingers in another.
- * `follow` is the checkbox, kept with the words. `sending` is the words on their way, kept only while what is typed
- * after them only adds to them: on success those words go and the rest stays; a draft cleared or rewritten meanwhile
- * stays whole. `sentLast` is the message just sent: the next follow-up until the page's read lists it, then dropped
- * (the read is the truth after that). Every change bumps one version, the store's snapshot, so a change to either map
- * redraws every composer.
- */
 type Draft = { text: string; followUp: { id: string; text: string } | null; follow: boolean; sending: string | null; images: Attached[] };
 /**
  * `images`: the draft's screenshots; a send that failed after staging them sends the same ids again, not
@@ -308,30 +292,38 @@ const refused = new Map<string, string>();
 const staging = new Set<string>();
 const drafts = new Map<string, Draft>();
 const sentLast = new Map<string, { id: string; text: string }>();
-const listeners = new Set<() => void>();
-let version = 0;
-const changed = () => {
-  version++;
-  listeners.forEach((f) => f());
+const listeners = new Map<string, Set<() => void>>();
+const versions = new Map<string, number>();
+const changed = (key: string) => {
+  versions.set(key, (versions.get(key) ?? 0) + 1);
+  listeners.get(key)?.forEach((notify) => notify());
 };
-const subscribe = (f: () => void) => {
-  listeners.add(f);
-  return () => listeners.delete(f);
+const subscribe = (key: string, notify: () => void) => {
+  const group = listeners.get(key) ?? new Set();
+  group.add(notify);
+  listeners.set(key, group);
+  return () => {
+    group.delete(notify);
+    if (!group.size) {
+      listeners.delete(key);
+      versions.delete(key);
+    }
+  };
 };
 const setDraft = (slug: string, d: Draft | null) => {
   if (d) drafts.set(slug, d);
   else drafts.delete(slug);
-  changed();
+  changed(slug);
 };
 const setRefused = (slug: string, why: string | null) => {
   if (why) refused.set(slug, why);
   else refused.delete(slug);
-  changed();
+  changed(slug);
 };
 const setStaging = (slug: string, on: boolean) => {
   if (on) staging.add(slug);
   else staging.delete(slug);
-  changed();
+  changed(slug);
 };
 
 
@@ -359,11 +351,11 @@ function resend(slug: string, id: string, refetchAll: () => void) {
  * The line says only what changes (the last message's state, a dead one's Resend, who passes it on) and "Not an
  * approval", whose detail holds the full rules, the 48 h one included.
  */
-export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact = false, via, task = null }: { project: Project; now: number; cos: string; busy: boolean; refetchAll: () => void; onFocus: () => void; compact?: boolean; via?: string; task?: { id: string; title: string } | null }) {
+export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact = false, singleLine = false, unavailable = false, via, task = null }: { project: Project; now: number; cos: string; busy: boolean; refetchAll: () => void; onFocus: () => void; compact?: boolean; singleLine?: boolean; unavailable?: boolean; via?: string; task?: { id: string; title: string } | null }) {
   const slug = project.slug;
   // a message about one work-board task: its own draft, never a follow-up of the project's last message
   const key = task ? `${slug}#${task.id}` : slug;
-  useSyncExternalStore(subscribe, () => version);
+  useSyncExternalStore(useCallback((notify) => subscribe(key, notify), [key]), () => versions.get(key) ?? 0, () => 0);
   const draft = drafts.get(key) ?? null;
   const latest = task ? null : followUpOf(project.direct, now);
   const sent = sentLast.get(key);
@@ -402,12 +394,13 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
     setDraft(key, cur.text || !cur.follow || left.length ? { ...cur, images: left } : null);
     box.current?.focus();
   };
-  const drop = useDrop(attach);
-  const box = useRef<HTMLTextAreaElement>(null);
+  const drop = useDrop((files) => { if (!unavailable) attach(files); });
+  const box = useRef<HTMLTextAreaElement | HTMLInputElement | null>(null);
+  const bindBox = useCallback((el: HTMLTextAreaElement | HTMLInputElement | null) => { box.current = el; }, []);
   const send = async () => {
     const t = text.trim();
     const going = images;
-    if (!canSend(t, going.length) || staging.has(key)) return;
+    if (unavailable || busy || !canSend(t, going.length) || staging.has(key)) return;
     if (draft) setDraft(key, { ...draft, sending: text });
     // each image first, on its own write; the message names them by the ids the server gave back
     if (going.some((i) => !i.id)) {
@@ -472,9 +465,30 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
       className={cn("k-composer px-4 py-3", compact && "compact")}
       {...drop}
       data-composer-task={task?.id}
-      field={
+      field={singleLine ? (
+        <Input
+          ref={bindBox}
+          aria-label={`Message to lead:${slug}`}
+          placeholder={unavailable ? "Lead unavailable" : "Message the lead…"}
+          value={text}
+          maxLength={MAX}
+          disabled={unavailable}
+          onFocus={onFocus}
+          onChange={(e) => update(e.currentTarget.value)}
+          onPaste={(e) => {
+            const pasted = imageFiles(e.clipboardData.files);
+            if (pasted.length) { e.preventDefault(); attach(pasted); }
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void send();
+            }
+          }}
+        />
+      ) : (
         <ReplyField
-          ref={box}
+          ref={bindBox}
           value={text}
           maxLength={MAX}
           // one line when empty; it grows with the text (field-sizing) up to about eight lines, then scrolls
@@ -499,11 +513,11 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
             }
           }}
         />
-      }
+      )}
       actions={
         <>
-          <AttachButton onFiles={attach} disabled={uploading} data={{ "data-direct-attach": project.slug }} />
-          <Btn tone="primary" className="k-composer__send" data-direct-send={project.slug} disabled={busy || uploading || !canSend(text, images.length)} title="Send (⌘/Ctrl+Enter)" onClick={() => void send()}>
+          <AttachButton onFiles={attach} disabled={unavailable || uploading} data={{ "data-direct-attach": project.slug }} />
+          <Btn tone="primary" className="k-composer__send" data-direct-send={project.slug} disabled={unavailable || busy || uploading || !canSend(text, images.length)} title={singleLine ? "Send (Enter)" : "Send (⌘/Ctrl+Enter)"} onClick={() => void send()}>
             {uploading ? "Sending…" : "Send"}
           </Btn>
         </>

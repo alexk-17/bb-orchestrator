@@ -30,6 +30,7 @@ export interface Wait {
 }
 
 export interface LeadStatus {
+  askCard?: { id: string; question: string };
   goal: string;
   /**
    * `id`: the step's work-board task (core/tasks.ts), set by the engine on publish; absent on statuses stored before it.
@@ -101,7 +102,7 @@ export const statusParams = z.object({
     .nullish()
     .describe(
       `The Lead status card on your project: {working_on: 1-${STATUS_CAPS.workingOn} bullets of what you have been working on (at most ${STATUS_CAPS.bullet} each), ` +
-        `at: where it stands (at most ${STATUS_CAPS.updateLine}), needs: what it needs (at most ${STATUS_CAPS.updateLine})}. Plain words about the task and what is done; no SHAs, run ids or tool names. Replaces the last one; null clears it`,
+        `at: where it stands (at most ${STATUS_CAPS.updateLine}), needs: a plain summary. File an owner ask with orch_ask or a step owner blocker (at most ${STATUS_CAPS.updateLine})}. Plain words about the task and what is done; no SHAs, run ids or tool names. Replaces the last one; null clears it`,
     ),
   // leads whose session loaded the tool before `update` send its fields at the top level: kept (not stripped) and read as
   // the update when `update` is absent; `update` wins when both are given
@@ -132,6 +133,31 @@ function waitKind(raw: string, ownerName: string): ListWaitKind | "none" | null 
   if (k === "none" || (LIST_WAIT_KINDS as readonly string[]).includes(k)) return k as ListWaitKind | "none";
   if (k === "person" || (ownerName.trim() && k === ownerName.trim().toLowerCase())) return "owner";
   return null;
+}
+
+// a time readers turn into a Date: outside this range toISOString throws
+const stamp = z.number().min(-8.64e15).max(8.64e15);
+
+/** A status as the page reads it; decodeStatus holds every stored row to it. */
+export const leadStatusSchema = z.object({
+  goal: z.string(),
+  steps: z.array(z.object({ title: z.string(), state: z.enum(STEP_STATES), blocker: z.string().optional() })),
+  waitingOn: z.object({ kind: z.enum(WAIT_KINDS), ref: z.string().nullable(), label: z.string().nullable() }),
+  waits: z.array(z.object({ kind: z.enum(LIST_WAIT_KINDS), ref: z.string().nullable(), label: z.string().nullable(), who: z.string().nullable(), since: stamp })).optional(),
+  blockers: z.array(z.string()),
+  update: z.object({ workingOn: z.array(z.string()), at: z.string(), needs: z.string(), updateAt: stamp }).nullish(),
+  updatedAt: stamp,
+  by: z.string(),
+});
+const storedStatus = leadStatusSchema.extend({
+  askCard: z.object({ id: z.string(), question: z.string() }).optional(),
+  steps: z.array(z.object({ id: z.string().optional(), title: z.string(), state: z.enum(STEP_STATES), blocker: z.string().optional(), ownerBlocker: z.literal(true).optional() })),
+});
+
+/** A stored status as written, or null when the row isn't one: every reader treats a damaged row as no status. */
+export function decodeStatus(json: string): LeadStatus | null {
+  const v = fromJson(json);
+  return storedStatus.safeParse(v).success ? (v as LeadStatus) : null;
 }
 
 /** A status's waits: its list, or (stored before the list) its one waitingOn, dated from the status. */
@@ -292,6 +318,58 @@ export function stepHeadline(s: Pick<LeadStatus, "steps">): string {
   if (p.kind === "next") return `Next: step ${p.at} of ${p.total}: ${p.title}`;
   if (p.kind === "done") return p.total === 1 ? "The step is done" : `All ${p.total} steps done`;
   return "";
+}
+
+export const PLAN_STATES = ["done", "active", "waiting", "blocked", "next"] as const;
+export type PlanState = (typeof PLAN_STATES)[number];
+export interface Plan {
+  /** The steps the lead didn't skip; `i` is the step's index in the status. */
+  steps: { i: number; title: string; state: PlanState }[];
+  done: number;
+  total: number;
+  /** The step in progress: the lead's current one unless it is done, else the first one under way. */
+  current: { i: number; title: string } | null;
+}
+
+/**
+ * Plan progress, the one rule the board, the status bar and the List share: a step with a task is done when its task's
+ * column is Shipped, and otherwise takes that column's state; a step without a task (or whose task was dropped) is done
+ * when the lead ticked it. `columnOf` gives a task's board column, or null for none.
+ */
+export function planOf(s: Pick<LeadStatus, "steps">, columnOf: (task: string) => string | null): Plan {
+  const steps: Plan["steps"] = [];
+  let current: Plan["current"] = null;
+  s.steps.forEach((x, i) => {
+    if (x.state === "skipped") return;
+    const col = x.id ? columnOf(x.id) : null;
+    const state: PlanState = (col ? col === "shipped" : x.state === "done")
+      ? "done"
+      : col === "blocked"
+        ? "blocked"
+        : col === "waiting"
+          ? "waiting"
+          : x.state === "current" || (col !== null && col !== "planned")
+            ? "active"
+            : "next";
+    if (x.state === "current" && state !== "done" && current === null) current = { i, title: x.title };
+    steps.push({ i, title: x.title, state });
+  });
+  if (!current) {
+    const a = steps.find((x) => x.state === "active");
+    current = a ? { i: a.i, title: a.title } : null;
+  }
+  return { steps, done: steps.filter((x) => x.state === "done").length, total: steps.length, current };
+}
+
+const BAR_ORDER: Record<PlanState, number> = { done: 0, active: 1, waiting: 2, blocked: 2, next: 3 };
+/** The meter's segments, filled from the left: done, in progress, waiting or blocked, to do. */
+export const planBar = (p: Plan): PlanState[] => p.steps.map((x) => x.state).sort((a, b) => BAR_ORDER[a] - BAR_ORDER[b]);
+
+/** "4 of 8 done", "All 8 steps done", "" with no steps. */
+export function planWords(p: Pick<Plan, "done" | "total">): string {
+  if (!p.total) return "";
+  if (p.done === p.total) return p.total === 1 ? "The step is done" : `All ${p.total} steps done`;
+  return `${p.done} of ${p.total} done`;
 }
 
 const PR_NUMBER = /\/pull\/(\d+)/;

@@ -34,11 +34,8 @@ bar. Open **More** for Feed, Alerts, Reviews, and Tools. On desktop, **Open besi
   - **Delivered**: what waits for your review, then the past ones and their files, with a project filter and search.
   - **Alerts**: what the Steward and the hosts report.
 - **Chat**: the CoS's own chat.
-- **Projects**: each project's lead chat, goal, what needs you, what blocks it, its threads, PRs and record. Its page
-  shows the Timeline, the Flow and the Dependencies on one scroll.
+- **Projects** groups current work by whose move it is. Select a project name to see the lead update, open tasks and recent work. **Open project** takes you to its full record.
   - **Repositories**: list absolute local repo paths in backticks under `## Repos` in `PROJECT.md`. A lead can choose a listed repo and a base branch for a worker's worktree.
-  - **Scoping**: a project or task being scoped with its lead sits under its project's row (the chevron shows or hides
-    it; open while something waits there). Click one to open its cards and the lead's chat.
   - **Pathways**: a project's dependency and what's-next map, built locally from its plan, threads, PRs and cards (or from Linear once `linearApiKey` and `linearProjectId` are set).
   - **Archive** and **Bring back** are in Projects. The plugin checks for work in flight before archiving and keeps worktrees that have work to preserve.
 - **Reviews**: your open PRs and the review ask to paste (once `githubLogin` is set), then your team boards and the
@@ -54,12 +51,21 @@ bar. Open **More** for Feed, Alerts, Reviews, and Tools. On desktop, **Open besi
 - Each still opens from its link. To add a first board or set CodeRabbit up, open **Tools** and pick **Set up
   Multiplayer** or **Set up CodeRabbit**.
 
+## Projects view
+
+1. Open **Projects → Now**. Find the lead’s sprite beside the project name. Its background uses the project’s sidebar color. Read across for the lead’s status and tags showing whose move it is, how long it has waited, or how many tasks are blocked.
+2. Type in **Message the lead…** on the row. Press Enter or select **Send**. The message goes to that project’s lead and the CoS gets a copy. When the row shows **Write a reply…**, sending answers the status question.
+3. Open **Your move** rows to answer cards or review proofs. **Home → Needs you** lists questions and owner actions. Deliverables are under **Home → Delivered**. The **Recently closed** section has been removed.
+4. Look for **Scoping** on a project or **Open Scope** followed by a task name. Select **Open Scope** to answer its questions and review its deliverables.
+
+![Projects grouped by whose move it is, with lead message fields and an Open Scope button](docs/projects-now.png)
+
 ## Scoping mode
 
 - **When to use it.** Choose scoping when the owner and lead need to agree on the goal, constraints, or first plan before implementation.
-- **Review scope.** Expand **Scoping** in Projects to open the project's Scope pane. Review the lead's questions and deliverables there. The CoS gets read-only copies. When the plan is ready, the lead files **Scoping done?** with a summary and the updated project plan. **Yes, scoping is done** makes the project active. **Not yet** keeps it in scoping and sends your note to the lead.
+- **Review scope.** Select **Open Scope** on the Projects row to open the project's Scope pane. Review the lead's questions and deliverables there. The CoS gets read-only copies. When the plan is ready, the lead files **Scoping done?** with a summary and the updated project plan. **Yes, scoping is done** makes the project active. **Not yet** keeps it in scoping and sends your note to the lead.
 - **Switch modes.** Use the project's **⋯ → Start scoping** or **End scoping**, or ask the CoS to switch the project's mode in Chat. When the project becomes active, pending work in its project-level Scope pane returns to the ordinary workflow.
-- **Scope one task.** Ask the lead to open a scoping task with `orch_scope_task`, or use **⋯ → Scope this thread…** on a worker's row. Open that task under Projects → Scoping. Yes on its **Scoping done?** card closes that task's scoping while the project keeps its current mode.
+- **Scope one task.** Ask the lead to open a scoping task with `orch_scope_task`, or use **⋯ → Scope this thread…** on a worker's row. Select the task’s **Open Scope** button in Projects. Yes on its **Scoping done?** card closes that task's scoping while the project keeps its current mode.
 
 ## Tuning deliverables
 

@@ -1051,3 +1051,14 @@ test("a card leaving a task still links there what a thread reported before its 
   assert.deepEqual(linked(), [c.A], "the card's move replays A");
   assert.deepEqual(mRead(c).rows, ["A:wait:T"], "the thread's wait stays with the thread");
 });
+
+test("a damaged lead status in another project can't fail the list, and an undated shipped task its lead still lists stays on it", () => {
+  const s = setup();
+  const [a] = s.publish([{ title: "Old ship", state: "done" }, { title: "Next", state: "current" }]).steps.map((x) => x.id!);
+  s.db.prepare(`UPDATE tasks SET shipped_at = NULL WHERE id = ?`).run(a);
+  const other = s.e.register("T-other", "lead", "other");
+  s.e.publishStatus(other, statusParams.parse({ goal: "Other", steps: [{ title: "X", state: "current" }] }));
+  s.db.prepare(`UPDATE lead_status SET json = ? WHERE project = 'other'`).run(JSON.stringify({ goal: "Other", steps: ["broken"], waitingOn: { kind: "none", ref: null, label: null }, blockers: [], updatedAt: T0, by: "lead:other" }));
+  const text = s.tidy({ action: "list" });
+  assert.match(text, new RegExp(`Shipped tasks \\(newest first\\): ${a} "Old ship" \\[Shipped\\]`));
+});

@@ -1,9 +1,10 @@
+import { statusAskToFile } from "./status-ask.ts";
 // The orchestrator's engine: who is who, decisions, mail, rules and the board, over one SQLite database.
 //
 // Every write is a transaction on the store; delivery to a bb thread is a separate step (`flush`) that the server
 // runs through bb's SDK. An item is written before it is sent, so a crash between the two re-sends it, marked
 // "(again)" — never loses it. Nothing here calls a model: escalation, resends and dead letters are the `tick`.
-import { agentOwnerAction, answerOwnerRecheck, sweepOwnerActions } from "./owner-actions.ts";
+import { agentOwnerAction, answerOwnerRecheck, changeOwnerAction, sweepOwnerActions } from "./owner-actions.ts";
 import { cosLine, feedPage, feedThread, leftOutCount, ownerMailPrint, type CosLineEntry, type FeedFilter, type FeedMsg, type FeedPage, type FeedPrompt, type FeedSource, type FeedThread } from "./feed.ts";
 import { BUSY_STATUSES } from "./attach-state.ts";
 import { BatchInbox, DROPPED, REARM_CAP, REARM_COOLDOWN_MS, REARM_WINDOW_MS, type MailPolicy } from "./batch-inbox.ts";
@@ -24,10 +25,10 @@ import { type DerivedTable, FOLDER_FILES, LIVE, NEXT_MOVES, OWNER_MAIL } from ".
 import { type DirectImage, type ImageType, MAX_IMAGE_BYTES, MAX_IMAGES, withImages, wordsOf } from "./direct-images.ts";
 import { type BbPrReading, PR_URL_RE } from "./open-prs.ts";
 import type { WaitView } from "./watchers.ts";
-import { canMarkOwnerBlocker, type LeadStatus, normalizeStatus, sameWait, type StatusParams, STATUS_STALE_MS, statusLine } from "./status.ts";
+import { canMarkOwnerBlocker, decodeStatus, type LeadStatus, normalizeStatus, sameWait, type StatusParams, STATUS_STALE_MS, statusLine } from "./status.ts";
 import { addressTask, assignTasks, linkCardPrs, linkDeliverablePrs, linkPr, resolveTaskRef, taskRow, TaskError, waitTask, type TaskRow as WorkTaskRow } from "./tasks.ts";
-import { readBoard, settleColumns } from "./work-board.ts";
-import { COLUMN_LABEL, type BoardColumn, type WorkBoard } from "../contract.ts";
+import { BOARD_SHIPPED_MS, readBoard, settleColumns, shippedLog, type ShippedCursor, type ShippedLog } from "./work-board.ts";
+import { COLUMN_LABEL, type BoardColumn, type OwnerActionWrite, type WorkBoard } from "../contract.ts";
 import { confirmDrop, fileItem, type FileKind, markStaleFlagged, mergeTask, restoreTask, staleNotice, staleTasks, type StaleTask, type TidyAction, tidyList, TidyRefusal } from "./board-tidy.ts";
 import { backfillEvents, buildHistory, buildSummary, logEvent, logSince, SUMMARY_DONE_MS, type DecisionLite, type EventIn, type EventRow, type HistoryInput, type ProjectHistory, type ProjectSummary, type SummaryInput } from "./history.ts";
 import { waitsOf } from "./status.ts";
@@ -2298,11 +2299,11 @@ export class Engine {
     if (wait) {
       // a direct message approves nothing: "carry it out when the PR is green" would turn it into a merge go.
       // Nor does its CoS copy or a relay of it (an item whose ref leads back to one): the go can't be laundered.
-      const direct = id.startsWith("i-") ? this.directRoot(id) : null;
+      const direct = this.directRoot(id);
       if (direct)
         throw new EngineError(
           "forbidden",
-          `${id}${direct.id === id ? "" : ` comes from ${direct.id}, which`} is ${this.owner.name}'s direct message, not an approval: it can't be bound to a PR. A merge, a production change or a public push needs its own card: file it and cite ${direct.id}. Ack ${id} without pr and when.`,
+          `${id}${direct === id ? "" : ` comes from ${direct}, which`} is ${this.owner.name}'s direct message, not an approval: it can't be bound to a PR. A merge, a production change or a public push needs its own card: file it and cite ${direct}. Ack ${id} without pr and when.`,
         );
       // imported mail approves nothing: "carry it out when the PR is green" would turn its words into a go
       if (this.db.prepare(`SELECT 1 FROM external_mail WHERE item_id = ?`).get(id))
@@ -2319,7 +2320,12 @@ export class Engine {
     // the owner acking again without pr drops its watch (a PR replaced, or one no environment shows): the ack stands
     const dropped = tx(this.db, () => this.closeOwnWaits(by, id, "dropped"));
     if (dropped) return `${id}: stopped watching ${dropped}; its ack is unchanged`;
-    if (id.startsWith("d-")) return this.ackDecision(by, id, outcome, note);
+    if (id.startsWith("d-")) {
+      const d = this.decision(id);
+      const message = d?.orchestrator.status_ask ? d.answer?.source : null;
+      if (message?.startsWith("i-") && this.item(message)) return this.ack(by, message, outcome, note);
+      return this.ackDecision(by, id, outcome, note);
+    }
     const it = this.item(id);
     if (!it) throw new EngineError("not_found", `no item ${id}`);
     if (it.recipient !== by.address) throw new EngineError("forbidden", `${id} was sent to ${it.recipient}, not you`);
@@ -2455,6 +2461,11 @@ export class Engine {
   private directNote(by: Agent, it: Item, outcome: Closed, note: string | null): void {
     const words = note?.trim() ? note.trim().slice(0, 2000) : null;
     const t = this.now();
+    if (it.about?.startsWith("decision:")) {
+      const d = this.decision(it.about.slice(9));
+      if (d?.orchestrator.status_ask && d.answer?.source === it.id && d.state === "answered")
+        this.ackDecision(by, d.id, outcome, words);
+    }
     const what = `${by.address} acked ${this.owner.name}'s direct message ${it.id}: ${outcome}${words ? `, note: ${JSON.stringify(words)}` : " (no note)"}`;
     if (this.agentByAddress("cos") && by.address !== "cos")
       this.put({ recipient: "cos", sender: by.address, kind: "copy", ref: it.id, body: `(copy) ${what}. ${this.owner.Name} wrote: ${JSON.stringify(it.body.replace(/\s+/g, " ").slice(0, 300))}`, key: `directnote:${it.id}:${t}`, needsAck: false });
@@ -2465,12 +2476,19 @@ export class Engine {
 
 
   /** The owner's direct message an item is, or comes from through its refs (a copy, a relay, a relay of a relay). */
-  private directRoot(id: string): Item | null {
-    let it = this.item(id);
-    for (let hops = 0; it && hops < 8; hops++) {
-      if (it.kind === "owner.message" || it.kind === "owner.cos") return it;
-      if (!it.ref?.startsWith("i-")) return null;
-      it = this.item(it.ref);
+  private directRoot(id: string): string | null {
+    const seen = new Set<string>();
+    let ref: string | null = id;
+    while (ref && !seen.has(ref)) {
+      seen.add(ref);
+      if (ref.startsWith("d-")) {
+        const d = this.decision(ref);
+        return d?.orchestrator.status_ask ? d.answer?.source || d.id : null;
+      }
+      if (!ref.startsWith("i-")) return null;
+      const item = this.item(ref);
+      if (item?.kind === "owner.message" || item?.kind === "owner.cos") return item.id;
+      ref = item?.ref ?? null;
     }
     return null;
   }
@@ -3261,6 +3279,49 @@ export class Engine {
   }
 
 
+  recordOwnerAction(body: OwnerActionWrite) {
+    const note = "note" in body ? body.note : body.state === "withdrawn" ? "The owner marked this action as no longer needed." : "";
+    const row = tx(this.db, () => {
+      const action = changeOwnerAction(this.db, body.id, body.rev, body.state, "owner", note);
+      if (body.state === "reply" || body.state === "done") {
+        const recipient = action.requester || (action.project ? `lead:${action.project}` : "cos");
+        const status = body.state === "done" ? "marked done" : "replied to";
+        this.put({ recipient, sender: "person", kind: "notice", ref: action.id, needsAck: false,
+          body: `The owner ${status} “${action.title}”.${note ? `\n${note}` : ""}`, policy: { severity: "ACTION" } });
+      }
+      return action;
+    });
+    this.ports.changed(["owner_actions"]);
+    return row.rev;
+  }
+
+  reconcileStatusAsks(): void {
+    tx(this.db, () => {
+      if (this.cursor("status-asks.backfilled") !== null) return;
+      const rows = this.db.prepare("SELECT s.project, s.json FROM lead_status s JOIN projects p ON p.slug=s.project WHERE p.archived_at IS NULL").all() as { project: string; json: string }[];
+      for (const row of rows) {
+        const status = decodeStatus(row.json);
+        const lead = this.agentByAddress(`lead:${row.project}`);
+        if (status && lead && this.syncStatusAsk(lead, status))
+          this.db.prepare("UPDATE lead_status SET json=? WHERE project=?").run(JSON.stringify(status), row.project);
+      }
+      this.setCursor("status-asks.backfilled", this.now());
+    });
+  }
+
+  private syncStatusAsk(a: Agent, status: LeadStatus): boolean {
+    const question = statusAskToFile(this.db, a.project!, status, this.settings.owner ?? "");
+    if ((status.askCard?.question ?? null) === question) return false;
+    const previous = status.askCard && this.decision(status.askCard.id);
+    if (previous && (previous.state === "open" || previous.state === "asked")) this.mootTree(previous, "the lead changed the status ask", a.address);
+    delete status.askCard;
+    if (question) {
+      const card = this.fileOwnerBlocker(a, null, 0, "Status ask", question);
+      status.askCard = { id: card.id, question };
+    }
+    return true;
+  }
+
   publishStatus(a: Agent, p: StatusParams, ownerActionHost?: string | null): LeadStatus {
     if (a.role !== "lead" || !a.project) throw new EngineError("forbidden", "only a lead publishes its project's status");
     const project = a.project;
@@ -3279,6 +3340,7 @@ export class Engine {
           if (marked.has(step.id)) step.ownerBlocker = true;
         }
       }
+      this.syncStatusAsk(a, s);
       const json = JSON.stringify(s);
       this.db
         .prepare(
@@ -3331,14 +3393,14 @@ export class Engine {
     else this.save(d, "notify", by, why, null);
   }
 
-  private fileOwnerBlocker(a: Agent, task: string, n: number, stepTitle: string, blocker: string): Decision {
+  private fileOwnerBlocker(a: Agent, task: string | null, n: number, stepTitle: string, blocker: string): Decision {
     const t = this.now();
-    const title = `Blocked on you: ${stepTitle}`;
-    const options: Opt[] = [
+    const title = task ? `Blocked on you: ${stepTitle}` : stepTitle;
+    const options: Opt[] = task ? [
       { id: "1", label: "Done", detail: "You gave the access or the go; the lead carries on" },
       { id: "2", label: "Not now", detail: "It stays blocked; say why in a note" },
-    ];
-    const context = `Step ${n} of ${a.project}'s plan can't move until you act. Your answer goes to the lead, who clears the blocker; this card closes when it does.`;
+    ] : [{ id: "dismiss", label: "Not for me", detail: "Withdraw this status ask" }];
+    const context = !task ? "The lead asked in its status. Your reply goes to the lead." : `Step ${n} of ${a.project}'s plan can't move until you act. Your answer goes to the lead, who clears the blocker; this card closes when it does.`;
     const d: Decision = {
       schema: 1,
       id: decisionId(t),
@@ -3348,7 +3410,7 @@ export class Engine {
       created_at: iso(t),
       updated_at: iso(t),
       project: a.project,
-      request_key: `owner-blocker:${task}`,
+      request_key: task ? `owner-blocker:${task}` : null,
       request: { by: { role: a.role, project: a.project, thread: a.threadId, terminal: null, machine: null, address: a.address }, title: title.length > 60 ? `${title.slice(0, 59)}…` : title, question: blocker, context, options, blocks: [] },
       reply_to: { labels: { "orchestrator.address": a.address }, terminal: null, machine: null },
       ask: null,
@@ -3371,11 +3433,10 @@ export class Engine {
         triage: { filed_at: null, due_at: null, triaged_at: null, by: null, escalated_at: null },
         forwarded_by: null,
         plan: null,
-        task,
-        owner_blocker: { task, cleared_at: null },
+        ...(task ? { task, owner_blocker: { task, cleared_at: null } } : { status_ask: true }),
       },
     };
-    this.save(d, "add", a.address, `owner blocker on ${task}`, null);
+    this.save(d, "add", a.address, task ? `owner blocker on ${task}` : "owner ask from the lead status", null);
     if (this.isScoping(a.project)) {
       this.fileInScope(d, a.address, false);
       return d;
@@ -3389,7 +3450,7 @@ export class Engine {
         sender: "orchestrator",
         kind: "notice",
         ref: d.id,
-        body: `${a.address} marked step ${n} ${JSON.stringify(stepTitle)} (${task}) blocked on ${this.owner.name}: ${JSON.stringify(blocker)}. Card ${d.id} went straight to ${this.owner.name}'s Needs you; no rule settles it. orch_moot it if it no longer needs ${this.owner.name}.`,
+        body: !task ? `${a.address} asked the owner in its status. See card ${d.id}.` : `${a.address} marked step ${n} ${JSON.stringify(stepTitle)} (${task}) blocked on ${this.owner.name}: ${JSON.stringify(blocker)}. Card ${d.id} went straight to ${this.owner.name}'s Needs you; no rule settles it. orch_moot it if it no longer needs ${this.owner.name}.`,
         key: `owner-blocker:${d.id}`,
         needsAck: false,
       });
@@ -3435,6 +3496,13 @@ export class Engine {
   /** The work board (core/work-board.ts): read-only. */
   workBoard(opts: { since?: number | null; project?: string | null } = {}): WorkBoard {
     return readBoard(this.db, this.now(), opts);
+  }
+
+  /** `days(now)`: the starts of the days to chart, in the owner's zone. */
+  boardShipped(o: { since: number | null; project?: string | null; days: (now: number) => number[]; before?: ShippedCursor | null; limit?: number }): ShippedLog {
+    const now = this.now();
+    if (o.since !== null && o.since > now) throw new Error("since is later than now");
+    return shippedLog(this.db, now, { project: o.project ?? null, since: o.since ?? now - BOARD_SHIPPED_MS, days: o.days(now), before: o.before ?? null, limit: o.limit });
   }
 
   /**
@@ -3551,9 +3619,32 @@ export class Engine {
     });
   }
 
+  /** The board column, as last settled (tasks.col), of each of these tasks that isn't dropped. */
+  taskColumns(ids: string[]): Map<string, string> {
+    const cols = new Map<string, string>();
+    for (let i = 0; i < ids.length; i += 500) {
+      const part = ids.slice(i, i + 500);
+      const rows = this.db
+        .prepare(`SELECT id, col FROM tasks WHERE id IN (${part.map(() => "?").join(", ")}) AND state <> 'dropped' AND col IS NOT NULL`)
+        .all(...part) as { id: string; col: string }[];
+      for (const r of rows) cols.set(r.id, r.col);
+    }
+    return cols;
+  }
+
   leadStatus(project: string): LeadStatus | null {
     const r = this.db.prepare(`SELECT json FROM lead_status WHERE project = ?`).get(project) as { json: string } | undefined;
-    return r ? (JSON.parse(r.json) as LeadStatus) : null;
+    return r ? decodeStatus(r.json) : null;
+  }
+
+  /** Every project's stored status, decoded once; a damaged row is left out. */
+  leadStatuses(): Map<string, LeadStatus> {
+    const out = new Map<string, LeadStatus>();
+    for (const r of this.db.prepare(`SELECT project, json FROM lead_status`).all() as { project: string; json: string }[]) {
+      const s = decodeStatus(r.json);
+      if (s) out.set(r.project, s);
+    }
+    return out;
   }
 
   /**
@@ -3599,7 +3690,8 @@ export class Engine {
       if (!this.hadRealTurnSince(lead.address, r.updated_at)) continue; // checked before nudged_at moves: deferred, not lost
       const changed = this.projectChangedSince(r.project, lead.address, Math.max(r.updated_at, r.nudged_at ?? 0));
       if (changed === null) continue;
-      const s = JSON.parse(r.json) as LeadStatus;
+      const s = decodeStatus(r.json);
+      if (!s) continue;
       out.push(
         tx(this.db, () => {
           this.db.prepare(`UPDATE lead_status SET nudged_at = ? WHERE project = ?`).run(t, r.project);
@@ -3725,6 +3817,7 @@ export class Engine {
     return tx(this.db, () => {
       const d = this.mustDecision(id);
       if (d.orchestrator.asker !== by.address) throw new EngineError("forbidden", `only ${d.orchestrator.asker}, who asked ${id}, revises it`);
+      if (d.orchestrator.status_ask) throw new EngineError("invalid", "Change the question in the lead status.");
       if (d.orchestrator.owner_blocker) throw new EngineError("invalid", `${id} is a generated owner blocker: reword the step blocker in orch_status`);
       const why = oneLine(input.why ?? "", 300, "why (what made the card stale)");
       if (d.state !== "open" && d.state !== "asked") throw new EngineError("bad_state", `${id} is ${d.state}${d.withdrawn ? ` (${d.withdrawn.moot ? "moot" : "withdrawn"}: ${d.withdrawn.reason})` : ""}: only an unanswered card can be revised; ask again with a new card`);
@@ -4152,6 +4245,7 @@ export class Engine {
     return tx(this.db, () => {
       const d = this.cosDecision(by, id, revision);
       const p = this.mustDecision(into);
+      if (p.orchestrator.status_ask || d.orchestrator.status_ask) throw new EngineError("forbidden", "A status ask takes a direct reply and cannot absorb another decision.");
       if (p.id === d.id) throw new EngineError("invalid", "a decision can't merge into itself");
       // the duplicate takes the destination's answer: judged a duplicate of a version its asker has since revised, it isn't
       const now = p.orchestrator.revised?.count ?? 0;
@@ -4428,6 +4522,19 @@ export class Engine {
       if (option !== null && !opt) throw new EngineError("invalid", `no option ${option}`);
       if (!opt && !t) throw new EngineError("invalid", "pick an option or write a note");
       if (!opt && !d.ask.allow_text) throw new EngineError("invalid", "this question needs an option");
+      if (d.orchestrator.status_ask && d.project) {
+        if (opt && opt.id !== "dismiss") throw new EngineError("invalid", "Reply in text or choose Not for me.");
+        if (opt?.id === "dismiss") this.mootTree(d, t ? `Not for me — ${t}` : "Not for me", "person");
+        else {
+          const message = this.ownerMessage(d.project, t!, null, [], `decision:${d.id}`);
+          d.state = "answered";
+          d.deferred = null;
+          d.answer = { option: null, label: null, text: t, by: "person", via, at: iso(this.now()), source: message.id };
+          this.save(d, "answer", "person", "sent to the lead", rev);
+        }
+        this.releaseHeld();
+        return this.mustDecision(id);
+      }
       d.state = "answered";
       d.answer = { option: opt?.id ?? null, label: opt?.label ?? null, text: t, by: "person", via, at: iso(this.now()), source: "bb-orchestrator" };
       const wasDeferred = d.deferred !== null;
@@ -5536,7 +5643,7 @@ export class Engine {
     // every agent row once: the leads' and threads' by project, and every address for what a wait may name (refAgents)
     const everyAgent = this.db.prepare(`SELECT thread_id, address, role, project, status, idle_at, retired_at FROM agents`).all() as (SummaryInput["agents"][number] & { project: string | null })[];
     const agents = everyAgent.filter((a): a is SummaryInput["agents"][number] & { project: string } => (a.role === "lead" || a.role === "thread") && a.project !== null);
-    const statuses = new Map((this.db.prepare(`SELECT project, json FROM lead_status`).all() as { project: string; json: string }[]).map((r) => [r.project, JSON.parse(r.json) as LeadStatus]));
+    const statuses = this.leadStatuses();
     const decisions = (
       this.db
         .prepare(

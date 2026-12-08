@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { Engine } from "../core/engine.ts";
-import { ignoredTopLevelUpdate, isStale, normalizeStatus, STATUS_CAPS, STATUS_STALE_MS, statusLine, statusParams, stepHeadline, waitTarget } from "../core/status.ts";
+import { decodeStatus, ignoredTopLevelUpdate, isStale, normalizeStatus, STATUS_CAPS, STATUS_STALE_MS, statusLine, statusParams, stepHeadline, waitTarget } from "../core/status.ts";
 
 const T0 = Date.parse("2026-11-16T10:00:00Z");
 const PR = "https://github.com/o/r/pull/1301";
@@ -244,4 +244,12 @@ test("top-level working_on, at and needs (a lead on the schema before update) ar
   assert.deepEqual(s.publish(both).update?.workingOn, ["Inside"], "update wins");
   assert.deepEqual(ignoredTopLevelUpdate(both), ["working_on", "needs"], "the result text names what was ignored");
   assert.deepEqual(ignoredTopLevelUpdate(statusParams.parse({ working_on: "x" })), [], "nothing is ignored without update");
+});
+
+test("a stored status dated where no Date can go reads as no status, so a reader that prints its time can't throw", () => {
+  const ok = 1_700_000_000_000;
+  const status = (t: { since?: number; updateAt?: number; updatedAt?: number }) => JSON.stringify({ goal: "Ship", steps: [], waitingOn: { kind: "none", ref: null, label: null }, waits: [{ kind: "pr", ref: null, label: null, who: null, since: t.since ?? ok }], blockers: ["Waiting on the key"], update: { workingOn: [], at: "now", needs: "", updateAt: t.updateAt ?? ok }, updatedAt: t.updatedAt ?? ok, by: "lead:kite-app" });
+  assert.equal(decodeStatus(status({}))?.updatedAt, ok);
+  for (const field of ["since", "updateAt", "updatedAt"]) for (const at of [-9e15, 9e15]) assert.equal(decodeStatus(status({ [field]: at })), null, `${field} ${at}`);
+  assert.throws(() => new Date(-9e15).toISOString(), RangeError, "the time the decoder keeps out");
 });

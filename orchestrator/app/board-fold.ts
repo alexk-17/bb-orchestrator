@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
-import { BOARD_COLUMNS, type BoardColumn } from "../contract.ts";
+import { BOARD_COLUMNS, BOARD_GROUPS, type BoardColumn, type BoardGroup, type BoardLanes } from "../contract.ts";
 import { storage } from "./column-widths.ts";
-import { foldWord, useViewPrefs } from "./view-pref.ts";
+import { foldWord, groupWord, lanesWord, useViewPrefs } from "./view-pref.ts";
 
 export const boardOf = (project: string | null) => project ?? "-";
 export const foldCopyKey = (board: string) => `orchestrator.work-board.folded.v1:${board}`;
@@ -34,9 +34,12 @@ export function resolveFolds(k: { mine: Set<BoardColumn> | undefined; server: re
   return k.copy ?? new Set(FOLDED_FIRST);
 }
 
-export function drawnFolds(folded: Set<BoardColumn>, cols: readonly { column: BoardColumn; tasks: readonly unknown[] }[], picking: boolean): Set<BoardColumn> {
+export function drawnFolds(folded: Set<BoardColumn>, cols: readonly { column: BoardColumn; tasks: readonly unknown[]; rows?: readonly unknown[] }[], picking: boolean): Set<BoardColumn> {
   if (!picking) return folded;
-  return new Set([...folded].filter((c) => !cols.find((x) => x.column === c)?.tasks.length));
+  return new Set([...folded].filter((c) => {
+    const x = cols.find((y) => y.column === c);
+    return !x || x.tasks.length + (x.rows?.length ?? 0) === 0;
+  }));
 }
 
 export function boardRows<T>(cols: readonly T[], layout: "six" | "three"): T[][] {
@@ -63,4 +66,74 @@ export function useFolded(project: string | null) {
     [board, folded, keep],
   );
   return { folded, toggle };
+}
+
+export const GROUP_COPY_KEY = "orchestrator.work-board.group.v1";
+export const LANES_COPY_KEY = "orchestrator.work-board.lanes.v1";
+export const NO_LANE_OPEN: BoardLanes = { open: null, quiet: false };
+
+export function loadGroupCopy(store: Pick<Storage, "getItem"> | null = storage()): BoardGroup | null {
+  try {
+    const v = store?.getItem(GROUP_COPY_KEY);
+    return (BOARD_GROUPS as readonly unknown[]).includes(v) ? (v as BoardGroup) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function loadLanesCopy(store: Pick<Storage, "getItem"> | null = storage()): BoardLanes | null {
+  try {
+    const raw = store?.getItem(LANES_COPY_KEY);
+    if (raw == null) return null;
+    const v = JSON.parse(raw) as { open?: unknown; quiet?: unknown } | null;
+    if (!v || (v.open !== null && (typeof v.open !== "string" || v.open.length > 64)) || typeof v.quiet !== "boolean") return null;
+    return { open: v.open || null, quiet: v.quiet };
+  } catch {
+    return null;
+  }
+}
+
+function saveCopy(key: string, value: string, store: Pick<Storage, "setItem"> | null) {
+  try {
+    store?.setItem(key, value);
+  } catch {
+    // blocked storage: the plugin's copy still holds it
+  }
+}
+export const saveGroupCopy = (g: BoardGroup, store: Pick<Storage, "setItem"> | null = storage()) => saveCopy(GROUP_COPY_KEY, g, store);
+export const saveLanesCopy = (l: BoardLanes, store: Pick<Storage, "setItem"> | null = storage()) => saveCopy(LANES_COPY_KEY, JSON.stringify(l), store);
+
+/** The plugin's word (this page's unsaved pick until a read holds it), then this browser's copy; Project and no lane open by default. */
+export function resolvePick<T>(k: { server: T | null | undefined; copy: T | null }, fallback: T): T {
+  return k.server || (k.copy ?? fallback);
+}
+
+export function useBoardGroup() {
+  const { prefs, own, keep } = useViewPrefs();
+  const [copy, setCopy] = useState(loadGroupCopy);
+  const group = resolvePick({ server: groupWord(prefs, own), copy }, "project");
+  const pick = useCallback(
+    (g: BoardGroup) => {
+      setCopy(g);
+      saveGroupCopy(g);
+      keep({ boardGroup: g });
+    },
+    [keep],
+  );
+  return { group, pick };
+}
+
+export function useLaneState() {
+  const { prefs, own, keep } = useViewPrefs();
+  const [copy, setCopy] = useState(loadLanesCopy);
+  const lanes = resolvePick({ server: lanesWord(prefs, own), copy }, NO_LANE_OPEN);
+  const set = useCallback(
+    (l: BoardLanes) => {
+      setCopy(l);
+      saveLanesCopy(l);
+      keep({ lanes: l });
+    },
+    [keep],
+  );
+  return { lanes, set };
 }

@@ -2,7 +2,10 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { humanOnly, ownerActionDetail, ownerActionLine } from "./owner-action-schema.ts";
 import { z } from "zod";
 import { blockSchema, pointSchema } from "./blocks.ts";
-import { LIST_WAIT_KINDS, STEP_STATES, WAIT_KINDS } from "./core/status.ts";
+import { leadStatusSchema, PLAN_STATES, STEP_STATES } from "./core/status.ts";
+import { PROJECT_RE } from "./core/model.ts";
+
+export { leadStatusSchema };
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGES } from "./core/direct-images.ts";
 export { IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGES };
 
@@ -27,6 +30,7 @@ export const cardSchema = z.object({
   question: z.string(),
   context: z.string(),
   options: z.array(opt),
+  statusAsk: z.boolean().optional(),
   allowText: z.boolean(),
   askedAt: z.string(),
   escalated: z.boolean(),
@@ -77,7 +81,12 @@ const ownerActionSchema = z.object({
   manual: ownerActionLine(300).nullish(),
 });
 export type OwnerAction = z.infer<typeof ownerActionSchema>;
-export const ownerActionBody = z.object({ id: z.string(), rev: z.number().int(), state: z.enum(["accepted", "done", "withdrawn"]) }).strict();
+const ownerActionTarget = { id: z.string(), rev: z.number().int() };
+export const ownerActionBody = z.union([
+  z.strictObject({ ...ownerActionTarget, state: z.enum(["accepted", "done", "withdrawn"]) }),
+  z.strictObject({ ...ownerActionTarget, state: z.enum(["reply", "done"]), note: z.string().trim().min(1).max(600) }),
+]);
+export type OwnerActionWrite = z.infer<typeof ownerActionBody>;
 
 export const needsYouSchema = z.object({
   actions: z.array(ownerActionSchema).optional(),
@@ -143,15 +152,11 @@ export const boardSchema = z.object({
 });
 export type Board = z.infer<typeof boardSchema>;
 
-export const leadStatusSchema = z.object({
-  goal: z.string(),
-  steps: z.array(z.object({ title: z.string(), state: z.enum(STEP_STATES) })),
-  waitingOn: z.object({ kind: z.enum(WAIT_KINDS), ref: z.string().nullable(), label: z.string().nullable() }),
-  waits: z.array(z.object({ kind: z.enum(LIST_WAIT_KINDS), ref: z.string().nullable(), label: z.string().nullable(), who: z.string().nullable(), since: z.number() })).optional(),
-  blockers: z.array(z.string()),
-  update: z.object({ workingOn: z.array(z.string()), at: z.string(), needs: z.string(), updateAt: z.number() }).nullish(),
-  updatedAt: z.number(),
-  by: z.string(),
+export const planSchema = z.object({
+  steps: z.array(z.object({ i: z.number(), title: z.string(), state: z.enum(PLAN_STATES) })),
+  done: z.number(),
+  total: z.number(),
+  current: z.object({ i: z.number(), title: z.string() }).nullable(),
 });
 
 export const summaryWaitSchema = z.object({
@@ -230,8 +235,11 @@ export const projectsSchema = z.array(
     threads: z.number(),
     openPlans: z.number(),
     status: leadStatusSchema.nullable(),
+    plan: planSchema.nullish(),
     monType: z.string().nullable(),
     summary: projectSummarySchema.nullish(),
+    trail: z.array(z.object({ delivery:z.string().nullable(), steer:z.boolean(), id:z.string(), text:z.string(), at:z.number(), copied:z.boolean(), ackAt:z.number().nullable(), note:z.string().nullable(),
+      next:z.object({ kind:z.enum(["status","report"]), at:z.number(), text:z.string() }).nullable() })).optional(),
     direct: directLineSchema.nullish(),
     prs: z.array(z.object({ number: z.number(), url: z.string(), state: z.string(), checks: z.string().nullable(), review: z.string().nullable(), attention: z.string().nullable() })).optional(),
     handedOff: z.array(z.object({ pr: z.string(), owner: z.string(), note: z.string().nullable(), at: z.number(), thread: z.string() })).optional(),
@@ -239,6 +247,9 @@ export const projectsSchema = z.array(
   }),
 );
 export type Projects = z.infer<typeof projectsSchema>;
+/** Each plan carries `at`, the updatedAt of the status it was built from, so a reader never pairs it with a newer status. */
+export const plansSchema = z.array(z.object({ slug: z.string(), at: z.number(), plan: planSchema }));
+export type Plans = z.infer<typeof plansSchema>;
 
 export const agentsSchema = z.array(
   z.object({
@@ -331,6 +342,7 @@ export const outputsSchema = z.array(
 );
 export type Outputs = z.infer<typeof outputsSchema>;
 
+export const GUIDE_IMAGE = "/docs/projects-now.png";
 export const PROOF_ROUTE = "/proof";
 export const proofSchema = z.object({
   id: z.string(),
@@ -449,7 +461,7 @@ export const pathwaysViewSchema = pathwaysSchema.extend({ fetchedAt: z.number().
 export const projectOrderSchema = z.array(z.object({ slug: z.string(), monType: z.string().nullable() }));
 export type ProjectOrder = z.infer<typeof projectOrderSchema>;
 
-export const configSchema = z.object({ ownerName: z.string(), cosTitle: z.string(), linearWorkspace: z.string().optional(), linearTeams: z.array(z.string()).optional(), hiddenTabs: z.array(z.string()).optional(), pageBackground: z.string().optional(), contentWidth: z.string().optional(), shown: z.array(z.string()).optional() });
+export const configSchema = z.object({ ownerName: z.string(), cosTitle: z.string(), linearWorkspace: z.string().optional(), linearTeams: z.array(z.string()).optional(), hiddenTabs: z.array(z.string()).optional(), showBoard: z.boolean().optional(), pageBackground: z.string().optional(), contentWidth: z.string().optional(), shown: z.array(z.string()).optional() });
 export type Config = z.infer<typeof configSchema>;
 
 export const feedMsgSchema = z.object({
@@ -573,6 +585,29 @@ export const boardSinceSchema = z.object({
 });
 export type BoardSince = z.infer<typeof boardSinceSchema>;
 
+const shippedCursor = z.object({ at: z.number().nullable(), id: z.string().max(80) });
+export const boardShippedSchema = z.object({
+  now: z.number(),
+  since: z.number(),
+  count: z.number(),
+  allTime: z.number(),
+  projects: z.array(z.object({ slug: z.string(), since: z.number(), allTime: z.number() })),
+  chartFrom: z.number().nullable(),
+  days: z.array(z.object({ at: z.number(), n: z.number().nullable() })),
+  tasks: z.array(
+    z.object({
+      id: z.string(),
+      project: z.string(),
+      title: z.string(),
+      at: z.number().nullable(),
+      prs: z.array(z.object({ url: z.string(), number: z.number().nullable(), state: z.string().nullable() })),
+      deliverables: z.array(z.object({ id: z.string(), title: z.string(), state: z.string() })),
+    }),
+  ),
+  next: shippedCursor.nullable(),
+});
+export type BoardShipped = z.infer<typeof boardShippedSchema>;
+
 export const WHATS_LEFT_WAITS = ["owner", "thread", "ci", "qa", "review", "declared", "unknown"] as const;
 const whatsLeftWait = z.object({ kind: z.enum(WHATS_LEFT_WAITS), who: z.array(z.string()), detail: z.string().nullable(), card: z.string().nullable() });
 export type WhatsLeftWait = z.infer<typeof whatsLeftWait>;
@@ -590,17 +625,25 @@ export const PROJECTS_VIEWS = ["list", "board", "left"] as const;
 export type ProjectsViewPick = (typeof PROJECTS_VIEWS)[number];
 export const FOCUS_MAX = 12;
 const focusSlugs = z.array(z.string().min(1).max(40)).max(FOCUS_MAX);
+export const BOARD_GROUPS = ["project", "stage"] as const;
+export type BoardGroup = (typeof BOARD_GROUPS)[number];
+const boardLanes = z.object({ open: z.string().min(1).max(64).nullable(), quiet: z.boolean() }).strict();
+export type BoardLanes = z.infer<typeof boardLanes>;
 export const viewPrefsSchema = z.object({
   projectsView: z.enum(PROJECTS_VIEWS).nullable().catch(null),
   boardFolds: z.record(z.string(), z.array(z.string())).catch({}),
   focus: focusSlugs.catch([]),
+  boardGroup: z.enum(BOARD_GROUPS).optional().catch(undefined),
+  boardLanes: boardLanes.optional().catch(undefined),
   rev: z.number().int().nonnegative().catch(0),
 });
 export type ViewPrefs = z.infer<typeof viewPrefsSchema>;
 export const viewPrefBody = z.union([
   z.object({ projectsView: z.enum(PROJECTS_VIEWS) }).strict(),
-  z.object({ board: z.string().min(1).max(40), folded: z.array(z.enum(BOARD_COLUMNS)).max(BOARD_COLUMNS.length) }).strict(),
+  z.object({ board: z.union([z.literal("-"), z.string().regex(PROJECT_RE)]), folded: z.array(z.enum(BOARD_COLUMNS)).max(BOARD_COLUMNS.length) }).strict(),
   z.object({ focusPick: z.object({ slug: z.string().min(1).max(40), selected: z.boolean() }).strict() }).strict(),
+  z.object({ boardGroup: z.enum(BOARD_GROUPS) }).strict(),
+  z.object({ lanes: boardLanes }).strict(),
 ]);
 export type ViewPrefBody = z.infer<typeof viewPrefBody>;
 
@@ -610,6 +653,7 @@ export const rpcContract = defineRpcContract({
   needsYou: { input: z.object({ zone: z.string().max(64) }).strict(), output: needsYouSchema },
   board: { input: z.null(), output: boardSchema },
   projects: { input: z.null(), output: projectsSchema },
+  plans: { input: z.null(), output: plansSchema },
   agents: { input: z.null(), output: agentsSchema },
   projectHistory: { input: z.object({ slug: z.string().min(1).max(40) }).strict(), output: projectHistorySchema },
   projectBook: { input: z.object({ slug: z.string().min(1).max(40), dayStart: z.number().optional() }).strict(), output: projectBookSchema },
@@ -627,6 +671,10 @@ export const rpcContract = defineRpcContract({
   cosLine: { input: z.object({ before: z.number().nullable() }).strict(), output: z.object({ entries: z.array(z.object({ kind: z.enum(["owner", "cos", "hidden"]), msg: feedMsgSchema.nullable(), re: z.string().nullable(), hidden: z.number() })), more: z.boolean() }) },
   workBoard: { input: z.object({ since: z.number().nullable().optional(), project: z.string().min(1).max(40).nullable().optional() }).strict(), output: workBoardSchema },
   boardSince: { input: z.object({ since: z.number().nullable(), project: z.string().min(1).max(40).nullable().optional() }).strict(), output: boardSinceSchema },
+  boardShipped: {
+    input: z.object({ since: z.number().int().min(0).nullable(), project: z.string().min(1).max(40).nullable().optional(), zone: z.string().max(64), before: shippedCursor.nullable().optional(), limit: z.number().int().min(1).max(200).optional() }).strict(),
+    output: boardShippedSchema,
+  },
   viewPrefs: { input: z.null(), output: viewPrefsSchema },
   whatsLeft: { input: z.object({ projects: focusSlugs }).strict(), output: whatsLeftSchema },
   feedLeftOut: { input: z.object({ since: z.number() }).strict(), output: z.number() },

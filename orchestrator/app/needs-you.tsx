@@ -1,7 +1,9 @@
+import type { OwnerAsk } from "./owner-queue.ts";
+import { DeliverableCard } from "./deliverables.tsx";
 import { styleHref } from "./style-href.ts";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { Markdown, useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { cardAnswer, WRITES, type Card, type NeedsYou, type Preset, type deferBody, type interactionAnswerBody, type returnBody, type secretBody } from "../contract.ts";
+import { cardAnswer, WRITES, type Card, type Deliverables, type NeedsYou, type Preset, type deferBody, type interactionAnswerBody, type returnBody, type secretBody } from "../contract.ts";
 import { Blocks, untickedText } from "./blocks.tsx";
 import { type Picks, picksFor, togglePick } from "./unticked.ts";
 import { QuestionCard, ixKey } from "./question-card.tsx";
@@ -316,9 +318,70 @@ export function CardView({ card, list, presets, isArmed, act, mon, monType = nul
   );
 }
 
+export function cardActions(arming: ReturnType<typeof useArming>, refetchAll: () => void): Act {
+  const send = (card: Card, kind: WriteKind, hide: Hide, path: string, body: unknown) => {
+    if (gate.lock) return;
+    if (kind !== "return" && !arming.check(card.id, card.rev)) return;
+    void write(path, body, { card: { id: card.id, rev: card.rev, hide }, kind, after: refetchAll });
+  };
+  return {
+    answer(card, _list, option, note) {
+      const body = cardAnswer(card, option, note.trim() ? note : null, via());
+      send(card, "answer", "both", WRITES.answer, body);
+    },
+    defer(card, preset) {
+      const body: z.input<typeof deferBody> = { id: card.id, rev: card.rev, preset, zone: ZONE, via: via() };
+      send(card, "defer", "cards", WRITES.defer, body);
+    },
+    secret(card, _list, value) {
+      const body: z.input<typeof secretBody> = { id: card.id, rev: card.rev, value, via: via() };
+      send(card, "answer", "both", WRITES.secret, body);
+    },
+    bringBack(card) {
+      const body: z.input<typeof returnBody> = { id: card.id, rev: card.rev };
+      send(card, "return", "deferred", WRITES.return, body);
+    },
+  };
+}
+
+export function OwnerProof({ proof, arming, refetchAll }: {
+  proof: Deliverables[number];
+  arming: ReturnType<typeof useArming>;
+  refetchAll: () => void;
+}) {
+  return (
+    <fieldset className="m-0 min-w-0 border-0 p-0" data-card={proof.id} data-rev={proof.rev}
+      disabled={!arming.isArmed(proof.id, proof.rev)}
+      onClickCapture={(e) => { if (!arming.check(proof.id, proof.rev)) { e.preventDefault(); e.stopPropagation(); } }}>
+      <DeliverableCard d={proof} outputs={[]} outputsAfter={refetchAll} refetchAll={refetchAll} />
+    </fieldset>
+  );
+}
+
+export function OwnerInteraction({ prompt: i, arming, refetchAll, mon = null }: {
+  prompt: NeedsYou["interactions"][number];
+  arming: ReturnType<typeof useArming>;
+  refetchAll: () => void;
+  mon?: Face | null;
+}) {
+  const navigate = useBbNavigate();
+  const answer = (answers: Answers) => {
+    if (gate.lock) return;
+    const key = ixKey(i);
+    if (!arming.check(key, 0)) return;
+    const body: z.input<typeof interactionAnswerBody> = { threadId: i.threadId, interactionId: i.id, answers };
+    void write(WRITES.interactionAnswer, body, { card: { id: key, rev: 0, hide: "both" }, kind: "answer", after: refetchAll });
+  };
+  return i.questions.length ? (
+    <QuestionCard ix={i} isArmed={arming.isArmed(ixKey(i), 0)} mon={mon} onSend={answer} onOpen={() => navigate.toThread(i.threadId)} />
+  ) : (
+    <Btn onClick={() => navigate.toThread(i.threadId)}>Open thread · {i.title}</Btn>
+  );
+}
+
 type Query = { data: NeedsYou | undefined; error: { message: string } | null; refetch: () => Promise<void> };
 
-export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Query; refetchAll: () => void; mons: ReadonlyMap<string, Face>; threads: ReadonlyMap<string, string>; accents?: ReadonlyMap<string, string | null> }) {
+export function NeedsYouView({ queue, q, refetchAll, mons, threads, accents }: { queue: OwnerAsk[]; q: Query; refetchAll: () => void; mons: ReadonlyMap<string, Face>; threads: ReadonlyMap<string, string>; accents?: ReadonlyMap<string, string | null> }) {
   useGate();
   const navigate = useBbNavigate();
   const phone = useTouchPhone();
@@ -326,9 +389,12 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
   // no reflow under a pressed pointer or while a write holds the page: draw what was drawn last
   const frozen = gate.pointerDown || gate.lock !== null;
   const last = useRef<NeedsYou | undefined>(undefined);
+  const lastQueue = useRef(queue);
+  const shownQueue = frozen ? lastQueue.current : queue;
   const view = frozen && last.current ? last.current : live ? visible(live) : undefined;
   useLayoutEffect(() => {
     last.current = view;
+    lastQueue.current = shownQueue;
   });
   useEffect(() => {
     if (live) pruneGone(new Set([...live.cards.map((c) => `${c.id}@${c.rev}`), ...live.interactions.map((i) => `${ixKey(i)}@0`)]), new Set(live.deferred.map((c) => `${c.id}@${c.rev}`)));
@@ -375,36 +441,7 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
     return false;
   });
 
-  const send = (card: Card, kind: WriteKind, hide: Hide, path: string, body: unknown) => {
-    if (gate.lock) return; // one write at a time, page-wide
-    if (kind !== "return" && !arming.check(card.id, card.rev)) return;
-    void write(path, body, { card: { id: card.id, rev: card.rev, hide }, kind, after: refetchAll });
-  };
-  const answerQuestion = (i: NeedsYou["interactions"][number], answers: Answers) => {
-    if (gate.lock) return;
-    const key = ixKey(i);
-    if (!arming.check(key, 0)) return;
-    const body: z.input<typeof interactionAnswerBody> = { threadId: i.threadId, interactionId: i.id, answers };
-    void write(WRITES.interactionAnswer, body, { card: { id: key, rev: 0, hide: "both" }, kind: "answer", after: refetchAll });
-  };
-  const act: Act = {
-    answer(card, _list, option, note) {
-      const body = cardAnswer(card, option, note.trim() ? note : null, via());
-      send(card, "answer", "both", WRITES.answer, body);
-    },
-    defer(card, preset) {
-      const body: z.input<typeof deferBody> = { id: card.id, rev: card.rev, preset, zone: ZONE, via: via() };
-      send(card, "defer", "cards", WRITES.defer, body);
-    },
-    secret(card, _list, value) {
-      const body: z.input<typeof secretBody> = { id: card.id, rev: card.rev, value, via: via() };
-      send(card, "answer", "both", WRITES.secret, body);
-    },
-    bringBack(card) {
-      const body: z.input<typeof returnBody> = { id: card.id, rev: card.rev };
-      send(card, "return", "deferred", WRITES.return, body);
-    },
-  };
+  const act = cardActions(arming, refetchAll);
 
   if (!view) {
     return (
@@ -414,7 +451,7 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
     );
   }
 
-  const n = view.badge;
+  const n = shownQueue.length;
   const questions = view.interactions.filter((i) => i.questions.length > 0);
   const prompts = view.interactions.filter((i) => i.questions.length === 0);
   return (
@@ -437,13 +474,13 @@ export function NeedsYouView({ q, refetchAll, mons, threads, accents }: { q: Que
             <CardView key={c.id} card={c} list="cards" presets={view.presets} isArmed={arming.isArmed(c.id, c.rev)} act={act} mon={mons.get(c.origin) ?? null} monType={c.project ? (accents?.get(c.project) ?? null) : null} />
           ))}
           {questions.map((i) => (
-            <QuestionCard key={i.id} ix={i} isArmed={arming.isArmed(ixKey(i), 0)} mon={mons.get(i.address) ?? null} onSend={(a) => answerQuestion(i, a)} onOpen={() => navigate.toThread(i.threadId)} />
+            <OwnerInteraction key={i.id} prompt={i} arming={arming} refetchAll={refetchAll} mon={mons.get(i.address) ?? null} />
           ))}
           {view.cards.length + questions.length === 0 && prompts.length > 0 ? <p className="m-0 text-sm text-muted-foreground">No cards to answer: the threads below wait on you.</p> : null}
         </div>
       </section>
 
-      <OwnerActionList actions={view.actions ?? []} closed={view.recentlyWithdrawn ?? []} check={arming.check} isArmed={arming.isArmed} refetch={refetchAll} />
+      <OwnerActionList actions={view.actions ?? []} check={arming.check} isArmed={arming.isArmed} refetch={refetchAll} />
 
       {prompts.length > 0 ? (
         <Section title="Waiting on an agent" count={prompts.length}>

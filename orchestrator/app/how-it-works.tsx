@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Markdown, experimental_copyToClipboard, experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
 import { Copy } from "lucide-react";
-import { rpcContract } from "../contract.ts";
+import { GUIDE_IMAGE, WRITE_BASE, rpcContract } from "../contract.ts";
 import { STARTER_PROMPTS, copyStarterPrompt, guideSections } from "./guide.ts";
 import { CompactBar } from "./reply-composer.tsx";
 import { Button } from "./ui/button.tsx";
@@ -71,7 +71,7 @@ export function HowItWorks({ section }: { section?: string }) {
       </nav>
       {sections.map(({ id, body, label }) => (
         <section key={id} tabIndex={-1} aria-label={label} data-guide-section={id} className="min-w-0 scroll-mt-3 border-t py-4 focus:outline-none">
-          <Markdown content={body} />
+          <Markdown content={body.replace(`(${GUIDE_IMAGE.slice(1)})`, `(${WRITE_BASE}${GUIDE_IMAGE})`)} />
           {id === "starter-prompts" ? (
             <div className="mt-3 grid gap-2 @min-[590px]:grid-cols-2">
               {STARTER_PROMPTS.map((prompt) => <StarterPrompt key={prompt.id} prompt={prompt} />)}

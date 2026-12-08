@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { experimental_useRpcQuery, useRealtime } from "@get-bb/plugin-sdk/app";
-import { BOARD_COLUMNS, CHANGED_CHANNEL, WRITES, rpcContract, type boardMoveBody, type BoardColumn, type BoardTask, type Deliverables, type NeedsYou, type Projects, type Scope, type WorkBoard } from "../contract.ts";
-import { COLUMN_LABEL, whyText, chipsOf, columnAfterPick, columnsOf, firstColumn, movedByYou, unfiledCount, type BoardLens, type LensMove } from "./work-board-model.ts";
+import { BOARD_COLUMNS, BOARD_GROUPS, CHANGED_CHANNEL, WRITES, rpcContract, type BoardGroup, type boardMoveBody, type BoardColumn, type BoardTask, type Deliverables, type NeedsYou, type Projects, type Scope, type WorkBoard } from "../contract.ts";
+import { COLUMN_LABEL, whyText, chipsOf, columnAfterPick, firstColumn, laneTotals, lanesOf, movedByYou, stagesOf, unfiledCount, waitingOf, type BoardLens, type LensMove, type StageColumn, type WaitingRow } from "./work-board-model.ts";
 import { touches } from "../change-notice.ts";
 import { KIND_TONES, css, type Tone } from "./palette.ts";
 import { useElementWidth } from "./panes.tsx";
@@ -17,7 +17,9 @@ import { Card } from "./ui/card.tsx";
 import { TaskPanel } from "./work-board-panel.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { boardTones, toneVars } from "./project-colour.ts";
-import { boardRows, drawnFolds, useFolded } from "./board-fold.ts";
+import { boardRows, drawnFolds, useBoardGroup, useFolded, useLaneState } from "./board-fold.ts";
+import { LANES_MIN, Lanes, WaitingMini, lanesCss } from "./work-board-lanes.tsx";
+import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group.tsx";
 
 const BOARD_DEBOUNCE_MS = 800;
 export const SIX_COLUMNS_MIN = 6 * 140 + 5 * 8;
@@ -64,6 +66,8 @@ const headCss = /* css */ `
 .wb[data-layout="one"] .wb-head { display: contents; }
 .wb[data-layout="one"] .wb-top { position: sticky; top: 0; z-index: 3; margin-top: -8px; padding: 8px 0; background: var(--background); }
 .wb .wb-side { top: calc(var(--wb-head-h, 0px) + 8px); max-height: calc(100dvh - 140px - var(--wb-head-h, 0px)); }
+.wb-top > [data-board-group] { order: 1; }
+.wb-top > [data-board-since] > [data-since-counts], .wb-top > [data-board-stale] { order: 2; }
 `;
 
 const foldCss = /* css */ `
@@ -117,10 +121,11 @@ export function useWorkBoard(since: number | null = null) {
       clearTimeout(timer.current);
     };
   }, []);
-  return { ...q, data: q.data ?? last.current };
+  // the last board while another period's read is pending or failed: its Shipped is not the period picked
+  return { ...q, data: q.data ?? last.current, stale: !q.data && !!last.current };
 }
 
-function TaskCard({ t, now, selected, tone, onOpen, lensChip }: { t: BoardTask; now: number; selected: boolean; tone: Tone | undefined; onOpen: (id: string) => void; lensChip: ReactNode }) {
+function TaskCard({ t, now, selected, tone, onOpen, lensChip, inLane = false }: { t: BoardTask; now: number; selected: boolean; tone: Tone | undefined; onOpen: (id: string) => void; lensChip: ReactNode; inLane?: boolean }) {
   const moved = movedByYou(t);
   return (
     <Card
@@ -141,9 +146,11 @@ function TaskCard({ t, now, selected, tone, onOpen, lensChip }: { t: BoardTask; 
       }}
     >
       <span className="wb-chips flag" data-card-top="">
-        <Badge variant="secondary" className="wb-proj" data-chip="project" data-tone={tone ? "" : undefined}>
-          {t.project}
-        </Badge>
+        {inLane ? null : (
+          <Badge variant="secondary" className="wb-proj" data-chip="project" data-tone={tone ? "" : undefined}>
+            {t.project}
+          </Badge>
+        )}
         {moved ? (
           <Kind of="link" group="link" data-hand-chip="">
             moved by you
@@ -174,7 +181,7 @@ function TaskCard({ t, now, selected, tone, onOpen, lensChip }: { t: BoardTask; 
   );
 }
 
-function Column({ column, tasks, now, selected, tones, onOpen, chip, solo = false, folded = false, onFold }: { column: BoardColumn; tasks: BoardTask[]; now: number; selected: string | null; tones: Map<string, Tone> | null; onOpen: (id: string) => void; chip: (id: string) => ReactNode; solo?: boolean; folded?: boolean; onFold?: (c: BoardColumn) => void }) {
+function Column({ column, tasks, rows, covered, mixed = [], count, now, selected, tones, onOpen, chip, solo = false, folded = false, onFold }: { column: BoardColumn; tasks: BoardTask[]; rows: WaitingRow[]; covered: ReadonlySet<string>; mixed?: StageColumn["mixed"]; count: number | string; now: number; selected: string | null; tones: Map<string, Tone> | null; onOpen: (id: string) => void; chip: (id: string) => ReactNode; solo?: boolean; folded?: boolean; onFold?: (c: BoardColumn) => void }) {
   const label = COLUMN_LABEL[column];
   return (
     <section className="wb-col" data-column={column} aria-label={label} data-solo={solo || undefined} data-folded={folded || undefined}>
@@ -185,19 +192,25 @@ function Column({ column, tasks, now, selected, tones, onOpen, chip, solo = fals
               {folded ? <ChevronRight aria-hidden /> : <ChevronDown aria-hidden />}
               {label}
             </span>
-            <span className="tabular-nums">{tasks.length}</span>
+            <span className="tabular-nums">{count}</span>
           </Btn>
         </h3>
       ) : (
         <h3 className="wb-col-h m-0">
           <span>{label}</span>
-          <span className="tabular-nums">{tasks.length}</span>
+          <span className="tabular-nums">{count}</span>
         </h3>
       )}
-      {folded ? null : tasks.map((t) => (
-        <TaskCard key={t.id} t={t} now={now} selected={t.id === selected} tone={tones?.get(t.project)} onOpen={onOpen} lensChip={chip(t.id)} />
-      ))}
-      {!folded && tasks.length === 0 ? <p className="wb-empty m-0">Nothing here</p> : null}
+      {folded
+        ? null
+        : (rows.length ? mixed : tasks.map((task) => ({ task }))).map((x) =>
+            "row" in x ? (
+              <WaitingMini key={x.row.key} r={x.row} selected={selected} onOpen={onOpen} project drags={!!x.row.task && covered.has(x.row.task)} />
+            ) : (
+              <TaskCard key={x.task.id} t={x.task} now={now} selected={x.task.id === selected} tone={tones?.get(x.task.project)} onOpen={onOpen} lensChip={chip(x.task.id)} />
+            ),
+          )}
+      {!folded && tasks.length === 0 && rows.length === 0 ? <p className="wb-empty m-0">Nothing here</p> : null}
     </section>
   );
 }
@@ -260,19 +273,23 @@ function MoveTo({ t, onMove }: { t: BoardTask; onMove: (to: BoardColumn) => void
 
 export type BoardPlace = { project: string | null; task: string | null };
 
-export type PanelReads = { needs: NeedsYou | undefined; scope: Scope | undefined; deliverables: Deliverables | undefined; projects: Projects | undefined; refetchAll: () => void };
+export type PanelReads = { needs: NeedsYou | undefined; needsFailed?: boolean; scope: Scope | undefined; deliverables: Deliverables | undefined; projects: Projects | undefined; refetchAll: () => void };
 
 export type BoardShown = { since: number; ids: ReadonlySet<string> };
 export type SinceSlot = (project: string | null, onLens: (lens: BoardLens) => void, shown: BoardShown | null) => ReactNode;
 export type MovedChipSlot = (move: LensMove, now: number) => ReactNode;
 
-export function BoardView({ place, onPlace, switcher, since, movedChip, reads }: { place: BoardPlace; onPlace: (p: BoardPlace, how?: "push" | "replace") => void; switcher: ReactNode; since?: SinceSlot; movedChip?: MovedChipSlot; reads: PanelReads }) {
+export function BoardView({ place, onPlace, switcher, since, movedChip, reads, order = [] }: { place: BoardPlace; onPlace: (p: BoardPlace, how?: "push" | "replace") => void; switcher: ReactNode; since?: SinceSlot; movedChip?: MovedChipSlot; reads: PanelReads; order?: readonly string[] }) {
   const [lens, setLens] = useState<BoardLens | null>(null);
   const q = useWorkBoard(lens?.since ?? null);
   const [width, root] = useElementWidth();
   const head = useHeadHeight();
   const { folded, toggle } = useFolded(place.project);
   const phone = useTouchPhone();
+  const { group, pick: pickGroup } = useBoardGroup();
+  const { lanes: laneState, set: setLanes } = useLaneState();
+  const wide = !phone && width >= LANES_MIN;
+  const byProject = wide && group === "project";
   const now = useMinute();
   const [picked, setPicked] = useState<BoardColumn | null>(null);
   const [pickWas, setPickWas] = useState<string | null>(null);
@@ -301,8 +318,24 @@ export function BoardView({ place, onPlace, switcher, since, movedChip, reads }:
       <style href={styleHref("orch-work-board-fold", foldCss)} precedence="default">
         {foldCss}
       </style>
+      <style href={styleHref("orch-work-board-lanes", lanesCss)} precedence="default">
+        {lanesCss}
+      </style>
     </>
   );
+  const groupBy = wide ? (
+    <div className="ml-auto flex items-center gap-2" data-board-group={group}>
+      <span className="text-xs text-muted-foreground">Group by</span>
+      <ToggleGroup type="single" variant="outline" size="sm" aria-label="Group by" value={group} onValueChange={(v) => (BOARD_GROUPS as readonly string[]).includes(v) && v !== group && pickGroup(v as BoardGroup)}>
+        <ToggleGroupItem value="project" data-group-pick="project">
+          Project
+        </ToggleGroupItem>
+        <ToggleGroupItem value="stage" data-group-pick="stage">
+          Stage
+        </ToggleGroupItem>
+      </ToggleGroup>
+    </div>
+  ) : null;
   const top = (project: string | null) => (
     <div className="wb-top">
       {switcher}
@@ -317,6 +350,15 @@ export function BoardView({ place, onPlace, switcher, since, movedChip, reads }:
           </Btn>
         </span>
       ) : null}
+      {reads.needsFailed ? (
+        <span className="flex items-center gap-1 text-xs text-muted-foreground" role="status" data-needs-failed="">
+          Couldn't load Needs you
+          <Btn tone="ghost" size="sm" className="h-6 px-2 text-xs" onClick={reads.refetchAll}>
+            Retry
+          </Btn>
+        </span>
+      ) : null}
+      {groupBy}
     </div>
   );
   if (!board)
@@ -330,22 +372,27 @@ export function BoardView({ place, onPlace, switcher, since, movedChip, reads }:
       </div>
     );
   const slugs = board.projects.map((p) => p.slug);
-  const project = place.project && slugs.includes(place.project) ? place.project : null;
-  const cols = columnsOf(board, project, lens);
+  const linked = place.project && slugs.includes(place.project) ? place.project : null;
+  const project = byProject ? null : linked;
+  const rows = waitingOf(board, reads.needs);
+  const cols = stagesOf(board, project, lens, rows, order);
   const pickNow = lens?.pick ? `${lens.pick.key}:${lens.pick.ids.join(",")}` : null;
   if (pickNow !== pickWas) {
     setPickWas(pickNow);
     setPicked(columnAfterPick(picked, cols));
   }
   const drawn = drawnFolds(folded, cols, !!lens?.pick);
+  const waitsKnown = !!reads.needs && !reads.needsFailed;
+  const shipKnown = !q.stale;
+  const countOf = (c: StageColumn) => ((c.column === "waiting" && !waitsKnown) || (c.column === "shipped" && !shipKnown) ? "…" : c.count);
   const chip = (id: string): ReactNode => {
     const move = lens?.moved[id];
     return move && movedChip ? movedChip(move, now) : null;
   };
-  const layout = phone || (width > 0 && width < THREE_COLUMNS_MIN) ? "one" : width > 0 && width < SIX_COLUMNS_MIN ? "three" : "six";
+  const layout = byProject ? "lanes" : phone || (width > 0 && width < THREE_COLUMNS_MIN) ? "one" : width > 0 && width < SIX_COLUMNS_MIN ? "three" : "six";
   const one = layout === "one";
   const shown = picked ?? firstColumn(cols);
-  const open = (id: string) => onPlace({ project, task: place.task === id ? null : id });
+  const open = (id: string) => onPlace({ project: linked, task: place.task === id ? null : id });
   const tones = reads.projects ? boardTones([...reads.projects, ...board.projects]) : null;
   const openTask = place.task ? board.projects.flatMap((p) => p.tasks).find((t) => t.id === place.task) ?? null : null;
   const after = () => {
@@ -366,16 +413,24 @@ export function BoardView({ place, onPlace, switcher, since, movedChip, reads }:
       deliverables={reads.deliverables}
       projects={reads.projects}
       after={after}
-      onClose={() => onPlace({ project, task: null })}
+      onClose={() => onPlace({ project: linked, task: null })}
       move={<MoveTo t={openTask} onMove={(to) => moveTask(openTask.id, to)} />}
     />
   ) : null;
+  const openLane = (byProject && linked) || laneState.open;
+  const onLane = (slug: string) => {
+    setLanes({ ...laneState, open: openLane === slug ? null : slug });
+    if (linked) onPlace({ project: null, task: place.task }, "replace");
+  };
+  const lanes = byProject ? lanesOf(board, order, rows, lens, waitsKnown) : [];
+  const projectsBy = new Map((reads.projects ?? []).map((p) => [p.slug, p]));
   const trays = board.projects.filter((p) => (!project || p.slug === project) && unfiledCount(p.unfiled) > 0);
   return (
     <div ref={root} className="wb" data-work-board="" data-layout={layout} data-board-project={project ?? "all"}>
       {styles}
       <div ref={head} className="wb-head" data-board-head="">
         {top(project)}
+        {byProject ? null : (
         <div className="wb-chips" role="group" aria-label="Project" data-board-filter="">
           <Btn tone={project === null ? "primary" : "outline"} size="sm" aria-pressed={project === null} data-board-project-pick="all" onClick={() => onPlace({ project: null, task: null }, "replace")}>
             All projects
@@ -389,18 +444,44 @@ export function BoardView({ place, onPlace, switcher, since, movedChip, reads }:
             );
           })}
         </div>
+        )}
       </div>
       <PageError where="work-board" />
-      {one ? (
+      {byProject ? (
+        <div className="wb-body">
+          <Lanes
+            lanes={lanes}
+            totals={laneTotals(lanes)}
+            open={openLane}
+            waitsKnown={waitsKnown}
+            shipKnown={shipKnown}
+            quietOpen={laneState.quiet}
+            projects={projectsBy}
+            tones={tones}
+            since={board.since}
+            now={now}
+            selected={place.task}
+            onLane={onLane}
+            onQuiet={() => setLanes({ ...laneState, quiet: !laneState.quiet })}
+            onOpen={open}
+            card={(t) => <TaskCard t={t} now={now} selected={t.id === place.task} tone={tones?.get(t.project)} onOpen={open} lensChip={chip(t.id)} inLane />}
+          />
+          {panel ? (
+            <aside className="wb-side" data-panel-side="">
+              {panel}
+            </aside>
+          ) : null}
+        </div>
+      ) : one ? (
         <>
           <div className="wb-chips" role="group" aria-label="Column" data-board-columns="">
             {cols.map((c) => (
               <Btn key={c.column} tone={c.column === shown ? "primary" : "outline"} size="sm" aria-pressed={c.column === shown} data-board-column-pick={c.column} onClick={() => setPicked(c.column)}>
-                {COLUMN_LABEL[c.column]} <span className="tabular-nums opacity-70">{c.tasks.length}</span>
+                {COLUMN_LABEL[c.column]} <span className="tabular-nums opacity-70">{countOf(c)}</span>
               </Btn>
             ))}
           </div>
-          <Column solo column={shown} tasks={cols.find((c) => c.column === shown)!.tasks} now={now} selected={place.task} tones={tones} onOpen={open} chip={chip} />
+          <Column solo {...cols.find((c) => c.column === shown)!} count={countOf(cols.find((c) => c.column === shown)!)} now={now} selected={place.task} tones={tones} onOpen={open} chip={chip} />
           {panel ? (
             <div ref={sheet} className="wb-sheet" data-panel-sheet="">
               {panel}
@@ -413,7 +494,7 @@ export function BoardView({ place, onPlace, switcher, since, movedChip, reads }:
             {boardRows(cols, layout === "six" ? "six" : "three").map((row) => (
               <div key={row[0]!.column} className="wb-row" data-board-row="">
                 {row.map((c) => (
-                  <Column key={c.column} column={c.column} tasks={c.tasks} now={now} selected={place.task} tones={tones} onOpen={open} chip={chip} folded={drawn.has(c.column)} onFold={lens?.pick && c.tasks.length ? undefined : toggle} />
+                  <Column key={c.column} {...c} count={countOf(c)} now={now} selected={place.task} tones={tones} onOpen={open} chip={chip} folded={drawn.has(c.column)} onFold={lens?.pick && c.tasks.length + c.rows.length ? undefined : toggle} />
                 ))}
               </div>
             ))}
