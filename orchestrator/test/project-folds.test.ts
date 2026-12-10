@@ -232,26 +232,59 @@ test("ProjectExpandBody folds every section with >10 items by default and mounts
   assert.ok(html.includes("min-height: 44px"), "coarse touch fold headers are at least 44 px");
 });
 
-test("ProjectExpandBody opens every section with <=10 items by default", () => {
+test("ProjectExpandBody defaults Waiting on, Open PRs, and Deliverables collapsed on a fresh viewer while keeping Needs you and Thread flow open for <=10 items", () => {
   const data = makeHeavyData(3);
-  const html = renderToStaticMarkup(
-    h(ProjectExpandBody, {
-      project: data.project as never,
-      items: data.items as never,
-      lanes: data.lanes,
-      roster: data.roster as never,
-      deliverables: data.deliverables as never,
-      now: NOW,
-      cos: "CoS",
-    }),
-  );
-  for (const sec of ["needs", "thread-flow", "waits", "prs", "deliverable"]) {
-    assert.ok(html.includes(`data-fold-section="${sec}" data-fold-open="true"`), `${sec} defaults open for 3 items`);
+  const store = makeMemStore();
+  const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { value: store, configurable: true });
+  try {
+    const freshHtml = renderToStaticMarkup(
+      h(ProjectExpandBody, {
+        project: data.project as never,
+        items: data.items as never,
+        lanes: data.lanes,
+        roster: data.roster as never,
+        deliverables: data.deliverables as never,
+        now: NOW,
+        cos: "CoS",
+      }),
+    );
+    for (const sec of ["needs", "thread-flow"]) {
+      assert.ok(freshHtml.includes(`data-fold-section="${sec}" data-fold-open="true"`), `${sec} defaults open for 3 items`);
+    }
+    for (const sec of ["waits", "prs", "deliverable"]) {
+      assert.ok(freshHtml.includes(`data-fold-section="${sec}" data-fold-open="false"`), `${sec} must start collapsed on a fresh viewer`);
+    }
+    assert.equal((freshHtml.match(/data-expand-need=/g) ?? []).length, 3);
+    assert.equal((freshHtml.match(/data-wait-line=/g) ?? []).length, 0, "waits mounts 0 rows while collapsed");
+    assert.equal((freshHtml.match(/data-expand-pr=/g) ?? []).length, 0, "prs mounts 0 rows while collapsed");
+    assert.equal((freshHtml.match(/data-expand-deliverable=/g) ?? []).length, 0, "deliverable mounts 0 rows while collapsed");
+    assert.ok(freshHtml.includes("3 live · 3 folded"), "waits header keeps its count summary while collapsed");
+    assert.ok(freshHtml.includes("3 open"), "PRs header keeps its count summary while collapsed");
+    assert.ok(freshHtml.includes('data-fold-section="deliverable"'), "deliverables header renders with count");
+
+    saveCollapsed(projectFoldsKey(SLUG), new Set(["o:waits", "o:prs", "o:deliverable"]), store);
+    const expandedHtml = renderToStaticMarkup(
+      h(ProjectExpandBody, {
+        project: data.project as never,
+        items: data.items as never,
+        lanes: data.lanes,
+        roster: data.roster as never,
+        deliverables: data.deliverables as never,
+        now: NOW,
+        cos: "CoS",
+      }),
+    );
+    for (const sec of ["waits", "prs", "deliverable"]) {
+      assert.ok(expandedHtml.includes(`data-fold-section="${sec}" data-fold-open="true"`), `${sec} stays expanded once opened by the viewer`);
+    }
+    assert.equal((expandedHtml.match(/data-wait-line=/g) ?? []).length, 3);
+    assert.equal((expandedHtml.match(/data-expand-pr=/g) ?? []).length, 3);
+    assert.equal((expandedHtml.match(/data-expand-deliverable=/g) ?? []).length, 3);
+  } finally {
+    if (prev) Object.defineProperty(globalThis, "localStorage", prev);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
   }
-  assert.equal((html.match(/data-expand-need=/g) ?? []).length, 3);
-  assert.equal((html.match(/data-wait-line=/g) ?? []).length, 3);
-  assert.equal((html.match(/data-expand-pr=/g) ?? []).length, 3);
-  assert.equal((html.match(/data-expand-deliverable=/g) ?? []).length, 3);
 });
 
 test("ProjectDetail folds waits when >10 items with 0 rows mounted", () => {
@@ -406,6 +439,106 @@ test("ProjectExpandBody inlineAsks folds when >10, opens when <=10, and needsFir
     );
     assert.ok(smallHtml.includes('data-fold-section="needs" data-fold-open="true"'), "<=10 inline asks start open");
     assert.equal((smallHtml.match(/data-ask-item=/g) ?? []).length, 4, "all 4 RailAskRow items render when <=10");
+  } finally {
+    if (prev) Object.defineProperty(globalThis, "localStorage", prev);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
+
+test("Workstream groups start open, show stage summary + accurate lead-aware counts, and persist folds per project", () => {
+  const store = makeMemStore();
+  const prev = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { value: store, configurable: true });
+  try {
+    const project = {
+      ...baseProject,
+      slug: "cedar-groups",
+      prs: [
+        { number: 701, url: "https://github.com/example-org/cedar/pull/701", state: "draft", checks: "pending", review: "none", attention: "none" },
+        { number: 702, url: "https://github.com/example-org/cedar/pull/702", state: "draft", checks: "pending", review: "none", attention: "none" },
+        { number: 703, url: "https://github.com/example-org/cedar/pull/703", state: "open", checks: "passing", review: "review_required", attention: "review_requested" },
+      ],
+    };
+    const roster = [
+      {
+        threadId: "thr-lead", address: "lead:cedar-groups", role: "lead", project: "cedar-groups", monType: "fire", priority: "normal",
+        held: false, status: "idle", engineStatus: "idle", idleAt: NOW - 600_000, title: "Lead · cedar-groups", lastReport: null,
+        provider: "claude-code", mon: null, form: null, level: 1, xp: 0, xpThis: 0, xpNext: 100, model: "claude",
+        usedTokens: null, contextWindow: null, branch: "main", pr: null, unread: false, flags: [],
+      },
+      {
+        threadId: "thr-1", address: "thread:cedar-groups:1", role: "thread", project: "cedar-groups", monType: "fire", priority: "normal",
+        held: false, status: "idle", engineStatus: "idle", idleAt: NOW - 600_000, title: "Worker one", lastReport: null,
+        provider: "codex", mon: null, form: null, level: 1, xp: 0, xpThis: 0, xpNext: 100, model: "codex",
+        usedTokens: null, contextWindow: null, branch: "feat/one",
+        pr: { url: "https://github.com/example-org/cedar/pull/701", number: 701, state: "draft", checks: "pending", review: "none", attention: "none" },
+        unread: false, flags: [], taskId: "t-alpha",
+      },
+      {
+        threadId: "thr-2", address: "thread:cedar-groups:2", role: "thread", project: "cedar-groups", monType: "fire", priority: "normal",
+        held: false, status: "active", engineStatus: "active", idleAt: null, title: "Worker two", lastReport: null,
+        provider: "codex", mon: null, form: null, level: 1, xp: 0, xpThis: 0, xpNext: 100, model: "codex",
+        usedTokens: null, contextWindow: null, branch: "feat/two",
+        pr: { url: "https://github.com/example-org/cedar/pull/703", number: 703, state: "open", checks: "passing", review: "review_required", attention: "review_requested" },
+        unread: false, flags: [], taskId: "t-beta",
+      },
+    ];
+    const boardTasks = [
+      {
+        id: "t-alpha", project: "cedar-groups", title: "Alpha stream", state: "open", step: null, column: "in_progress",
+        derived: "in_progress", since: NOW - HOUR, why: "", hand: null, sig: "a",
+        threads: [{ address: "thread:cedar-groups:1", threadId: "thr-1", state: "idle", live: true }],
+        prs: [
+          { url: "https://github.com/example-org/cedar/pull/701", number: 701, state: "draft", checks: "pending", review: "none", attention: "none", wait: null, at: NOW - HOUR, thread: "thread:cedar-groups:1", source: "github" },
+          { url: "https://github.com/example-org/cedar/pull/702", number: 702, state: "draft", checks: "pending", review: "none", attention: "none", wait: null, at: NOW - HOUR, thread: null, source: "github" },
+        ],
+        deliverables: [], cards: [],
+      },
+      {
+        id: "t-beta", project: "cedar-groups", title: "Beta stream", state: "open", step: null, column: "in_progress",
+        derived: "in_progress", since: NOW - HOUR, why: "", hand: null, sig: "b",
+        threads: [{ address: "thread:cedar-groups:2", threadId: "thr-2", state: "working", live: true }],
+        prs: [
+          { url: "https://github.com/example-org/cedar/pull/703", number: 703, state: "open", checks: "passing", review: "review_required", attention: "review_requested", wait: null, at: NOW - HOUR, thread: "thread:cedar-groups:2", source: "github" },
+        ],
+        deliverables: [], cards: [],
+      },
+    ];
+    const lanes = buildLanes(roster as never, undefined).get("cedar-groups") ?? [];
+    const openHtml = renderToStaticMarkup(
+      h(ProjectExpandBody, {
+        project: project as never,
+        items: [],
+        lanes,
+        roster: roster as never,
+        boardTasks: boardTasks as never,
+        now: NOW,
+        cos: "CoS",
+      }),
+    );
+    assert.ok(openHtml.includes('data-ws-group-key="task:t-alpha" data-ws-group-open="true"'));
+    assert.ok(openHtml.includes('data-ws-group-key="task:t-beta" data-ws-group-open="true"'));
+    assert.ok(openHtml.includes("1 thread · lead"), "header labels lead row alongside thread");
+    assert.ok(openHtml.includes('data-ws-group-stages=""'), "header shows mini stage summary");
+    assert.ok(openHtml.includes('data-stage-dot="building"'));
+    assert.ok(openHtml.includes('data-stage-dot="in review"'));
+    assert.equal((openHtml.match(/data-workstream=/g) ?? []).length, 3, "all 3 rows mounted while groups are open");
+
+    saveCollapsed(projectFoldsKey("cedar-groups"), new Set(["c:ws:task:t-alpha"]), store);
+    const foldedHtml = renderToStaticMarkup(
+      h(ProjectExpandBody, {
+        project: project as never,
+        items: [],
+        lanes,
+        roster: roster as never,
+        boardTasks: boardTasks as never,
+        now: NOW,
+        cos: "CoS",
+      }),
+    );
+    assert.ok(foldedHtml.includes('data-ws-group-key="task:t-alpha" data-ws-group-open="false"'), "folded group persists closed");
+    assert.ok(foldedHtml.includes('data-ws-group-key="task:t-beta" data-ws-group-open="true"'), "sibling group stays open");
+    assert.equal((foldedHtml.match(/data-workstream=/g) ?? []).length, 1, "folded group mounts 0 rows; only open sibling row mounts");
   } finally {
     if (prev) Object.defineProperty(globalThis, "localStorage", prev);
     else delete (globalThis as { localStorage?: unknown }).localStorage;

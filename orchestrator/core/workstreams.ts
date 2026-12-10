@@ -48,6 +48,7 @@ export interface Workstream {
 }
 
 export interface WorkstreamGroup {
+  key: string;
   taskId: string | null;
   title: string;
   meta: string;
@@ -865,18 +866,18 @@ export function formatStageSummary(list: readonly Workstream[]): string {
 }
 
 export function groupWorkstreams(list: readonly Workstream[]): WorkstreamGroup[] {
-  const groups = new Map<string, { taskId: string | null; title: string; isScope: boolean; items: Workstream[] }>();
+  const groups = new Map<string, { key: string; taskId: string | null; title: string; isScope: boolean; items: Workstream[] }>();
   const noTask: Workstream[] = [];
 
   for (const w of list) {
     if (w.scopeTaskId) {
       const key = `scope:${w.scopeTaskId}`;
-      const g = groups.get(key) ?? { taskId: null, title: w.taskTitle ?? w.title, isScope: true, items: [] };
+      const g = groups.get(key) ?? { key, taskId: null, title: w.taskTitle ?? w.title, isScope: true, items: [] };
       g.items.push(w);
       groups.set(key, g);
     } else if (w.taskId || w.taskTitle) {
       const key = w.taskId ? `task:${w.taskId}` : `title:${normTitle(w.taskTitle!)}`;
-      const g = groups.get(key) ?? { taskId: w.taskId, title: w.taskTitle ?? w.title, isScope: false, items: [] };
+      const g = groups.get(key) ?? { key, taskId: w.taskId, title: w.taskTitle ?? w.title, isScope: false, items: [] };
       g.items.push(w);
       groups.set(key, g);
     } else {
@@ -885,13 +886,24 @@ export function groupWorkstreams(list: readonly Workstream[]): WorkstreamGroup[]
   }
 
   const metaOf = (g: { isScope: boolean; items: Workstream[] }): string => {
-    if (g.isScope) return "scope";
-    const threads = g.items.filter((i) => i.threadId !== null || (i.address?.startsWith("thread:") ?? false)).length;
-    if (threads === 0) return "no thread yet";
-    return threads === 1 ? "1 thread" : `${threads} threads`;
+    if (g.isScope) return g.items.length === 1 ? "scope" : `${g.items.length} scope`;
+    let threads = 0;
+    let leads = 0;
+    let other = 0;
+    for (const i of g.items) {
+      if (i.actor === "lead" || (i.address?.startsWith("lead:") ?? false)) leads++;
+      else if (i.threadId !== null || (i.address?.startsWith("thread:") ?? false)) threads++;
+      else other++;
+    }
+    const parts: string[] = [];
+    if (threads > 0) parts.push(threads === 1 ? "1 thread" : `${threads} threads`);
+    if (leads > 0) parts.push(leads === 1 ? "lead" : `${leads} lead`);
+    if (other > 0) parts.push(other === 1 ? "1 item" : `${other} items`);
+    return parts.join(" · ") || "0 items";
   };
 
   const result: WorkstreamGroup[] = [...groups.values()].map((g) => ({
+    key: g.key,
     taskId: g.taskId,
     title: g.title,
     meta: metaOf(g),
@@ -899,6 +911,7 @@ export function groupWorkstreams(list: readonly Workstream[]): WorkstreamGroup[]
   }));
   if (noTask.length > 0) {
     result.push({
+      key: "no-task",
       taskId: null,
       title: "No task",
       meta: metaOf({ isScope: false, items: noTask }),

@@ -142,11 +142,12 @@ function StepActionReply({
   );
 }
 
-export function OwnerActionRow({ row, now, check, isArmed, refetch, moved, step = false }: RowControls & {
+export function OwnerActionRow({ row, now, check, isArmed, refetch, moved, step = false, detail = false }: RowControls & {
   row: OwnerAction;
   now: number;
   moved: (row: OwnerAction) => void;
   step?: boolean;
+  detail?: boolean;
 }) {
   useGate();
   const { terminals, hosts } = useSdk();
@@ -210,7 +211,7 @@ export function OwnerActionRow({ row, now, check, isArmed, refetch, moved, step 
     const result = await record({ id: row.id, rev: row.rev, state, note: sent.trim() }, () => {
       if (!step) setDraft((current) => (current === sent ? "" : current));
       if (state === "done") moved(row);
-      else setExpanded(false);
+      else if (!detail) setExpanded(false);
     });
     return Boolean(result?.ok);
   };
@@ -262,7 +263,7 @@ export function OwnerActionRow({ row, now, check, isArmed, refetch, moved, step 
 
   const hint = useContext(HintScope);
   const canReply = !done && !row.action_unavailable && !(action?.kind === "paste" || row.human_only === "secrets_paste");
-  const replying = !step && canReply && replyShown({ expanded, focused, draft });
+  const replying = !step && !detail && canReply && replyShown({ expanded, focused, draft });
   const markHint = hint?.mark;
   useLayoutEffect(() => {
     if (!markHint) return;
@@ -271,7 +272,9 @@ export function OwnerActionRow({ row, now, check, isArmed, refetch, moved, step 
   }, [markHint, row.id, replying]);
   const Chevron = expanded ? ChevronDown : ChevronRight;
   const secretsOnly = action?.kind === "paste" || row.human_only === "secrets_paste";
-  if (matchesAction(gate.lock?.action, row.id, row.rev)) return step ? <div className="px-4 pt-4"><Sent /></div> : <li className="border-b py-2 last:border-b-0"><Sent /></li>;
+  if (matchesAction(gate.lock?.action, row.id, row.rev)) {
+    return step ? <div className="px-4 pt-4"><Sent /></div> : detail ? <Sent /> : <li className="border-b py-2 last:border-b-0"><Sent /></li>;
+  }
   const runControls = (
     <>
       {shell && canAct && !unavailable && <Btn size="sm" tone="primary" disabled={disabled || pendingCwd} data-armed={armed} onClick={() => void run()}>Type in terminal again</Btn>}
@@ -334,6 +337,69 @@ export function OwnerActionRow({ row, now, check, isArmed, refetch, moved, step 
         </div>
         {!done && !secretsOnly && !row.action_unavailable && (
           <StepActionReply draftKey={`owner:${row.id}@${row.rev}`} title={row.title} detailsId={detailsId} disabled={disabled} armed={armed} onSend={(s, n) => send(s, n)} />
+        )}
+      </div>
+    );
+  if (detail)
+    return (
+      <div data-card={row.id} data-rev={row.rev} data-action-detail={row.id} className="flex min-w-0 flex-col gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-2">
+          <h4 className="m-0 min-w-0 flex-1 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">{row.title}</h4>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {requested && !row.action_unavailable && (
+              <Btn size="sm" disabled={disabled || (pendingCwd && terminalAvailable)} data-armed={armed} onClick={() => void run(true)}>
+                I’ll do it
+              </Btn>
+            )}
+            {row.state === "accepted" && <Tag>On my list</Tag>}
+            {row.state === "agent" && <Tag>Agent working</Tag>}
+          </div>
+        </div>
+        <div className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
+          Asked by: {row.requester || "unknown"}
+          {row.state === "agent" && <> · {row.actor} is working on it</>}
+          {row.human_only && <> · {categoryLabels[row.human_only]}</>}
+          {row.action_unavailable && <> · Action details unavailable</>}
+        </div>
+        {(row.due_at != null || row.stale) && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+            <Deadline value={row.due_at} />
+            {row.stale && (
+              <>
+                <span>This action may no longer be needed.</span>
+                <Btn tone="ghost" size="sm" disabled={disabled} data-armed={armed} onClick={() => void update("withdrawn", () => moved(row))}>
+                  Not needed
+                </Btn>
+              </>
+            )}
+          </div>
+        )}
+        {detailRows}
+        {!done && secretsOnly && <p className="m-0 text-xs text-muted-foreground">Enter secrets in the Secrets form in the asker’s thread.</p>}
+        <div className="flex flex-wrap items-center gap-2">
+          {runControls}
+          {error}
+          <Btn size="sm" tone="ghost" className="ml-auto" disabled={disabled} data-armed={armed} onClick={() => void update(done ? "accepted" : "done", () => moved(row))}>
+            {done ? "Reopen" : "Done"}
+          </Btn>
+        </div>
+        {canReply && (
+          <OwnerReply
+            label={`Reply to ${row.title}`}
+            value={draft}
+            setValue={setDraft}
+            maxLength={600}
+            disabled={disabled}
+            armed={armed === "true"}
+            send={() => void send("reply")}
+            hintId={`${detailsId}-hint`}
+            hint={<p id={`${detailsId}-hint`} className="m-0 text-xs text-muted-foreground">{SECRETS_HINT}</p>}
+            actions={
+              <Btn size="sm" className="[@media(pointer:coarse)]:min-h-11" disabled={disabled || !draft.trim()} data-armed={armed} onClick={() => void send("done")}>
+                Send and mark done
+              </Btn>
+            }
+          />
         )}
       </div>
     );

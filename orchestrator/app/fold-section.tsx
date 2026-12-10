@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { defaultSectionOpen, useProjectFold } from "./pr-groups.ts";
+import type { StatusKey } from "./status-badge.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
@@ -10,8 +11,12 @@ export interface FoldSectionProps {
   projectSlug: string;
   sectionId: string;
   title: ReactNode;
+  icon?: ReactNode;
+  iconStatus?: StatusKey;
   count?: number | null;
+  badgeCount?: number | null;
   subtitle?: ReactNode;
+  quiet?: boolean;
   defaultOpen?: boolean;
   forceOpen?: boolean;
   phone?: boolean;
@@ -25,8 +30,12 @@ export function FoldSection({
   projectSlug,
   sectionId,
   title,
+  icon,
+  iconStatus = "idle",
   count,
+  badgeCount,
   subtitle,
+  quiet = false,
   defaultOpen,
   forceOpen = false,
   phone = false,
@@ -87,6 +96,8 @@ export function FoldSection({
     );
   }
 
+  const shownCount = badgeCount !== undefined ? badgeCount : count;
+
   return (
     <Collapsible open={open} onOpenChange={setOpen} asChild>
       <section
@@ -94,6 +105,7 @@ export function FoldSection({
         className={cn("pe-sec", className)}
         data-fold-section={sectionId}
         data-fold-open={open ? "true" : "false"}
+        data-quiet={quiet ? "true" : undefined}
         {...data}
       >
         <CollapsibleTrigger asChild>
@@ -108,15 +120,25 @@ export function FoldSection({
           >
             <span className="flex min-w-0 flex-1 items-center gap-1.5">
               {open ? <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
-              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{title}</span>
+              {icon ? (
+                <span data-sec-icon={iconStatus} aria-hidden="true">
+                  {icon}
+                </span>
+              ) : null}
+              <span className="min-w-0 truncate [overflow-wrap:anywhere]">{title}</span>
+              {shownCount !== undefined && shownCount !== null ? (
+                <Badge
+                  variant="secondary"
+                  className={cn("pe-count shrink-0 tabular-nums", quiet && "pe-count-quiet")}
+                  data-fold-count={subtitle ? undefined : ""}
+                >
+                  {shownCount}
+                </Badge>
+              ) : null}
             </span>
             {subtitle ? (
               <span className="pe-sub max-w-full shrink" data-fold-count="">
                 {subtitle}
-              </span>
-            ) : count !== undefined && count !== null ? (
-              <span className="pe-sub shrink-0" data-fold-count="">
-                {count}
               </span>
             ) : null}
           </Button>

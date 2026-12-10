@@ -21,7 +21,7 @@ import { AllWaits } from "./cc-lines.tsx";
 import { useIdentity } from "./identity.ts";
 import { PathwaysSection } from "./scope.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronDown, ChevronRight, Waypoints } from "lucide-react";
 import { useChangeNotice } from "./change-listener.ts";
 import { FlatBlocks } from "./visual-blocks.tsx";
 import { FoldRow } from "./fold-row.tsx";
@@ -578,6 +578,9 @@ export function PathwaysPart({ slug, narrow, open: first = false }: { slug: stri
               data-fold-toggle="pathways"
             >
               {open ? <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+              <span data-sec-icon="idle" aria-hidden="true">
+                <Waypoints className="size-3" aria-hidden />
+              </span>
               <span className="min-w-0 flex-1 text-start [overflow-wrap:anywhere]">Pathways</span>
             </Button>
           </CollapsibleTrigger>

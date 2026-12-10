@@ -1,6 +1,6 @@
 import { useState, type CSSProperties } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { ChevronDown, ChevronRight, CircleAlert, Clock, GitMerge, GitPullRequest, PackageCheck } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, Clock, GitMerge, GitPullRequest, PackageCheck, RotateCcw } from "lucide-react";
 import type { Board, BoardTask, Deliverables, ProjectHistory, Projects } from "../contract.ts";
 import { providerWord } from "../core/history.ts";
 import { stripMarkdown } from "../core/owner.ts";
@@ -10,9 +10,9 @@ import { KIND_TONES, ROLE_TONES, css } from "./palette.ts";
 import { modelLabel, type Lane } from "./lanes.ts";
 import { openInBb } from "./open-proof.ts";
 import { panel } from "./refs.ts";
+import { StatusBadge, statusBadgeCss, statusForFlowState, statusForPrChip, statusForStage } from "./status-badge.tsx";
 import { styleHref } from "./style-href.ts";
 import { motionCss, pickLiveThreadDotKeys } from "./motion.ts";
-import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 
 export type FlowState = "blocked" | "waiting" | "running" | "idle" | "done";
@@ -97,13 +97,6 @@ function humanizeBranch(branch: string | null | undefined): string {
 
 const STATE_RANK: Record<FlowState, number> = { blocked: 0, waiting: 1, running: 2, idle: 3, done: 4 };
 const STATE_LABEL: Record<FlowState, string> = { blocked: "blocked", waiting: "waiting", running: "running", idle: "idle", done: "done" };
-const STATE_TONE: Record<FlowState, "bad" | "warn" | "ok" | "quiet"> = {
-  blocked: "bad",
-  waiting: "warn",
-  running: "ok",
-  idle: "quiet",
-  done: "quiet",
-};
 
 const threadNumber = (address: string): string => {
   const m = /^thread:[^:]+:(\d+)$/.exec(address);
@@ -123,6 +116,7 @@ function prStatusSub(pr: { state: string; checks: string | null; review: string 
   if (pr.state === "merged") return { sub: "merged", tone: "merge", waiting: false };
   if (pr.state === "closed") return { sub: "closed", tone: "quiet", waiting: false };
   if (pr.checks === "failing" || pr.attention === "checks_failed") return { sub: "CI failing", tone: "bad", waiting: true };
+  if (pr.attention === "conflicts") return { sub: "conflicts", tone: "bad", waiting: true };
   if (pr.attention === "changes_requested" || pr.review === "changes_requested") return { sub: "changes asked", tone: "bad", waiting: true };
   if (pr.attention === "review_requested" || pr.review === "review_required") return { sub: "in review", tone: "warn", waiting: true };
   if (pr.checks === "pending" || pr.checks === "running") return { sub: "CI running", tone: "warn", waiting: true };
@@ -625,9 +619,9 @@ export const threadFlowCss = `
   background: var(--muted-foreground);
   opacity: 0.55;
 }
-[data-thread-flow] .tf-dot[data-state="running"] { background: var(--tf-done); opacity: 1; }
-[data-thread-flow] .tf-dot[data-state="waiting"] { background: var(--warning-text); opacity: 1; }
-[data-thread-flow] .tf-dot[data-state="blocked"] { background: var(--orch-danger); opacity: 1; }
+[data-thread-flow] .tf-dot[data-state="running"] { background: var(--sb-running); opacity: 1; }
+[data-thread-flow] .tf-dot[data-state="waiting"] { background: var(--sb-waiting); opacity: 1; }
+[data-thread-flow] .tf-dot[data-state="blocked"] { background: var(--sb-blocked); opacity: 1; }
 [data-thread-flow] .tf-edge-col {
   display: flex;
   align-items: center;
@@ -805,6 +799,16 @@ function OutputButton({ out }: { out: FlowOutputNode }) {
     ) : (
       <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
     );
+  const outStatus =
+    out.kind === "deliverable"
+      ? out.sub.toLowerCase().includes("review")
+        ? "in review"
+        : out.sub.toLowerCase().includes("approved")
+          ? "shipped"
+          : out.sub.toLowerCase().includes("changes")
+            ? "blocked"
+            : "idle"
+      : statusForPrChip(out.sub, out.tone);
   return (
     <Button
       type="button"
@@ -817,7 +821,9 @@ function OutputButton({ out }: { out: FlowOutputNode }) {
     >
       {icon}
       <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={out.label}>{out.label}</span>
-      <span className="min-w-0 max-w-[55%] truncate text-[11px] text-muted-foreground" title={out.sub}>{out.sub}</span>
+      <StatusBadge status={outStatus} className="min-w-0 max-w-[55%] shrink" labelClassName="min-w-0 truncate" title={out.sub}>
+        {out.sub}
+      </StatusBadge>
     </Button>
   );
 }
@@ -862,8 +868,8 @@ export function ThreadFlow({
 
   return (
     <div data-thread-flow="" data-phone={phone ? "true" : undefined} className="min-w-0">
-      <style href={styleHref("orch-thread-flow", motionCss + threadFlowCss)} precedence="default">
-        {motionCss + threadFlowCss}
+      <style href={styleHref("orch-thread-flow", motionCss + statusBadgeCss + threadFlowCss)} precedence="default">
+        {motionCss + statusBadgeCss + threadFlowCss}
       </style>
 
       {totalRows === 0 ? (
@@ -880,16 +886,16 @@ export function ThreadFlow({
               <span className="tf-node-top">
                 <span className="tf-dot" data-state={model.lead.state} data-live={liveDots.has("lead") ? "" : undefined} aria-hidden />
                 <span className="text-xs font-semibold text-foreground">Lead</span>
-                <Badge variant="outline" className="tf-pill" data-tone={STATE_TONE[model.lead.state]}>
+                <StatusBadge status={statusForFlowState(model.lead.state)}>
                   {STATE_LABEL[model.lead.state]}
-                </Badge>
+                </StatusBadge>
                 {model.lead.model ? (
                   <span className="tf-model" data-flow-model={model.lead.model}>{model.lead.model}</span>
                 ) : null}
               </span>
             </Button>
           ) : null}
-          <span className="text-xs text-muted-foreground">No live threads.</span>
+          <span className="text-xs text-muted-foreground opacity-75">No live threads.</span>
         </div>
       ) : (
         <div className="tf-shell">
@@ -908,7 +914,9 @@ export function ThreadFlow({
                   <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">Lead</span>
                 </span>
                 <span className="tf-node-meta">
-                  <span>{STATE_LABEL[model.lead.state]}</span>
+                  <StatusBadge status={statusForFlowState(model.lead.state)}>
+                    {STATE_LABEL[model.lead.state]}
+                  </StatusBadge>
                   {model.lead.model ? (
                     <span className="tf-model" data-flow-model={model.lead.model}>{model.lead.model}</span>
                   ) : null}
@@ -994,16 +1002,20 @@ export function ThreadFlow({
                         ) : (
                           <span className="flex-1" />
                         )}
-                        <Badge variant="outline" className="tf-pill shrink-0" data-tone={STATE_TONE[t.state]}>
+                        <StatusBadge status={statusForFlowState(t.state)} className="shrink-0">
                           {STATE_LABEL[t.state]}
-                        </Badge>
+                        </StatusBadge>
                       </span>
                       {t.stage || t.model || t.waitLabel || t.threadDeps.length > 0 ? (
                         <span className="tf-node-meta">
                           {t.stage ? (
-                            <span className="tf-model" data-flow-stage={t.stage}>
+                            <StatusBadge
+                              status={statusForStage(t.stage)}
+                              icon={t.backTo ? <RotateCcw className="size-3 shrink-0" aria-hidden /> : undefined}
+                              data-flow-stage={t.stage}
+                            >
                               {t.backTo ? `back to ${t.stage}` : t.stage}
-                            </span>
+                            </StatusBadge>
                           ) : null}
                           {t.model ? (
                             <span className="tf-model" data-flow-model={t.model}>{t.model}</span>

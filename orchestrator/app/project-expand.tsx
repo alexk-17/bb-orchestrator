@@ -1,7 +1,7 @@
 import { memo, useCallback, useMemo, useRef } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useDetailQuery } from "./detail-query.ts";
-import { CircleAlert, GitPullRequest, Hand, MessageSquare, PackageCheck, Terminal } from "lucide-react";
+import { Activity, CircleAlert, Clock, GitFork, GitMerge, GitPullRequest, Hand, MessageSquare, PackageCheck, Terminal } from "lucide-react";
 import { rpcContract, type Agents, type Board, type BoardAttachments, type BoardTask, type Deliverables, type NeedsYou, type Projects, type Roster } from "../contract.ts";
 import { deriveWorkstreams, type Workstream } from "../core/workstreams.ts";
 import { touches } from "../change-notice.ts";
@@ -24,6 +24,7 @@ import { useArming } from "./needs-you.tsx";
 import { RailAskRow } from "./projects-rail.tsx";
 import { panel } from "./refs.ts";
 import { gate } from "./store.ts";
+import { StatusBadge, statusBadgeCss, statusForDeliverableState, statusForPrChip } from "./status-badge.tsx";
 import { styleHref } from "./style-href.ts";
 import { ThreadFlow, buildThreadFlow } from "./thread-flow.tsx";
 import { WorkstreamGroupedList } from "./workstream-lines.tsx";
@@ -31,20 +32,14 @@ import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 
 const ITEM_KIND_LABEL: Record<OwnerItem["kind"], string> = { card: "Ask", review: "Proof", action: "Action", interaction: "Prompt" };
-const DELIV_STATE_LABEL: Record<string, { word: string; tone: "asked" | "ok" | "warn" | "quiet" }> = {
-  review: { word: "In review", tone: "asked" },
-  approved: { word: "Approved", tone: "ok" },
-  changes: { word: "Changes asked", tone: "warn" },
-  withdrawn: { word: "Withdrawn", tone: "quiet" },
-};
 
-export const projectExpandCss = `
+export const projectExpandCss = statusBadgeCss + `
 [data-project-expand] {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 14px;
   min-width: 0;
-  padding-top: 10px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
   --pe-done: ${css(KIND_TONES.done)};
   --pe-asked: ${css(KIND_TONES.asked)};
@@ -54,34 +49,95 @@ export const projectExpandCss = `
 [data-project-expand] .pe-sec {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
   min-width: 0;
 }
 [data-project-expand] .pe-sec + .pe-sec {
+  padding-top: 12px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+[data-project-expand] .pe-sec[data-quiet="true"] .pe-fold-btn {
+  opacity: 0.72;
+}
+[data-project-expand] .pe-now {
+  background: color-mix(in srgb, var(--foreground) 3.5%, var(--background));
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+[data-project-expand] .pe-now-flat {
+  border: 0;
+  border-radius: 6px;
+  padding: 10px 10px;
+}
+[data-project-expand] .pe-sec + .pe-now {
   padding-top: 10px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 70%, transparent);
+  border-top: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+}
+[data-project-expand] .pe-sec + .pe-now-flat {
+  border-top: 0;
+}
+[data-project-expand] .pe-progress-track {
+  width: 100%;
+  height: 4px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
+  overflow: hidden;
+  margin-top: 2px;
+}
+[data-project-expand] .pe-progress-fill {
+  height: 100%;
+  border-radius: 9999px;
+  background: var(--sb-building);
+  transition: width var(--motion-progress, 240ms) var(--motion-ease, ease);
+}
+[data-project-expand] .pe-progress-fill[data-complete="true"] {
+  background: var(--sb-running);
 }
 [data-project-expand] .pe-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 4px 8px;
+  gap: 6px 8px;
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--foreground);
+}
+[data-project-expand] .pe-head-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+[data-project-expand] .pe-count {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+}
+[data-project-expand] .pe-count-quiet {
+  opacity: 0.72;
+}
+[data-project-expand] .pe-empty {
   font-size: 11.5px;
   line-height: 16px;
-  font-weight: 600;
   color: var(--muted-foreground);
+  opacity: 0.72;
+  padding: 2px 4px;
 }
 [data-project-expand] .pe-fold-btn {
-  font-size: 11.5px;
-  line-height: 16px;
+  font-size: 12px;
+  line-height: 18px;
   font-weight: 600;
-  color: var(--muted-foreground);
+  color: var(--foreground);
 }
 [data-project-expand] .pe-fold-btn:hover {
   color: var(--foreground);
 }
 [data-project-expand] .pe-sub {
+  font-size: 11.5px;
   font-weight: 400;
   color: var(--muted-foreground);
   opacity: 0.85;
@@ -207,9 +263,6 @@ export interface ProjectExpandProps {
   after?: () => void;
 }
 
-const chipTone = (tone: string): "ok" | "warn" | "bad" | "merge" | "quiet" =>
-  tone === "good" ? "ok" : tone === "blocked" ? "bad" : tone === "warn" ? "warn" : tone === "info" ? "merge" : "quiet";
-
 // Own arming root isolated to the asks list so arming ticks and sibling folds never re-render ProjectExpandBody.
 const InlineAsks = memo(function InlineAsks({
   items,
@@ -230,7 +283,7 @@ const InlineAsks = memo(function InlineAsks({
     <div ref={asksRef} className="pe-asks" data-arm-root="">
       {items.map((item) => (
         <div key={item.id} data-expand-need={item.id}>
-          <RailAskRow item={item} arming={arming} now={now} busy={busy} after={after} onInspect={onInspect} showProject={false} />
+          <RailAskRow item={item} arming={arming} now={now} busy={busy} after={after} onInspect={onInspect} showProject={false} statusBadges />
         </div>
       ))}
     </div>
@@ -361,7 +414,8 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
     : st?.update?.workingOn?.[0]
       ? stripMarkdown(st.update.workingOn[0])
       : null;
-  const nowMeta = [plan && plan.total > 0 ? `${plan.done}/${plan.total}` : null, st ? `${age(st.updatedAt, now)} ago` : null].filter(Boolean).join(" · ");
+  const nowPct = plan && plan.total > 0 ? Math.min(100, Math.max(0, Math.round((plan.done / plan.total) * 100))) : null;
+  const nowAge = st ? `${age(st.updatedAt, now)} ago` : null;
 
   // 2. Needs you
   const blockers = blockersOf(project);
@@ -422,8 +476,11 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         projectSlug={project.slug}
         sectionId="needs"
         title="Needs you"
+        icon={<Hand className="size-3" aria-hidden />}
+        iconStatus="needs you"
         count={needsCount}
         forceOpen={needsFirst}
+        phone={phone}
         data-expand-section="needs"
       >
         {() =>
@@ -434,10 +491,9 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
               ) : null}
               {blockers.map((b, i) => (
                 <div key={`blk-${i}`} className="pe-callout" data-expand-blocker={i} data-tone="bad">
-                  <CircleAlert className="size-3.5 shrink-0" aria-hidden />
-                  <Badge variant="outline" className="pe-pill" data-tone="bad">
+                  <StatusBadge status="blocked" icon={<CircleAlert className="size-3 shrink-0" aria-hidden />}>
                     Blocked
-                  </Badge>
+                  </StatusBadge>
                   <span className="min-w-0 flex-1 font-medium text-foreground [overflow-wrap:anywhere]">{stripMarkdown(b)}</span>
                 </div>
               ))}
@@ -458,10 +514,12 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                     data-tone="warn"
                     onClick={() => openOwnerItem(item)}
                   >
-                    {isCmd ? <Terminal className="size-3.5 shrink-0" aria-hidden /> : item.kind === "review" ? <PackageCheck className="size-3.5 shrink-0" aria-hidden /> : <Hand className="size-3.5 shrink-0" aria-hidden />}
-                    <Badge variant="outline" className="pe-pill" data-tone="warn">
+                    <StatusBadge
+                      status={item.kind === "review" ? "in review" : "needs you"}
+                      icon={isCmd ? <Terminal className="size-3 shrink-0" aria-hidden /> : item.kind === "review" ? <PackageCheck className="size-3 shrink-0" aria-hidden /> : <Hand className="size-3 shrink-0" aria-hidden />}
+                    >
                       {ITEM_KIND_LABEL[item.kind]}
-                    </Badge>
+                    </StatusBadge>
                     <span className="min-w-0 flex-1 truncate font-medium text-foreground">{title}</span>
                     {rec ? <span className="hidden min-w-0 max-w-52 shrink truncate text-xs text-muted-foreground md:inline">{rec}</span> : null}
                     <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">{age(item.at, now)}</span>
@@ -470,10 +528,9 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
               })}
               {blockers.map((b, i) => (
                 <div key={`blk-${i}`} className="pe-callout" data-expand-blocker={i} data-tone="bad">
-                  <CircleAlert className="size-3.5 shrink-0" aria-hidden />
-                  <Badge variant="outline" className="pe-pill" data-tone="bad">
+                  <StatusBadge status="blocked" icon={<CircleAlert className="size-3 shrink-0" aria-hidden />}>
                     Blocked
-                  </Badge>
+                  </StatusBadge>
                   <span className="min-w-0 flex-1 font-medium text-foreground [overflow-wrap:anywhere]">{stripMarkdown(b)}</span>
                 </div>
               ))}
@@ -491,14 +548,41 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
 
       {needsFirst ? needsSection : null}
 
-      <section className="pe-sec" data-expand-section="now" aria-label="Now">
+      <section className={phone ? "pe-sec pe-now pe-now-flat" : "pe-sec pe-now"} data-expand-section="now" aria-label="Now">
         <div className="pe-head">
-          <span>Now</span>
-          {nowMeta ? <span className="pe-sub">{nowMeta}</span> : null}
+          <span className="pe-head-left">
+            <span data-sec-icon={plan && plan.total > 0 && plan.done >= plan.total ? "running" : "building"} aria-hidden="true">
+              <Activity className="size-3" aria-hidden />
+            </span>
+            <span>Now</span>
+            {plan && plan.total > 0 ? (
+              <Badge variant="secondary" className="pe-count tabular-nums">
+                {plan.done}/{plan.total}
+              </Badge>
+            ) : null}
+          </span>
+          {nowAge ? <span className="pe-sub">{nowAge}</span> : null}
         </div>
-        <p className="m-0 min-w-0 text-xs font-medium text-foreground [overflow-wrap:anywhere]">{stepHeadline}</p>
+        <p className="m-0 min-w-0 text-[13px] font-semibold leading-5 text-foreground [overflow-wrap:anywhere]">{stepHeadline}</p>
         {nowDetail && nowDetail !== stepHeadline ? (
           <p className="m-0 min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{nowDetail}</p>
+        ) : null}
+        {plan && plan.total > 0 && nowPct !== null ? (
+          <div
+            className="pe-progress-track"
+            role="progressbar"
+            aria-valuenow={plan.done}
+            aria-valuemin={0}
+            aria-valuemax={plan.total}
+            aria-label={`${plan.done} of ${plan.total} steps done`}
+            data-now-progress={`${plan.done}/${plan.total}`}
+          >
+            <div
+              className="pe-progress-fill"
+              data-complete={plan.done >= plan.total ? "true" : undefined}
+              style={{ width: `${nowPct}%` }}
+            />
+          </div>
         ) : null}
       </section>
 
@@ -510,8 +594,13 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         projectSlug={project.slug}
         sectionId="thread-flow"
         title="Thread flow"
+        icon={<GitFork className="size-3" aria-hidden />}
+        iconStatus="planning"
         count={flowCount}
+        badgeCount={flow.threads.length}
         subtitle={`${flow.threads.length} live${flow.resolvedCount > 0 ? ` · ${flow.resolvedCount} resolved` : ""}`}
+        quiet={flow.threads.length === 0 && flow.resolvedCount === 0}
+        phone={phone}
         data-expand-section="flow"
       >
         {() => <ThreadFlow model={flow} phone={phone} />}
@@ -522,8 +611,12 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
           projectSlug={project.slug}
           sectionId="waits"
           title="Waiting on"
+          icon={<Clock className="size-3" aria-hidden />}
+          iconStatus="waiting"
           count={waitsCount}
           subtitle={waitsSubtitle}
+          defaultOpen={false}
+          phone={phone}
           data-expand-section="waits"
         >
           {() => (
@@ -561,8 +654,13 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         projectSlug={project.slug}
         sectionId="prs"
         title="Open PRs"
+        icon={<GitPullRequest className="size-3" aria-hidden />}
+        iconStatus={prCount > 0 ? "in review" : "idle"}
         count={prCount}
         subtitle={prSubtitle}
+        defaultOpen={false}
+        quiet={prCount === 0}
+        phone={phone}
         data-expand-section="prs"
       >
         {() => (
@@ -586,9 +684,9 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                       {r.chips.length > 0 ? (
                         <span className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1">
                           {r.chips.map((c) => (
-                            <Badge key={c.word} variant="outline" className="pe-pill" data-tone={chipTone(c.tone)}>
+                            <StatusBadge key={c.word} status={statusForPrChip(c.word, c.tone)}>
                               {c.word}
-                            </Badge>
+                            </StatusBadge>
                           ))}
                         </span>
                       ) : null}
@@ -597,18 +695,21 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                 })}
               </div>
             ) : (
-              <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+              <div className="pe-empty flex min-w-0 flex-wrap items-center justify-between gap-2">
                 <span>No open PRs.</span>
                 {latestMerged ? (
                   <Button
                     type="button"
                     variant="link"
                     size="xs"
-                    className="min-h-6 h-auto max-w-full px-0 py-0.5 text-muted-foreground whitespace-normal [overflow-wrap:anywhere]"
+                    className="min-h-6 h-auto max-w-full gap-1.5 px-0 py-0.5 text-muted-foreground whitespace-normal [overflow-wrap:anywhere]"
                     data-expand-pr={latestMerged.number}
                     onClick={() => openInBb(nav, { url: latestMerged.url })}
                   >
-                    Latest merged: #{latestMerged.number}
+                    <StatusBadge status="shipped" icon={<GitMerge className="size-3 shrink-0" aria-hidden />}>
+                      merged
+                    </StatusBadge>
+                    <span>Latest merged: #{latestMerged.number}</span>
                   </Button>
                 ) : null}
               </div>
@@ -628,6 +729,7 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                     <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
                       #{h.pr.match(/\/pull\/(\d+)/)?.[1] ?? "PR"} · handed off to {waitWhoName(h.owner, cos)}
                     </span>
+                    <StatusBadge status="waiting">handed off</StatusBadge>
                     <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">{age(h.at, now)}</span>
                   </Button>
                 ))}
@@ -642,13 +744,17 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
           projectSlug={project.slug}
           sectionId="deliverable"
           title="Deliverables"
+          icon={<PackageCheck className="size-3" aria-hidden />}
+          iconStatus={projectDeliverables.some((d) => d.state === "review") ? "in review" : "shipped"}
           count={projectDeliverables.length}
+          defaultOpen={false}
+          phone={phone}
           data-expand-section="deliverable"
         >
           {() => (
             <div className="flex min-w-0 flex-col gap-1">
               {projectDeliverables.map((d) => {
-                const delivState = DELIV_STATE_LABEL[d.state] ?? { word: d.state, tone: "quiet" as const };
+                const delivState = statusForDeliverableState(d.state);
                 const delivRev = shownRevision(d);
                 const delivRevLabel = shownRevLabel(d);
                 const delivProofs = !isPartial(d) ? (delivRev?.proof.length ?? 0) : 0;
@@ -671,9 +777,9 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                     <span className="flex min-w-0 flex-1 flex-col gap-1">
                       <span className="flex min-w-0 flex-wrap items-center gap-1.5">
                         <span className="min-w-0 max-w-full truncate text-xs font-medium text-foreground">{stripMarkdown(d.title)}</span>
-                        <Badge variant="outline" className="pe-pill" data-tone={delivState.tone}>
-                          {delivState.word}
-                        </Badge>
+                        <StatusBadge status={delivState.status}>
+                          {delivState.label}
+                        </StatusBadge>
                       </span>
                       {d.summary ? (
                         <span className="line-clamp-2 min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{stripMarkdown(d.summary)}</span>

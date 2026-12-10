@@ -179,7 +179,10 @@ test("desktop Projects renders flat project cards with live workstreams, one cal
 
   assert.match(html, /data-project-item="fjord-mobile"/);
   assert.match(html, /data-slot="card"/);
-  assert.doesNotMatch(html, /class="st-track"/, "old 5-stage track is gone");
+  assert.match(html, /data-stage-track=""/, "5-segment stage track renders on every card");
+  assert.match(html, /data-stage-seg="shipping" data-lit="true"/, "active stage segment is lit");
+  assert.match(html, /data-stage-seg="building" data-lit="false"/, "zero stage segment stays dim");
+  assert.doesNotMatch(html, /data-stage-counts=""/, "old header stage-count chip row is replaced by the track");
   assert.doesNotMatch(html, /Scope · Plan · Build · Review · Ship/, "old header legend is gone");
   assert.match(html, /1 live workstream/);
   assert.match(html, /data-stage-chip="shipping"/);
@@ -193,6 +196,69 @@ test("desktop Projects renders flat project cards with live workstreams, one cal
   assert.doesNotMatch(html, /<input[^>]*aria-label="Message to lead:fjord-mobile"/, "zero inline row composers");
   assert.match(html, /data-off-clock=""/);
   assert.match(html, /Resume/);
+});
+
+test("DockedSheet renders an opened action fully expanded with no collapse toggle, while list rows stay collapsible", async () => {
+  const { DockedSheet } = await importTsx<typeof import("../app/projects-rail.tsx")>("app/projects-rail.tsx");
+  const { OwnerActionList } = await importTsx<typeof import("../app/owner-actions.tsx")>("app/owner-actions.tsx");
+  const action: OwnerAction = {
+    id: "act-detail-1",
+    project: "fjord-mobile",
+    key: "k-reset",
+    title: "Reset preview environment branch",
+    requester: "lead:fjord-mobile",
+    human_only: "owner_permission",
+    url: "https://registry.example.test/reset",
+    state: "accepted",
+    actor: "",
+    note: "Choose Reset branch on the throwaway preview.",
+    rev: 2,
+    updated: NOW - 3600_000,
+    action: { kind: "link", url: "https://registry.example.test/reset" },
+  };
+  const item: OwnerItem = {
+    kind: "action",
+    id: action.id,
+    project: action.project,
+    at: action.updated,
+    title: action.title,
+    action,
+  };
+  const sheetHtml = renderToStaticMarkup(
+    h(DockedSheet, {
+      sheet: { kind: "item", id: action.id },
+      projects: [makeProject()],
+      itemsByAge: [item],
+      now: NOW,
+      cos: "CoS",
+      busy: false,
+      after() {},
+      avatar: () => null,
+      onOpenProject() {},
+      onTalk() {},
+      onClose() {},
+    }),
+  );
+  assert.match(sheetHtml, /data-action-detail="act-detail-1"/);
+  assert.doesNotMatch(sheetHtml, /data-owner-title=/, "detail view has no collapsible title button");
+  assert.doesNotMatch(sheetHtml, /aria-expanded=/, "detail view has no collapse toggle");
+  assert.doesNotMatch(sheetHtml, /lucide-chevron-/, "detail view has no collapse chevron");
+  assert.match(sheetHtml, /Reset preview environment branch/);
+  assert.match(sheetHtml, /Choose Reset branch on the throwaway preview\./, "body shows immediately");
+  assert.match(sheetHtml, /Open registry\.example\.test/, "action button shows immediately");
+  assert.match(sheetHtml, />Done</, "Done button shows immediately");
+  assert.match(sheetHtml, /Send and mark done/, "reply box shows immediately");
+
+  const listHtml = renderToStaticMarkup(
+    h(OwnerActionList, {
+      actions: [action],
+      check: () => true,
+      isArmed: () => true,
+      refetch() {},
+    }),
+  );
+  assert.match(listHtml, /data-owner-title="act-detail-1"/, "list row stays collapsible");
+  assert.match(listHtml, /aria-expanded="false"/, "list row still starts collapsed");
 });
 
 test("ProjectExpandBody opens planner-less scoping tasks when scopes/onScope are passed", async () => {

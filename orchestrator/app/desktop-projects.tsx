@@ -57,6 +57,7 @@ import {
   setRailWidth,
   shouldOpenTellLead,
   stepRailWidth,
+  summarizeStages,
   toggleRailWidth,
   type OffClockAction,
   type Project,
@@ -70,7 +71,7 @@ import { ProjectReorderButton, ProjectReorderDialog } from "./project-reorder.ts
 import { gate, gone, handledHere, pruneGone, useGate, write } from "./store.ts";
 import { ixKey } from "./question-card.tsx";
 import { styleHref } from "./style-href.ts";
-import { Badge } from "./ui/badge.tsx";
+import { StageTrack, StatusBadge, statusBadgeCss, statusForHeaderPill } from "./status-badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Card } from "./ui/card.tsx";
 import { cn } from "./ui/utils.ts";
@@ -337,13 +338,13 @@ export const desktopCss = TONE_VARS + `
   border-radius: 9999px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
-  border: 1px solid color-mix(in oklch, var(--warning-text) 34%, transparent);
-  background: color-mix(in oklch, var(--warning-text) 13%, transparent);
-  color: var(--warning-text);
+  border: 1px solid color-mix(in srgb, var(--sb-needs-you) 34%, transparent);
+  background: color-mix(in srgb, var(--sb-needs-you) 12%, transparent);
+  color: var(--sb-needs-you);
 }
 [data-desktop-projects] .p-needs-pill:hover {
-  background: color-mix(in oklch, var(--warning-text) 20%, transparent);
-  color: var(--warning-text);
+  background: color-mix(in srgb, var(--sb-needs-you) 20%, transparent);
+  color: var(--sb-needs-you);
 }
 [data-desktop-projects] .p-needs-pill[aria-expanded="true"] .p-needs-chev {
   transform: rotate(180deg);
@@ -391,16 +392,16 @@ export const desktopCss = TONE_VARS + `
   border-radius: 999px;
   border: 2px solid var(--background);
 }
-[data-desktop-projects] .p-dot[data-tone="ok"] { background: var(--p-done); }
-[data-desktop-projects] .p-dot[data-tone="warn"] { background: var(--warning-text); }
-[data-desktop-projects] .p-dot[data-tone="bad"] { background: var(--orch-danger); }
+[data-desktop-projects] .p-dot[data-tone="ok"] { background: var(--sb-running); }
+[data-desktop-projects] .p-dot[data-tone="warn"] { background: var(--sb-needs-you); }
+[data-desktop-projects] .p-dot[data-tone="bad"] { background: var(--sb-blocked); }
 [data-desktop-projects] .p-title-wrap {
   min-width: 0;
   flex: 1 1 180px;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   flex-wrap: wrap;
-  gap: 2px 8px;
+  gap: 4px 8px;
 }
 [data-desktop-projects] .p-slug-btn {
   height: auto;
@@ -440,33 +441,6 @@ export const desktopCss = TONE_VARS + `
 }
 [data-desktop-projects] .p-pill {
   flex: none;
-  border-color: var(--border);
-  color: var(--muted-foreground);
-}
-[data-desktop-projects] .p-pill[data-tone="merge"] {
-  border-color: color-mix(in srgb, var(--p-merge) 35%, transparent);
-  background: color-mix(in srgb, var(--p-merge) 12%, transparent);
-  color: var(--p-merge);
-}
-[data-desktop-projects] .p-pill[data-tone="ok"] {
-  border-color: color-mix(in srgb, var(--p-done) 30%, transparent);
-  background: color-mix(in srgb, var(--p-done) 11%, transparent);
-  color: var(--p-done);
-}
-[data-desktop-projects] .p-pill[data-tone="warn"] {
-  border-color: color-mix(in oklch, var(--warning-text) 32%, transparent);
-  background: color-mix(in oklch, var(--warning-text) 12%, transparent);
-  color: var(--warning-text);
-}
-[data-desktop-projects] .p-pill[data-tone="asked"] {
-  border-color: color-mix(in srgb, var(--p-asked) 32%, transparent);
-  background: color-mix(in srgb, var(--p-asked) 12%, transparent);
-  color: var(--p-asked);
-}
-[data-desktop-projects] .p-pill[data-tone="quiet"] {
-  border-color: var(--border);
-  background: var(--secondary);
-  color: var(--p-subtle);
 }
 [data-desktop-projects] .p-status {
   font-size: 13px;
@@ -592,8 +566,10 @@ export const desktopCss = TONE_VARS + `
 }
 @container (max-width: 440px) {
   [data-desktop-projects] .p-main-pad { padding: 12px 12px 24px; }
-  [data-desktop-projects] .p-card { padding: 12px 12px 10px; }
-  [data-desktop-projects] .p-title-wrap { flex: 1 1 130px; }
+  [data-desktop-projects] .p-card { padding: 10px 12px 8px; gap: 6px; }
+  [data-desktop-projects] .p-title-wrap { flex: 1 1 130px; gap: 3px 6px; }
+  [data-desktop-projects] [data-stage-track] { gap: 4px; }
+  [data-desktop-projects] [data-stage-track] .st-meta { gap: 3px; font-size: 10px; }
   [data-desktop-projects] .p-callout { height: auto; min-height: 36px; padding: 6px 10px; flex-wrap: wrap; row-gap: 2px; }
   [data-desktop-projects] .p-callout .c-t { white-space: normal; overflow-wrap: anywhere; }
   [data-desktop-projects] .p-callout .c-d { margin-left: 0; max-width: 100%; }
@@ -613,6 +589,17 @@ export const desktopCss = TONE_VARS + `
   flex-direction: column;
   gap: 10px;
   min-width: 0;
+}
+[data-desktop-projects] [data-detail-view="pathways"] {
+  padding-top: 10px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+}
+[data-desktop-projects] [data-detail-view="pathways"] [data-pathways-toggle] {
+  font-size: 12px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--foreground);
+  padding-inline: 6px;
 }
 `;
 
@@ -736,6 +723,8 @@ function ProjectCard({
   const review = items.find((i): i is Extract<OwnerItem, { kind: "review" }> => i.kind === "review");
   const personaLabel = lead?.persona ? lead.persona.name : lead?.monType ? lead.monType[0]!.toUpperCase() + lead.monType.slice(1) : null;
   const actionFirst = remainingItems[0]?.kind === "action" && (remainingItems[0].action.action?.kind === "command" || remainingItems[0].action.action?.kind === "interactive");
+  const stageCounts = useMemo(() => summarizeStages(workstreams), [workstreams]);
+  const builderLine = projectBuilderLine(project);
 
   const onCardClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
@@ -783,7 +772,7 @@ function ProjectCard({
               {personaLabel}
             </span>
           ) : null}
-          <span className="p-threads">{projectBuilderLine(project)}</span>
+          <span className="p-threads">{builderLine}</span>
         </div>
         <div className="p-head-pills">
           {items.length > 0 ? (
@@ -804,9 +793,9 @@ function ProjectCard({
             </Button>
           ) : null}
           {pill ? (
-            <Badge variant="outline" className="p-pill" data-tone={pill.tone}>
+            <StatusBadge status={statusForHeaderPill(pill.label, pill.tone)} className="p-pill" data-tone={pill.tone}>
               {pill.label}
-            </Badge>
+            </StatusBadge>
           ) : null}
           {expanded ? (
             <ProjectMoreMenu project={project} busy={busy} refetchAll={after} now={now} narrow={phone} onPin={() => setPinning(true)} />
@@ -815,6 +804,8 @@ function ProjectCard({
       </div>
 
       {!expanded ? <div className="p-status">{projectStatusLine(project)}</div> : null}
+
+      <StageTrack counts={stageCounts} />
 
       {!expanded ? (
         <WorkstreamRowList
@@ -1738,7 +1729,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     </div>
   );
 
-  const allCss = motionCss + desktopCss + workstreamCss + railCss + tellLeadCss + directCss + pinsCss;
+  const allCss = motionCss + statusBadgeCss + desktopCss + workstreamCss + railCss + tellLeadCss + directCss + pinsCss;
 
   return (
     <div

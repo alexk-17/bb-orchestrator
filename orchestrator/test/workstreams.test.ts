@@ -801,3 +801,52 @@ test("Should 5: lead-declared steps[].stage='planning' survives CI/review refres
     db.close();
   }
 });
+
+test("groupWorkstreams counts every row in the group header and labels lead rows explicitly", () => {
+  const project = makeProject({
+    tasks: [{ id: "st-1", name: "Scope rate limits", planner: null }],
+    prs: [
+      { number: 601, url: testPrUrl(601), state: "draft", checks: "pending", review: "none", attention: "none", seenAt: NOW - 20 * MIN },
+      { number: 602, url: testPrUrl(602), state: "draft", checks: "pending", review: "none", attention: "none", seenAt: NOW - 30 * MIN },
+      { number: 603, url: testPrUrl(603), state: "open", checks: "passing", review: "review_required", attention: "review_requested", seenAt: NOW - 10 * MIN },
+      { number: 604, url: testPrUrl(604), state: "draft", checks: "pending", review: "none", attention: "none", seenAt: NOW - 40 * MIN },
+    ],
+  });
+  const tasks: BoardTask[] = [
+    makeTask("t-mixed", "Mixed thread and lead", {
+      threads: [{ address: "thread:voice-migration:9", threadId: "thr-9", state: "idle", live: true }],
+      prs: [
+        { url: testPrUrl(601), number: 601, state: "draft", checks: "pending", review: "none", attention: "none", wait: null, at: NOW - 20 * MIN, thread: "thread:voice-migration:9", source: "github" },
+        { url: testPrUrl(602), number: 602, state: "draft", checks: "pending", review: "none", attention: "none", wait: null, at: NOW - 30 * MIN, thread: null, source: "github" },
+      ],
+    }),
+    makeTask("t-lead-only", "Lead only PRs", {
+      prs: [
+        { url: testPrUrl(603), number: 603, state: "open", checks: "passing", review: "review_required", attention: "review_requested", wait: null, at: NOW - 10 * MIN, thread: null, source: "github" },
+        { url: testPrUrl(604), number: 604, state: "draft", checks: "pending", review: "none", attention: "none", wait: null, at: NOW - 40 * MIN, thread: "lead:voice-migration", source: "github" },
+      ],
+    }),
+  ];
+  const lanes: WorkstreamLane[] = [
+    makeLane(9, {
+      taskId: "t-mixed",
+      title: "Mixed worker",
+      status: "idle",
+      idleAt: NOW - 10 * MIN,
+      pr: { url: testPrUrl(601), number: 601, state: "draft", checks: "pending", review: "none", attention: "none", seenAt: NOW - 20 * MIN },
+    }),
+  ];
+
+  const ws = deriveWorkstreams({ project, lanes, boardTasks: tasks, now: NOW });
+  const groups = groupWorkstreams(ws);
+  const mixed = groups.find((g) => g.taskId === "t-mixed")!;
+  const leadOnly = groups.find((g) => g.taskId === "t-lead-only")!;
+  const scope = groups.find((g) => g.key === "scope:st-1")!;
+
+  assert.equal(mixed.items.length, 2);
+  assert.equal(mixed.meta, "1 thread · lead");
+  assert.equal(leadOnly.items.length, 2);
+  assert.equal(leadOnly.meta, "2 lead");
+  assert.equal(scope.items.length, 1);
+  assert.equal(scope.meta, "scope");
+});

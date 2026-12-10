@@ -10,12 +10,13 @@ import { ComposerDock } from "./composer-dock.tsx";
 import { useCoarsePointer } from "./phone.ts";
 import { AskStep } from "./phone-steps.tsx";
 import { FlatBlocks } from "./visual-blocks.tsx";
+import { StatusBadge } from "./status-badge.tsx";
 import { sidebarFace } from "./faces.ts";
 import type { TargetLike } from "./keys.ts";
 import { CardView, OwnerInteraction, OwnerProof, cardActions, useArming } from "./needs-you.tsx";
 import { PANEL_PATH, openInBb } from "./open-proof.ts";
 import { openOwnerActionTerminal } from "./owner-action-terminal.ts";
-import { OwnerActionList, OwnerActionRow, SecretsHintScope, openAcceptedOwnerLink } from "./owner-actions.tsx";
+import { OwnerActionRow, SecretsHintScope, openAcceptedOwnerLink } from "./owner-actions.tsx";
 import type { OwnerItem } from "./owner-queue.ts";
 import { focusQuietly } from "./panes.tsx";
 import {
@@ -582,6 +583,7 @@ export function RailAskRow({
   after,
   onInspect,
   showProject = true,
+  statusBadges = false,
 }: {
   item: OwnerItem;
   arming: Arming;
@@ -590,6 +592,7 @@ export function RailAskRow({
   after: () => void;
   onInspect: (id: string) => void;
   showProject?: boolean;
+  statusBadges?: boolean;
 }) {
   useGate();
   const { terminals, hosts } = useSdk();
@@ -691,10 +694,19 @@ export function RailAskRow({
               {due.text}
             </span>
           ) : null}
-          <span className="k">
-            {showProject || due ? "· " : ""}
-            {kindLabel} · {ago(item.at, now)}
-          </span>
+          {statusBadges ? (
+            <>
+              <StatusBadge status={item.kind === "review" ? "in review" : "needs you"}>
+                {kindLabel}
+              </StatusBadge>
+              <span className="k">{ago(item.at, now)}</span>
+            </>
+          ) : (
+            <span className="k">
+              {showProject || due ? "· " : ""}
+              {kindLabel} · {ago(item.at, now)}
+            </span>
+          )}
         </div>
         <Button type="button" variant="ghost" className="p-rail-q" onClick={() => onInspect(item.id)}>
           {item.title}
@@ -1360,9 +1372,16 @@ export function DockedSheet({
               ) : item.kind === "review" ? (
                 <OwnerProof key={`${item.id}@${item.proof.rev}`} proof={item.proof} arming={arming} refetchAll={after} />
               ) : item.kind === "action" ? (
-                <SecretsHintScope>
-                  <OwnerActionList heading={false} actions={[item.action]} check={arming.check} isArmed={arming.isArmed} refetch={after} />
-                </SecretsHintScope>
+                <OwnerActionRow
+                  key={`${item.action.id}@${item.action.rev}`}
+                  detail
+                  row={item.action}
+                  now={now}
+                  check={arming.check}
+                  isArmed={arming.isArmed}
+                  refetch={after}
+                  moved={onClose}
+                />
               ) : (
                 <OwnerInteraction prompt={item.prompt} arming={arming} refetchAll={after} />
               )}

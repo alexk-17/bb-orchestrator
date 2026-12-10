@@ -9,6 +9,7 @@ import { Engine, type DeliverResult } from "../core/engine.ts";
 import { STALE_WAIT_RULE } from "../core/history.ts";
 import { buildLanes, modelLabel } from "../app/lanes.ts";
 import { listRow } from "../app/kit.ts";
+import { projectFoldsKey, saveCollapsed } from "../app/pr-groups.ts";
 import { searchLoaded } from "../app/source.ts";
 
 stubSdkApp("test/sdk-app-stub.ts");
@@ -248,18 +249,55 @@ test("desktop MoveProjects keeps rows collapsed by default and expands inline in
   for (let i = 1; i < order.length; i++) {
     assert.ok(order[i]! > order[i - 1]!, `section ${i} follows section ${i - 1}`);
   }
-  assert.ok(expanded.includes("a reply from the kite-app lead"), "uses human lead name in live waits");
-  assert.ok(expanded.includes("a reply from Ada"), "uses CoS name without 'the'");
-  assert.ok(expanded.includes("1 older message to the kite-app lead, no reply"), "uses human lead name in folded stale waits");
-  assert.ok(expanded.includes(STALE_WAIT_RULE), "states the 24 h / 7 d stale-wait rule");
-  const visibleText = expanded.replace(/<[^>]+>/g, " ");
-  assert.ok(!visibleText.includes("lead:kite-app"), "never leaks raw lead: address into visible wait text");
-  assert.ok(!expanded.includes("the Ada"), "never renders 'the Ada'");
-  assert.ok(!expanded.includes("**"), "strips raw markdown");
-  assert.ok(!expanded.includes("rev 1"), "omits redundant 'rev 1' on single-rev deliverable");
+  assert.ok(expanded.includes('data-fold-section="waits" data-fold-open="false"'), "Waiting on starts collapsed on a fresh viewer");
+  assert.ok(expanded.includes('data-fold-section="prs" data-fold-open="false"'), "Open PRs starts collapsed on a fresh viewer");
+  assert.ok(expanded.includes('data-fold-section="deliverable" data-fold-open="false"'), "Deliverables starts collapsed on a fresh viewer");
+  assert.ok(expanded.includes("3 live · 2 folded"), "Waiting on header shows count summary while collapsed");
   assert.ok(expanded.includes('data-flow-node="thread"'), "renders clickable thread flow nodes");
   assert.ok(expanded.includes('data-flow-node="pr-open"'), "renders clickable PR flow node");
   assert.ok(expanded.includes('data-expand-talk="preview-env"'), "renders Talk to lead inside expanded card");
+
+  const mem = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => void mem.set(k, v),
+    removeItem: (k: string) => void mem.delete(k),
+  };
+  saveCollapsed(projectFoldsKey("preview-env"), new Set(["o:waits", "o:prs", "o:deliverable"]), store);
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { value: store, configurable: true });
+  let opened: string;
+  try {
+    opened = renderToStaticMarkup(
+      h(MoveProjects, {
+        projects: [sampleProject as never],
+        roster: sampleRoster as never,
+        lanes,
+        queue: [{ kind: "card", card, project: "preview-env", at: NOW - HOUR, title: card.title, id: card.id }] as never,
+        reviews: [],
+        deliverables: [sampleDeliverable] as never,
+        now: NOW,
+        cos: "Ada",
+        after() {},
+        openProject() {},
+        expandOnOpen: "preview-env",
+        picked: null,
+        onPick() {},
+      }),
+    );
+  } finally {
+    if (prevStorage) Object.defineProperty(globalThis, "localStorage", prevStorage);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+  assert.ok(opened.includes("a reply from the kite-app lead"), "uses human lead name in live waits");
+  assert.ok(opened.includes("a reply from Ada"), "uses CoS name without 'the'");
+  assert.ok(opened.includes("1 older message to the kite-app lead, no reply"), "uses human lead name in folded stale waits");
+  assert.ok(opened.includes(STALE_WAIT_RULE), "states the 24 h / 7 d stale-wait rule");
+  const visibleText = opened.replace(/<[^>]+>/g, " ");
+  assert.ok(!visibleText.includes("lead:kite-app"), "never leaks raw lead: address into visible wait text");
+  assert.ok(!opened.includes("the Ada"), "never renders 'the Ada'");
+  assert.ok(!opened.includes("**"), "strips raw markdown");
+  assert.ok(!opened.includes("rev 1"), "omits redundant 'rev 1' on single-rev deliverable");
 });
 
 test("busy project (10 live threads) starts open and caps visible flow threads with '+N more'; >10 threads starts folded with 0 rows", () => {
