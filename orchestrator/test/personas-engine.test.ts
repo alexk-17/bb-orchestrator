@@ -81,7 +81,7 @@ test("the briefs say who the agent is instead of its Pokémon", () => {
   const { e } = setup();
   const brief = (role: (typeof BRIEFS)[number], project: string | null) => {
     const known: Record<string, string> = { slug: "code-reviews", address: "lead:code-reviews", pokemon: introSentence(e.monForStart(role, project), e.personaForStart(role, project)) };
-    return loadBrief(BRIEF_DIR, role, Object.fromEntries(BRIEF_VARS[role].map((k) => [k, known[k] ?? "x"])));
+    return loadBrief(role, Object.fromEntries(BRIEF_VARS[role].map((k) => [k, known[k] ?? "x"])), BRIEF_DIR);
   };
   assert.match(brief("cos", null), /You are Harbormaster Orrin; your partner is Rayquaza\. Your working folder/);
   assert.match(brief("steward", null), /You are Warden Tamsin; your partner is Chansey\. Your working/);

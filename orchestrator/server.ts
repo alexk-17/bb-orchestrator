@@ -3028,7 +3028,8 @@ export default async function plugin(bb: BbPluginApi) {
     }
   });
 
-  const BRIEF_DIR = join(import.meta.dirname, "briefs");
+  const briefsOnDisk = join(import.meta.dirname, "briefs");
+  const BRIEF_DIR = existsSync(briefsOnDisk) ? briefsOnDisk : undefined;
   type BbProject = { id: string; name: string; sources?: { hostId: string; path: string; isDefault?: boolean }[] };
 
   async function onlyHost(): Promise<string> {
@@ -3487,7 +3488,7 @@ export default async function plugin(bb: BbPluginApi) {
   startRoute(WRITES.roleStart, roleStartBody, async ({ role }) => {
     engine.checkStart(role, null);
     const folder = join(stateDir(), role);
-    const prompt = loadBrief(BRIEF_DIR, role, { pokemon: introSentence(engine.monForStart(role, null), engine.personaForStart(role, null)), folder, owner: ownerWords(cfg.ownerName).name });
+    const prompt = loadBrief(role, { pokemon: introSentence(engine.monForStart(role, null), engine.personaForStart(role, null)), folder, owner: ownerWords(cfg.ownerName).name }, BRIEF_DIR);
     mkdirSync(folder, { recursive: true, mode: 0o700 });
     const { projectId, hostId } = await homeProject();
     engine.checkStart(role, null);
@@ -3553,7 +3554,7 @@ export default async function plugin(bb: BbPluginApi) {
       );
     const intro = introSentence(old.mon, engine.personaOf(old));
     const owner = ownerWords(cfg.ownerName).name;
-    const brief = old.role === "lead" ? leadBrief(leadStart("person"), old.project!, old.address, intro).prompt : loadBrief(BRIEF_DIR, "cos", { pokemon: intro, folder, owner });
+    const brief = old.role === "lead" ? leadBrief(leadStart("person"), old.project!, old.address, intro).prompt : loadBrief("cos", { pokemon: intro, folder, owner }, BRIEF_DIR);
     const configured = old.role === "lead" ? { provider: cfg.leadProvider, model: cfg.leadModel, reasoning: cfg.leadReasoning } : { provider: cfg.cosProvider, model: cfg.cosModel, reasoning: cfg.cosReasoning };
     const ran = await bb.sdk.threads.defaultExecutionOptions({ threadId: old.threadId }).catch((e: unknown) => (bb.log.warn(`move: ${old.address}'s model unread: ${errText(e)}`), null));
     const conf = moveSelection(th.providerId, ran, configured);

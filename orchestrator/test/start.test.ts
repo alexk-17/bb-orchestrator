@@ -69,7 +69,7 @@ test("each real brief fills with exactly the variables the server passes, and sa
   const vars = { slug: "code-reviews", address: "lead:code-reviews", pokemon: pokemonSentence("Garchomp"), folder: "/srv/projects/code-reviews", repo: "/srv/repos/app", base: "dev", owner: "the owner" };
   for (const name of BRIEFS) {
     const given = Object.fromEntries(BRIEF_VARS[name].map((k) => [k, vars[k as keyof typeof vars]]));
-    const text = loadBrief(BRIEF_DIR, name, given);
+    const text = loadBrief(name, given, BRIEF_DIR);
     assert.doesNotMatch(text, /\{[a-z][a-z0-9_]*\}/, `${name}: no placeholder left`);
     assert.match(text, /Garchomp/, `${name}: names its Pokémon`);
     assert.match(text, /\/srv\/projects\/code-reviews/, `${name}: names its folder`);
@@ -78,7 +78,7 @@ test("each real brief fills with exactly the variables the server passes, and sa
 });
 
 test("the lead brief carries the rules a lead can't work without", () => {
-  const text = loadBrief(BRIEF_DIR, "lead", { slug: "s", address: "lead:s", pokemon: "", folder: "/f", repo: "/r", base: "dev", owner: "the owner" });
+  const text = loadBrief("lead", { slug: "s", address: "lead:s", pokemon: "", folder: "/f", repo: "/r", base: "dev", owner: "the owner" }, BRIEF_DIR);
   assert.match(text, /lead:s/);
   for (const must of ["PROJECT.md", "library/plan.md", "orch_ask(kind=plan", "orch_spawn_thread", "base_branch", "orch_deliver", "revises", "proof", "orch_resolve", "orch_handoff", "memory_search", "PROJECT.md win"]) {
     assert.ok(text.includes(must), `the lead brief mentions ${must}`);
@@ -87,10 +87,10 @@ test("the lead brief carries the rules a lead can't work without", () => {
 });
 
 test("the CoS and Steward briefs name only tools their role holds", () => {
-  const cos = loadBrief(BRIEF_DIR, "cos", { pokemon: "", folder: "/s/cos", owner: "the owner" });
+  const cos = loadBrief("cos", { pokemon: "", folder: "/s/cos", owner: "the owner" }, BRIEF_DIR);
   assert.ok(!/orch_ask|orch_deliver|memory_search|orch_spawn_thread/.test(cos), "the CoS has no orch_ask, orch_deliver, memory or spawn tool");
   assert.match(cos, /orch_triage/);
-  const st = loadBrief(BRIEF_DIR, "steward", { pokemon: "", folder: "/s/steward", owner: "the owner" });
+  const st = loadBrief("steward", { pokemon: "", folder: "/s/steward", owner: "the owner" }, BRIEF_DIR);
   assert.match(st, /orch_cleanup/);
   assert.ok(!/memory_search|orch_spawn_thread/.test(st));
   // the owner's Go on the Steward's own cleanup card runs that card's commands, never more, and only after the re-checks
@@ -100,5 +100,5 @@ test("the CoS and Steward briefs name only tools their role holds", () => {
 });
 
 test("a missing brief file is refused with its path", () => {
-  assert.throws(() => loadBrief("/nonexistent-briefs", "lead", {}), /\/nonexistent-briefs\/lead\.md/);
+  assert.throws(() => loadBrief("lead", {}, "/nonexistent-briefs"), /\/nonexistent-briefs\/lead\.md/);
 });

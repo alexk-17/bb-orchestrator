@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { BRIEF_TEMPLATES } from "./briefs.generated.ts";
 import { EngineError } from "./model.ts";
 import { SLUG as SLUG_RE } from "./memory.ts";
 import { personaSentence } from "../personas.ts";
@@ -59,14 +60,21 @@ export function fillBrief(template: string, vars: Readonly<Record<string, string
   return out;
 }
 
-/** briefs/<name>.md from `dir`, filled. Read on each start, so an edit takes effect without a reload. */
-export function loadBrief(dir: string, name: BriefName, vars: Readonly<Record<string, string>>): string {
-  const file = join(dir, `${name}.md`);
+/**
+ * Role start brief, filled. Built installs embed briefs in the bundle (`briefDir` unset). A path install
+ * passes `briefDir` when briefs/ sits next to server.ts, so an edit takes effect on the next start without a rebuild.
+ */
+export function loadBrief(name: BriefName, vars: Readonly<Record<string, string>>, briefDir?: string): string {
   let text: string;
-  try {
-    text = readFileSync(file, "utf8");
-  } catch (e) {
-    throw new Error(`no brief at ${file}: ${e instanceof Error ? e.message : String(e)}`);
+  if (briefDir) {
+    const file = join(briefDir, `${name}.md`);
+    try {
+      text = readFileSync(file, "utf8");
+    } catch (e) {
+      throw new Error(`no brief at ${file}: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  } else {
+    text = BRIEF_TEMPLATES[name];
   }
   return fillBrief(text, vars).trim();
 }
@@ -110,7 +118,8 @@ export type LeadStartPorts = {
   memoryFolder(slug: string): string | undefined;
   /** The memory engine's state, for the "no project folder" refusal. */
   memoryState: string;
-  briefDir: string;
+  /** When set (path install), read briefs/ on disk; built bundles leave this unset and use embedded text. */
+  briefDir?: string;
   owner: string;
   /** The bb project whose folder is the repo (created when missing). */
   bbProject(repoPath: string): Promise<{ projectId: string; hostId: string }>;
@@ -145,7 +154,7 @@ export function leadBrief(p: Omit<LeadStartPorts, "bbProject" | "spawn">, slug: 
   if (!repo) throw new EngineError("bad_state", `${folder}/PROJECT.md names no repo: put its absolute path in backticks under "## Repos"`);
   if (!existsSync(repo.path)) throw new EngineError("bad_state", `${slug}'s repo ${repo.path} isn't on this machine`);
   const base = repo.base ?? "not named in PROJECT.md (leave base_branch out: the repo's default branch)";
-  const brief = loadBrief(p.briefDir, "lead", { slug, address, pokemon: intro, folder, repo: repo.path, base, owner: p.owner });
+  const brief = loadBrief("lead", { slug, address, pokemon: intro, folder, repo: repo.path, base, owner: p.owner }, p.briefDir);
   const prompt = p.engine.project(slug)?.mode === "scoping" ? `${brief.trimEnd()}\n\n${scopingStart(slug, p.owner, folder)}\n` : brief;
   return { folder, repo, prompt };
 }

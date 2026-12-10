@@ -37,7 +37,7 @@ function briefs(e: Engine): Record<string, string> {
     const known: Record<string, string> = { slug: "code-reviews", address: "lead:code-reviews", pokemon: pokemonSentence(e.monForStart(role, project)) };
     return Object.fromEntries(BRIEF_VARS[role].map((k) => [k, known[k] ?? "x"]));
   };
-  return Object.fromEntries(BRIEFS.map((role) => [role, loadBrief(BRIEF_DIR, role, vars(role))]));
+  return Object.fromEntries(BRIEFS.map((role) => [role, loadBrief(role, vars(role), BRIEF_DIR)]));
 }
 
 /** Every agent role registered, a thread levelled past two evolutions, then handed off. */
@@ -128,7 +128,7 @@ function shown(e: Engine): string {
   const briefText = BRIEFS.map((role) => {
     const project = role === "lead" ? "code-reviews" : null;
     const known: Record<string, string> = { slug: "code-reviews", address: "lead:code-reviews", pokemon: introSentence(e.monForStart(role, project), e.personaForStart(role, project)) };
-    return loadBrief(BRIEF_DIR, role, Object.fromEntries(BRIEF_VARS[role].map((k) => [k, known[k] ?? "x"])));
+    return loadBrief(role, Object.fromEntries(BRIEF_VARS[role].map((k) => [k, known[k] ?? "x"])), BRIEF_DIR);
   });
   work(e);
   e.register("T-w3", "thread", "code-reviews", "T-la");

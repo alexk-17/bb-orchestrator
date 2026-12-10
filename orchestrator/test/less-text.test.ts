@@ -99,12 +99,12 @@ test("a card leads with its PR, shows one decision line, and keeps the explainin
 
 test("the briefs carry the rule", () => {
   const vars = { slug: "s", address: "lead:s", pokemon: "", folder: "/f", repo: "/r", base: "dev", owner: "the owner" };
-  const l = loadBrief(BRIEF_DIR, "lead", vars);
+  const l = loadBrief("lead", vars, BRIEF_DIR);
   assert.match(l, /10-second read: visuals first; each decision or finding is one line plus a short why/);
   assert.match(l, /`verdicts` block with every PR/);
   assert.match(l, /`points`: 2-6/);
   assert.match(l, /hides the context behind "More"/);
-  const cos = loadBrief(BRIEF_DIR, "cos", { pokemon: "", folder: "/f", owner: "the owner" });
+  const cos = loadBrief("cos", { pokemon: "", folder: "/f", owner: "the owner" }, BRIEF_DIR);
   assert.match(cos, /hides the context behind\s+"More"/);
 });
 
