@@ -60,7 +60,7 @@ export function deliverableRow(engine: Engine, d: Deliverable, look: ReturnType<
     ...(d.scope ? { scope: true } : {}),
     ...(d.scope_task ? { scopeTask: d.scope_task } : {}),
     ...(d.folder ? { folder: d.folder } : {}),
-    ...(d.board ? { board: { id: d.board.id, record: d.board.record ?? null, flag: d.board.flag ?? null } } : {}),
+    ...(d.board ? { board: { id: d.board.id, ...(d.board.card ? { card: d.board.card } : {}), record: d.board.record ?? null, flag: d.board.flag ?? null } } : {}),
   };
 }
 

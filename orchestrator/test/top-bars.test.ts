@@ -21,7 +21,7 @@ test("no tab strip in a pane; the navigation is drawn once, outside the panes, a
 // showing up, disappearing ... just fucking remove it. no one uses it." So no tab, and not the feed, draws it, and nothing
 // can bring it back; the owner writes to the CoS by replying under a post in the feed, or in the Chat tab's own chat.
 test("no docked Chief of Staff input bar on any tab or in the feed", () => {
-  for (const f of ["app.tsx", "app/feed.tsx", "app/cos-chat.tsx"]) {
+  for (const f of ["app.tsx", "app/alerts.tsx", "app/cos-chat.tsx"]) {
     const s = src(f);
     assert.ok(s.length > 0, f); // a check that reads nothing must not pass
     assert.doesNotMatch(s, /<CosComposer\b|cos-composer\.tsx|data-feed-dock/, f);

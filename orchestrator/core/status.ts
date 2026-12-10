@@ -4,6 +4,8 @@ import { ownerRequestFields } from "../owner-action-schema.ts";
 
 export const STEP_STATES = ["done", "current", "next", "skipped"] as const;
 export type StepState = (typeof STEP_STATES)[number];
+export const STEP_STAGES = ["planning"] as const;
+export type StepStage = (typeof STEP_STAGES)[number];
 export const WAIT_KINDS = ["owner", "pr", "thread", "ci", "external", "none"] as const;
 export type WaitKind = (typeof WAIT_KINDS)[number];
 /**
@@ -37,7 +39,7 @@ export interface LeadStatus {
    * `blocker`: what stops this step's task, one line; it marks that task Blocked on the board (the project's blockers
    * still mark the current step's). `ownerBlocker`: only the owner's access or go clears it (one card per task).
    */
-  steps: { id?: string; title: string; state: StepState; blocker?: string; ownerBlocker?: true }[];
+  steps: { id?: string; title: string; state: StepState; blocker?: string; ownerBlocker?: true; stage?: StepStage; stageAt?: number }[];
   waitingOn: { kind: WaitKind; ref: string | null; label: string | null };
   /** Up to STATUS_CAPS.waits, the first one mirrored in waitingOn. Absent in statuses stored before the list: waitsOf. */
   waits?: Wait[];
@@ -67,7 +69,7 @@ const blockerIn = z.preprocess((v) => {
   if (!parsed || typeof parsed !== "object") return v;
   return Object.keys(parsed).length === 0 || encodedBlocker.safeParse(parsed).success ? parsed : v;
 }, z.union([z.string().max(4000), blockerObject]));
-const stepIn = z.union([z.string(), z.object({ id: z.string().max(80).nullish(), title: z.string().nullish(), state: z.string().nullish(), blocker: blockerIn.nullish() })]);
+const stepIn = z.union([z.string(), z.object({ id: z.string().max(80).nullish(), title: z.string().nullish(), state: z.string().nullish(), blocker: blockerIn.nullish(), stage: z.string().nullish() })]);
 const waitIn = z.union([z.string(), z.object({ kind: z.string().nullish(), ref: z.string().nullish(), label: z.string().nullish(), who: z.string().nullish() })]);
 export const statusParams = z.object({
   owner_actions: z.preprocess(fromJson, z.array(z.object(ownerRequestFields)).max(50)).optional()
@@ -77,7 +79,7 @@ export const statusParams = z.object({
     .preprocess(fromJson, z.array(stepIn).max(50))
     .nullish()
     .describe(
-      `Your plan in order, at most ${STATUS_CAPS.steps}: {id (the t-… the last reply gave this step; keep it when you reword the step), title (at most ${STATUS_CAPS.step}), state: done|current|next|skipped, blocker (optional, at most ${STATUS_CAPS.blocker}): what stops this step, or {text, owner: true} when only the owner's access or go clears it}; at most one current`,
+      `Your plan in order, at most ${STATUS_CAPS.steps}: {id (the t-… the last reply gave this step; keep it when you reword the step), title (at most ${STATUS_CAPS.step}), state: done|current|next|skipped, stage (optional: planning while planning this step), blocker (optional, at most ${STATUS_CAPS.blocker}): what stops this step, or {text, owner: true} when only the owner's access or go clears it}; at most one current`,
     ),
   waiting_on: z
     .preprocess(fromJson, z.union([waitIn, z.array(waitIn).max(20)]))
@@ -141,7 +143,7 @@ const stamp = z.number().min(-8.64e15).max(8.64e15);
 /** A status as the page reads it; decodeStatus holds every stored row to it. */
 export const leadStatusSchema = z.object({
   goal: z.string(),
-  steps: z.array(z.object({ title: z.string(), state: z.enum(STEP_STATES), blocker: z.string().optional() })),
+  steps: z.array(z.object({ id: z.string().optional(), title: z.string(), state: z.enum(STEP_STATES), blocker: z.string().optional(), stage: z.enum(STEP_STAGES).optional(), stageAt: stamp.optional() })),
   waitingOn: z.object({ kind: z.enum(WAIT_KINDS), ref: z.string().nullable(), label: z.string().nullable() }),
   waits: z.array(z.object({ kind: z.enum(LIST_WAIT_KINDS), ref: z.string().nullable(), label: z.string().nullable(), who: z.string().nullable(), since: stamp })).optional(),
   blockers: z.array(z.string()),
@@ -151,7 +153,7 @@ export const leadStatusSchema = z.object({
 });
 const storedStatus = leadStatusSchema.extend({
   askCard: z.object({ id: z.string(), question: z.string() }).optional(),
-  steps: z.array(z.object({ id: z.string().optional(), title: z.string(), state: z.enum(STEP_STATES), blocker: z.string().optional(), ownerBlocker: z.literal(true).optional() })),
+  steps: z.array(z.object({ id: z.string().optional(), title: z.string(), state: z.enum(STEP_STATES), blocker: z.string().optional(), ownerBlocker: z.literal(true).optional(), stage: z.enum(STEP_STAGES).optional(), stageAt: stamp.optional() })),
 });
 
 /** A stored status as written, or null when the row isn't one: every reader treats a damaged row as no status. */
@@ -224,7 +226,24 @@ export function normalizeStatus(
       const canMark = !!blocker && canMarkOwnerBlocker(state);
       if (canMark && mark == null) inheritOwnerBlocker.push(i);
       const owner = canMark && mark === true;
-      out.steps.push({ ...(id ? { id } : {}), title, state, ...(blocker ? { blocker } : {}), ...(owner ? { ownerBlocker: true as const } : {}) });
+      const rawStage = typeof s === "string" ? "" : line(s.stage ?? "").toLowerCase();
+      let stage: StepStage | undefined;
+      if (rawStage) {
+        if (!(STEP_STAGES as readonly string[]).includes(rawStage)) {
+          return { refusal: `step ${i + 1}'s stage "${rawStage}" is not one of ${STEP_STAGES.join(", ")}` };
+        }
+        if (state !== "done" && state !== "skipped") stage = rawStage as StepStage;
+      }
+      const prevStep = prev?.steps.find((ps) => (id && ps.id === id) || normTitle(ps.title) === n);
+      const stageAt = stage ? (prevStep?.stage === stage && prevStep.stageAt != null ? prevStep.stageAt : ctx.now) : undefined;
+      out.steps.push({
+        ...(id ? { id } : {}),
+        title,
+        state,
+        ...(blocker ? { blocker } : {}),
+        ...(owner ? { ownerBlocker: true as const } : {}),
+        ...(stage ? { stage, stageAt } : {}),
+      });
     }
   } else {
     out.steps = out.steps.map((step) => {

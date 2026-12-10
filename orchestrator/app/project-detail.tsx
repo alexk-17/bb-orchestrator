@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { useDetailQuery } from "./detail-query.ts";
+import { useCallback, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { rpcContract, type ProjectHistory, type Projects } from "../contract.ts";
 import { touches } from "../change-notice.ts";
 import { Badge } from "./ui/badge.tsx";
@@ -12,7 +13,7 @@ import { usePaneFits, useWidth } from "./panes.tsx";
 import { ProofLink } from "./proof-link.tsx";
 import { Btn, EmptyState, Kind, ReadState } from "./ui.tsx";
 import { age, type Lane } from "./lanes.ts";
-import { DEP_ROW, NARROW, placeDeps, rowName, rowsIn, scale, span, ticks, type Range, type Scale } from "./timeline.ts";
+import { DEP_ROW, MARK_HIT, NARROW, hitsBottom, markHits, placeDeps, rowName, rowsIn, scale, span, ticks, type Hit, type Range, type Scale } from "./timeline.ts";
 import { providerWord } from "../core/history.ts";
 import type { OpenCard } from "./projects.tsx";
 import { StatusBar, useMinute } from "./status-bar.tsx";
@@ -22,6 +23,11 @@ import { PathwaysSection } from "./scope.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useChangeNotice } from "./change-listener.ts";
+import { FlatBlocks } from "./visual-blocks.tsx";
+import { FoldRow } from "./fold-row.tsx";
+import { FoldSection } from "./fold-section.tsx";
+import { useProjectFold } from "./pr-groups.ts";
+import { useCoarsePointer } from "./phone.ts";
 
 type Hist = ProjectHistory;
 type Row = Hist["rows"][number];
@@ -62,6 +68,10 @@ function Timeline({ h, width, lanes }: { h: Hist; width: number; lanes: Map<stri
   const rowH = narrow ? 32 : 26;
   const top = 20;
   const height = top + rows.length * rowH + 4;
+  const touch = useCoarsePointer();
+  const hits = touch ? rows.map((r, i) => laneHits(r, s, top + i * rowH, rowH, narrow)) : [];
+  // the svg clips: it grows to the lowest hit box, which may reach past the last lane
+  const svgH = Math.max(height, hitsBottom(hits));
   const long = h.now - h.start > 36 * 3_600_000;
   return (
     <div data-timeline="" className="flex flex-col gap-2">
@@ -75,7 +85,7 @@ function Timeline({ h, width, lanes }: { h: Hist; width: number; lanes: Map<stri
           </ToggleGroup>
         </div>
       ) : null}
-      <svg width={width} height={height} role="img" aria-label={`Timeline of ${h.slug}`} className="block" style={{ overflow: "hidden" }}>
+      <svg width={width} height={svgH} role="img" aria-label={`Timeline of ${h.slug}`} className="block" style={{ overflow: "hidden" }}>
         <defs>
           <pattern id="orch-nolog" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
             <rect width="5" height="5" style={fill(KIND_TONES.inactive, 0.1)} />
@@ -87,7 +97,7 @@ function Timeline({ h, width, lanes }: { h: Hist; width: number; lanes: Map<stri
           <line data-log-since="" x1={s.x(h.logSince)} x2={s.x(h.logSince)} y1={top - 4} y2={height} strokeDasharray="2 3" strokeWidth={1} style={{ stroke: "var(--orch-muted)" }} />
         ) : null}
         {rows.map((r, i) => (
-          <TimelineRow key={r.address} r={r} s={s} y={top + i * rowH} rowH={rowH} narrow={narrow} lane={lanes.get(r.address)} now={h.now} onOpen={() => navigate.toThread(r.holders[r.holders.length - 1]!.threadId)} />
+          <TimelineRow key={r.address} r={r} s={s} y={top + i * rowH} rowH={rowH} narrow={narrow} hits={hits[i] ?? []} lane={lanes.get(r.address)} now={h.now} onOpen={() => navigate.toThread(r.holders[r.holders.length - 1]!.threadId)} />
         ))}
       </svg>
       <Legend />
@@ -122,9 +132,21 @@ function Axis({ s, height, top }: { s: Scale; height: number; top: number }) {
   );
 }
 
-function TimelineRow({ r, s, y, rowH, narrow, lane, now, onOpen }: { r: Row; s: Scale; y: number; rowH: number; narrow: boolean; lane: Lane | undefined; now: number; onOpen: () => void }) {
+const barY = (y: number, rowH: number, narrow: boolean) => (narrow ? y + 18 : y + (rowH - BAR) / 2);
+
+/** A lane's marks' touch hit boxes, by mark: from just above the glyph down MARK_HIT, or to the row's end when narrow (the next lane's name sits right under it). */
+function laneHits(r: Row, s: Scale, y: number, rowH: number, narrow: boolean): Hit[] {
+  const top = barY(y, rowH, narrow) + BAR / 2 - 7;
+  const shown = r.marks.flatMap((m, k) => (m.at < s.t0 ? [] : [{ k, x: s.x(m.at), linked: !!m.url }]));
+  const boxes = markHits(shown, { x0: s.x0, x1: s.x1, top, bottom: narrow ? y + rowH : top + MARK_HIT });
+  const out: Hit[] = r.marks.map(() => null);
+  shown.forEach((m, i) => (out[m.k] = boxes[i] ?? null));
+  return out;
+}
+
+function TimelineRow({ r, s, y, rowH, narrow, hits, lane, now, onOpen }: { r: Row; s: Scale; y: number; rowH: number; narrow: boolean; hits: Hit[]; lane: Lane | undefined; now: number; onOpen: () => void }) {
   const role = roleOf(r.address);
-  const by = narrow ? y + 18 : y + (rowH - BAR) / 2;
+  const by = barY(y, rowH, narrow);
   const last = r.holders[r.holders.length - 1]!;
   const provider = last.provider ? providerWord(last.provider) : lane?.model ?? null;
   const name = (
@@ -176,12 +198,12 @@ function TimelineRow({ r, s, y, rowH, narrow, lane, now, onOpen }: { r: Row; s: 
           </rect>
         );
       })}
-      {r.marks.map((m, k) => (m.at < s.t0 ? null : <Mark key={k} m={m} x={s.x(m.at)} cy={by + BAR / 2} />))}
+      {r.marks.map((m, k) => (m.at < s.t0 ? null : <Mark key={k} m={m} x={s.x(m.at)} cy={by + BAR / 2} hit={hits[k] ?? null} />))}
     </g>
   );
 }
 
-function Mark({ m, x, cy }: { m: Row["marks"][number]; x: number; cy: number }) {
+function Mark({ m, x, cy, hit }: { m: Row["marks"][number]; x: number; cy: number; hit: Hit }) {
   const t = `${m.label} · ${stamp(m.at)}`;
   const body =
     m.kind === "pr-merged" ? (
@@ -201,6 +223,7 @@ function Mark({ m, x, cy }: { m: Row["marks"][number]; x: number; cy: number }) 
   const g = (
     <g data-mark={m.kind}>
       <title>{t}</title>
+      {hit ? <rect data-mark-hit="" x={hit.x} y={hit.y} width={hit.w} height={hit.h} fill="transparent" /> : null}
       {body}
     </g>
   );
@@ -270,6 +293,12 @@ const Arrow = () => (
   </span>
 );
 
+export function HolderModel({ threadId, fallback }: { threadId: string; fallback?: string | null }) {
+  const q = useDetailQuery({ contract: rpcContract, method: "agentDetail", input: { threadId } });
+  const model = q.data?.model ?? fallback ?? null;
+  return model ? <span data-flow-model="" className="orch-mono font-normal opacity-80">{model}</span> : null;
+}
+
 function FlowNode({ r, lane, depth }: { r: Row; lane: Lane | undefined; depth: number }) {
   const navigate = useBbNavigate();
   const role = roleOf(r.address);
@@ -280,7 +309,7 @@ function FlowNode({ r, lane, depth }: { r: Row; lane: Lane | undefined; depth: n
     <li data-flow={r.address} data-live={r.live ? "true" : "false"} className={r.live ? "" : "opacity-60"} style={{ position: "relative", paddingLeft: depth ? 18 : 0, paddingTop: 4, paddingBottom: 4 }}>
       {depth ? <span aria-hidden style={{ position: "absolute", left: 0, top: 15, width: 12, borderTop: "1.5px solid var(--orch-line)" }} /> : null}
       <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-        <Button variant="ghost" size="xs" onClick={() => navigate.toThread(last.threadId)} title={`Open ${r.address}`} className="h-7 gap-1.5 px-1">
+        <Button variant="ghost" size="sm" onClick={() => navigate.toThread(last.threadId)} title={`Open ${r.address}`} className="px-1.5">
           {lane ? <AgentFace face={{ mon: lane.agent.form ?? lane.agent.mon, dex: lane.agent.formDex, persona: lane.agent.persona }} address={r.address} size={24} /> : null}
           <span className="orch-mono font-medium" style={{ color: css(tone) }}>
             {rowName(r.address)}
@@ -295,11 +324,7 @@ function FlowNode({ r, lane, depth }: { r: Row; lane: Lane | undefined; depth: n
             ) : null}
             <Chip tone={hd.provider?.includes("codex") ? KIND_TONES.deferred : ROLE_TONES.lead} data-provider={hd.provider ?? ""} title={`${hd.threadId} · ${stamp(hd.from)}`}>
               {hd.provider ? providerWord(hd.provider) : hd.to === null ? (lane?.model ?? "agent") : "agent"}
-              {hd.to === null && lane?.agent.model ? (
-                <span data-flow-model="" className="orch-mono font-normal opacity-80">
-                  {lane.agent.model}
-                </span>
-              ) : null}
+              {hd.to === null && r.live ? <HolderModel threadId={hd.threadId} fallback={lane?.agent.model} /> : null}
             </Chip>
           </span>
         ))}
@@ -480,35 +505,80 @@ function withPrompts(deps: Dep[], lanes: Lane[]): Dep[] {
   return extra.length ? [...extra, ...deps] : deps;
 }
 
-function DetailSection({ name, title, count, children }: { name: string; title: string; count?: number; children: ReactNode }) {
+function DetailSection({
+  projectSlug,
+  name,
+  title,
+  count,
+  subtitle,
+  children,
+}: {
+  projectSlug: string;
+  name: string;
+  title: string;
+  count?: number;
+  subtitle?: ReactNode;
+  children: ReactNode | (() => ReactNode);
+}) {
+  if (useContext(FlatBlocks))
+    return (
+      <FoldRow label={title} count={subtitle ?? (count ?? null)} projectSlug={projectSlug} sectionId={name} itemCount={count} data-detail-view={name}>
+        {() => <div className="flex min-w-0 flex-col gap-2 px-4 pb-3">{typeof children === "function" ? children() : children}</div>}
+      </FoldRow>
+    );
   return (
-    <section data-detail-view={name} aria-label={title} className="flex min-w-0 flex-col gap-2">
-      <h3 className="m-0 flex items-center gap-2 text-sm font-semibold">
-        {title}
-        {count ? <Badge variant="secondary" className="h-5 min-w-5 rounded-full px-1.5 tabular-nums">{count}</Badge> : null}
-      </h3>
+    <FoldSection variant="detail" projectSlug={projectSlug} sectionId={name} title={title} count={count} subtitle={subtitle} data-detail-view={name}>
       {children}
-    </section>
+    </FoldSection>
   );
 }
 
 // ---------------------------------------------------------------- the page
 
-/** Closed until opened: opening it reads Linear. */
 export function PathwaysPart({ slug, narrow, open: first = false }: { slug: string; narrow?: boolean; open?: boolean }) {
-  const [open, setOpen] = useState(first);
+  const [storedOpen, setStoredOpen] = useProjectFold(slug, "pathways", false);
+  const [routeOpen, setRouteOpen] = useState(first);
   const box = useRef<HTMLElement>(null);
+  const flat = useContext(FlatBlocks);
   useEffect(() => {
-    if (first) box.current?.scrollIntoView({ block: "start" });
+    if (first) {
+      setRouteOpen(true);
+      box.current?.scrollIntoView({ block: "start" });
+    }
   }, [first]);
+  const open = routeOpen || storedOpen;
+  const onOpenChange = useCallback(
+    (next: boolean) => {
+      setRouteOpen(false);
+      setStoredOpen(next);
+    },
+    [setStoredOpen],
+  );
+  if (flat)
+    return (
+      <FoldRow label="Pathways" open={open} onOpenChange={onOpenChange} sectionId="pathways" data-detail-view="pathways">
+        {() => (
+          <div className="px-4 pb-3">
+            <PathwaysSection key={slug} slug={slug} narrow={narrow} />
+          </div>
+        )}
+      </FoldRow>
+    );
   return (
-    <Collapsible open={open} onOpenChange={setOpen} asChild>
-      <section ref={box} data-detail-view="pathways" aria-label="Pathways" className="flex min-w-0 flex-col gap-2">
-        <h3 className="m-0 text-sm font-semibold">
+    <Collapsible open={open} onOpenChange={onOpenChange} asChild>
+      <section ref={box} data-detail-view="pathways" data-fold-section="pathways" data-fold-open={open ? "true" : "false"} aria-label="Pathways" className="flex min-w-0 flex-col gap-2">
+        <h3 className="m-0 min-w-0 text-sm font-semibold">
           <CollapsibleTrigger asChild>
-            <Button variant="ghost" size="sm" className="-ml-2 h-7 gap-1 px-2 text-sm font-semibold has-[>svg]:px-2" data-pathways-toggle={slug}>
-              Pathways
-              {open ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              className="h-auto min-h-8 w-full max-w-full min-w-0 shrink justify-start gap-2 rounded-md px-1 py-1 text-left text-sm font-semibold whitespace-normal [@media(pointer:coarse)]:min-h-11"
+              data-pathways-toggle={slug}
+              data-fold-toggle="pathways"
+            >
+              {open ? <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+              <span className="min-w-0 flex-1 text-start [overflow-wrap:anywhere]">Pathways</span>
             </Button>
           </CollapsibleTrigger>
         </h3>
@@ -518,9 +588,8 @@ export function PathwaysPart({ slug, narrow, open: first = false }: { slug: stri
   );
 }
 
-/** Timeline, Flow and Dependencies: on the project's page (web), and under the book on a phone's project page. */
 export function ProjectSections({ project, lanes, openCard, ownerName }: { project: Projects[number]; lanes: Lane[] | undefined; openCard: OpenCard; ownerName: string }) {
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "projectHistory", input: { slug: project.slug } });
+  const q = useDetailQuery({ contract: rpcContract, method: "projectHistory", input: { slug: project.slug } });
   const refetch = useRef(q.refetch);
   refetch.current = q.refetch;
   useChangeNotice(
@@ -532,20 +601,21 @@ export function ProjectSections({ project, lanes, openCard, ownerName }: { proje
   const h = q.data;
   const deps = h ? withPrompts(h.deps, lanes ?? []) : [];
   const blocking = deps.filter((d) => d.block).length;
+  const depsSubtitle = blocking > 0 && blocking !== deps.length ? `${deps.length} · ${blocking} blocking` : undefined;
   return (
-    <div ref={box} className="flex min-w-0 flex-col gap-6" data-project-sections={project.slug}>
+    <div ref={box} className={useContext(FlatBlocks) ? "flex min-w-0 flex-col" : "flex min-w-0 flex-col gap-6"} data-project-sections={project.slug}>
       {!h ? (
         <ReadState q={q} what="the history" />
       ) : (
         <>
-          <DetailSection name="timeline" title="Timeline">
-            {width === 0 ? null : <Timeline h={h} width={width} lanes={laneOf} />}
+          <DetailSection name="timeline" projectSlug={project.slug} title="Timeline" count={h.rows.length}>
+            {() => (width === 0 ? null : <Timeline h={h} width={width} lanes={laneOf} />)}
           </DetailSection>
-          <DetailSection name="flow" title="Flow">
-            <Flow h={h} lanes={laneOf} />
+          <DetailSection name="flow" projectSlug={project.slug} title="Flow" count={h.rows.length}>
+            {() => <Flow h={h} lanes={laneOf} />}
           </DetailSection>
-          <DetailSection name="deps" title="Dependencies" count={blocking}>
-            {width === 0 ? null : <Dependencies deps={deps} width={width} now={h.now} ownerName={ownerName} openCard={openCard} />}
+          <DetailSection name="deps" projectSlug={project.slug} title="Dependencies" count={deps.length} subtitle={depsSubtitle}>
+            {() => (width === 0 ? null : <Dependencies deps={deps} width={width} now={h.now} ownerName={ownerName} openCard={openCard} />)}
           </DetailSection>
         </>
       )}
@@ -577,7 +647,7 @@ export function ProjectDetail({ project, lanes, onBack, openCard, ownerName, pat
           the timeline's measured width doesn't change when the scrollbar comes */}
       <div className="-mx-0.5 flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-y-auto px-0.5 pb-8 [scrollbar-gutter:stable]" data-detail-scroll={project.slug}>
         <StatusBar status={project.status} plan={project.plan} ownerName={ownerName} lanes={lanes} openCard={openCard} />
-        <AllWaits waits={project.summary?.waits ?? []} now={now} cos={cosTitle} />
+        <AllWaits waits={project.summary?.waits ?? []} staleWaits={project.summary?.staleWaits} now={now} cos={cosTitle} projectSlug={project.slug} />
         <ProjectSections project={project} lanes={lanes} openCard={openCard} ownerName={ownerName} />
         <PathwaysPart slug={project.slug} open={pathwaysOpen} />
       </div>

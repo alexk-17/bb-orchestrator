@@ -11,9 +11,13 @@ start with `[orchestrator] <kind> <id> from <sender>:`.
 ## Batched inbox (the default: `batchInbox=true`)
 
 On by default; with `batchInbox=false` each message is delivered into a turn as described below. When on, sending accumulates unread mail; it does not send each item into a turn. A burst gets
-one debounced wake per recipient. The wake carries the first inbox page, oldest
-first. Handle the items covered by its cursor, then call
+one debounced wake per recipient. Wakes and mid-turn nudges are delivered `agent-only`
+(hidden from the owner's chat transcript; any owner direct message riding in a wake keeps the
+owner's words visible while its envelope and cursor stay `agent-only`). The wake carries the first
+inbox page, oldest first. Handle the items covered by its cursor, then call
 `orch_ack(through=<its cursor>)` and use `orch_inbox` for any remaining unread mail.
+Reply to a wake with nothing or one short line so the transcript stays clear for the owner's own
+conversation.
 A large item shows a preview and instructions to fetch every part with
 `orch_inbox(id=<item id>, part=<number>)`. After reading all parts, fetch the inbox
 again for its cursor. A wake queued behind your turn comes bare. Use `orch_inbox`
@@ -23,9 +27,11 @@ answer (copies, notices). A message that asks for an outcome stays open until yo
 `orch_ack(id, outcome)` it or reply with `ref=<its id>`; decisions and PR waits
 still use `orch_ack(id, outcome)`. Then acknowledge the digest.
 
-`orch_send` defaults to actionable (`severity: ACTION`). Use `severity: INFO` for
-passive information: it never wakes by itself. `needs_reply: true` or a `due_at`
-epoch-millisecond deadline makes INFO actionable. Copies and informational notices
+`orch_send` without a severity is low urgency by default (waits for the next high
+wake or the low-urgency batch window). Set `severity: "ACTION"`, `needs_reply: true`,
+or a `due_at` epoch-millisecond deadline to make it urgent. Use `severity: "INFO"` for
+passive information: it never wakes by itself unless `needs_reply: true` or `due_at`
+is set. Copies and informational notices
 are quiet; decisions/alarms remain actionable. Replies and newer messages never
 acknowledge unread in batch mode, and only a reply with `ref` closes a message.
 
@@ -146,8 +152,7 @@ from the app's Needs you page, and write to a lead only from its Projects row (a
   `scope_task`: they wait in the owner's Scope tab under the task, the rest of the project goes the normal way.
   `orch_ask(scoping_done={summary, doc, task})` proposes closing it; the owner's yes closes only that task.
 - **A lead publishes its status** with `orch_status` when it starts, at each step change and whenever what it waits on
-  changes: goal, numbered steps (at most one `current`), `waiting_on` and blockers. It is the step bar on the project
-  page; after 2 h without one it shows as stale, and the lead is reminded once per change in its project since then.
+  changes: goal, numbered steps (at most one `current`, with optional `stage: "planning"` while planning a step), `waiting_on` and blockers. After 2 h without one it shows as stale, and the lead is reminded once per change in its project since then. Threads set `orch_report(stage="planning")` when planning or returning to planning (it clears automatically on a draft or open PR).
 - In `update.needs`, an ask addressed to the owner (for example, “Owner: which day works?”) can file a Needs you card. Clear the line when the ask passes. Use `orch_ask` for options and mark a step blocker for a task that needs the owner.
 - **An owner blocker** is a current or next step's blocker that only the owner's access or go clears. Set
   `steps[].blocker = {text, owner: true}` to file one card on Needs you, or in Scope while the project scopes.
@@ -165,7 +170,7 @@ from the app's Needs you page, and write to a lead only from its Projects row (a
   refuses a `pr`/`when` ack on it, and the CoS can resend or escalate a dead one but never re-route or close it. On
   hold it waits without expiring; if the lead retires it passes to the next lead.
 - **Context is never cleared.** The plugin never clears an agent's context; Claude Code's auto-compaction handles it (`cosCompactTokens` is an opt-in, off by default, and it sends `/compact`). One deliberate exception that is not a clear: `orch_handoff` (the Claude↔Codex swap) starts a fresh successor session from the handoff file, in the same worktree, on purpose. Don't change it, and don't use it to shed context.
-- **Recovery:** after a compaction or restart, `orch_inbox` (or `bb orchestrator inbox`) lists everything open.
+- **Recovery:** after a compaction or restart, `orch_inbox(recovery=true)` re-pulls your full recovery view from the DB (including longer recent and older work), and `orch_inbox` reads unread mail.
 
 ## CLI (for the owner and operators, not agents with a role)
 

@@ -1,19 +1,16 @@
+import { useDetailQuery } from "./detail-query.ts";
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
 import type { ExperimentalThreadRowMetadataProps } from "@get-bb/plugin-sdk/app";
-import { rpcContract, type Roster } from "../contract.ts";
+import { rpcContract } from "../contract.ts";
 import { touches } from "../change-notice.ts";
-import { rowIconCss } from "./faces.ts";
-import { sectionCss } from "./accent.ts";
 import { RowLine } from "./row-line.tsx";
 import { useChangeNotice, useVisibleRefresh } from "./change-listener.ts";
+import { mountRowIcons, type RowData, type RowIconsController } from "./row-icons.ts";
 
-type Agent = Roster[number];
-export type RowData = Map<string, Agent>;
+export type { RowData } from "./row-icons.ts";
 
-/** One agents query for the whole sidebar, refreshed when the orchestrator changes. */
 export function useRowData(): RowData {
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "agents", input: null });
+  const q = useDetailQuery({ contract: rpcContract, method: "agents", input: null });
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refetch = useVisibleRefresh(() => {
     if (timer.current) clearTimeout(timer.current);
@@ -37,20 +34,19 @@ export function useRowData(): RowData {
   return map;
 }
 
-/**
- * Requested 2026-11-13: "move the sprites to the claude icons". One stylesheet swaps each role agent's row icon for its
- * picture (faces.ts rowIconCss: its Pokémon, or with a personas pack its person, or the pair), and colours the sections.
- */
 function useRowIcons(map: RowData): void {
+  const ctrl = useRef<RowIconsController | null>(null);
   useEffect(() => {
-    const id = "orch-row-icons";
-    const el = (document.getElementById(id) as HTMLStyleElement | null) ?? Object.assign(document.createElement("style"), { id });
-    if (!el.isConnected) document.head.appendChild(el);
-    el.textContent = rowIconCss(map.values())
-      .concat(sectionCss(map.values()))
-      .join("\n");
+    const c = mountRowIcons(document, map);
+    ctrl.current = c;
+    return () => {
+      ctrl.current = null;
+      c.dispose();
+    };
+  }, []);
+  useEffect(() => {
+    ctrl.current?.update(map);
   }, [map]);
-  useEffect(() => () => document.getElementById("orch-row-icons")?.remove(), []);
 }
 
 export function RowMeta({ thread, data }: ExperimentalThreadRowMetadataProps<RowData>) {

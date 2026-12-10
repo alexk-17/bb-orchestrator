@@ -444,8 +444,8 @@ test("the sidebar order is bb's section order, mapped to projects; unsectioned p
 
 test("a saved pane on the old Outputs tab opens Home (Delivered, step 3) instead of throwing the owner's layout away", () => {
   const saved = { root: { kind: "split", id: "s", dir: "row", sizes: [0.5, 0.5], children: [{ kind: "pane", id: "a", view: "outputs" }, { kind: "pane", id: "b", view: "board" }] }, focus: "a" };
-  const views = [{ id: "home", subPath: "" }, { id: "projects", subPath: "projects" }, { id: "board", subPath: "board" }];
-  assert.deepEqual(panes(parse(saved, views)!.root).map((p) => p.route), [{ view: "home", path: [], params: { filter: "delivered", files: "1" } }, { view: "board", path: [], params: {} }], "on its Files filter, as an Outputs link opens");
+  const views = [{ id: "deliverables", subPath: "deliverables" }, { id: "home", subPath: "feed" }, { id: "projects", subPath: "projects" }, { id: "board", subPath: "board" }];
+  assert.deepEqual(panes(parse(saved, views)!.root).map((p) => p.route), [{ view: "deliverables", path: [], params: { files: "1" } }, { view: "board", path: [], params: {} }], "on its Files filter, as an Outputs link opens");
   assert.equal(RENAMED_VIEWS.agents, "projects", "the earlier rename still holds");
 });
 

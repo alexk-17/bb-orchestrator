@@ -1,4 +1,4 @@
-// Keys per pane: root-cause 4, two panes on one list shared one handler and selection; now each pane has its own.
+// Keys per pane: two panes on one list must not share a handler or a selection.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -10,8 +10,8 @@ test("two panes on the same list each keep their handler; the focused one gets t
   const got: string[] = [];
   const offA = registerKeys("A", () => (got.push("A"), true));
   const offB = registerKeys("B", () => (got.push("B"), true));
-  handlerFor("A")?.({ t: "move", dir: 1 });
-  handlerFor("B")?.({ t: "move", dir: 1 });
+  handlerFor("A")?.({ t: "open" }, null);
+  handlerFor("B")?.({ t: "open" }, null);
   assert.deepEqual(got, ["A", "B"]);
   offA();
   assert.equal(handlerFor("A"), undefined);
@@ -32,6 +32,7 @@ test("the wiring: a list registers under its pane, and the page asks the focused
   const view = src("app/key-view.ts");
   assert.match(view, /const pane = usePaneId\(\);/);
   assert.match(view, /registerKeys\(pane, /);
-  assert.match(src("app.tsx"), /done = handlerFor\(lay\.current!\.focus\)\?\.\(a\) \?\? false;/);
+  assert.match(src("app.tsx"), /const pane = lay\.current!\.focus;/);
+  assert.match(src("app.tsx"), /paneKey\(at, pane, a\) : \(handlerFor\(pane\)\?\.\(a, at && selectedRow\(at, pane\)\) \?\? false\)/);
   assert.match(src("app/panes.tsx"), /<PaneContext\.Provider value=\{pane\.id\}>/);
 });

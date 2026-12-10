@@ -580,7 +580,100 @@ export const MIGRATIONS: string[] = [
    DROP TABLE previous_owner_actions;
    CREATE UNIQUE INDEX owner_action_keys ON owner_actions(project,key) WHERE state != 'withdrawn';
    CREATE UNIQUE INDEX owner_action_rechecks ON owner_actions(recheck_item) WHERE recheck_item IS NOT NULL`,
+  `CREATE TABLE spawn_intents (
+     key TEXT PRIMARY KEY,
+     kind TEXT NOT NULL,
+     body TEXT NOT NULL,
+     address TEXT NOT NULL,
+     slot TEXT,
+     lead TEXT,
+     context TEXT NOT NULL,
+     created_at INTEGER NOT NULL,
+     last_attempt_at INTEGER,
+     state TEXT NOT NULL DEFAULT 'pending',
+     thread_id TEXT,
+     first_sent INTEGER NOT NULL DEFAULT 0,
+     settled_at INTEGER,
+     note TEXT
+   );
+   CREATE INDEX spawn_intents_pending ON spawn_intents(state) WHERE state = 'pending'`,
+  `CREATE TABLE agent_profiles (
+     name TEXT PRIMARY KEY,
+     provider TEXT NOT NULL,
+     model TEXT NOT NULL,
+     reasoning TEXT,
+     permission_mode TEXT,
+     cache_policy TEXT,
+     read_only INTEGER NOT NULL DEFAULT 0,
+     created_at INTEGER NOT NULL,
+     updated_at INTEGER NOT NULL,
+     updated_by TEXT NOT NULL
+   );
+   CREATE TABLE job_profile_map (
+     job TEXT PRIMARY KEY,
+     profile TEXT NOT NULL REFERENCES agent_profiles(name),
+     updated_at INTEGER NOT NULL,
+     updated_by TEXT NOT NULL
+   );
+   CREATE TABLE agent_profile_history (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT,
+     kind TEXT NOT NULL CHECK (kind IN ('profile', 'mapping')),
+     action TEXT NOT NULL CHECK (action IN ('set', 'delete')),
+     name TEXT NOT NULL,
+     prev_json TEXT,
+     next_json TEXT,
+     by_address TEXT NOT NULL,
+     at INTEGER NOT NULL
+   );
+   CREATE INDEX agent_profile_history_kind ON agent_profile_history (kind, name, seq)`,
+  `CREATE TABLE IF NOT EXISTS wake_rules (
+     key TEXT PRIMARY KEY,
+     value TEXT NOT NULL,
+     updated_at INTEGER NOT NULL,
+     updated_by TEXT NOT NULL
+   );
+   CREATE TABLE IF NOT EXISTS wake_rule_history (
+     seq INTEGER PRIMARY KEY AUTOINCREMENT,
+     action TEXT NOT NULL CHECK (action IN ('set_tier', 'set_window', 'reset', 'propose', 'apply_proposal', 'dismiss_proposal')),
+     target TEXT NOT NULL,
+     prev_json TEXT,
+     next_json TEXT,
+     note TEXT,
+     by_address TEXT NOT NULL,
+     at INTEGER NOT NULL
+   );
+   CREATE INDEX IF NOT EXISTS wake_rule_history_at ON wake_rule_history (at, seq);
+   CREATE TABLE IF NOT EXISTS wake_rule_proposals (
+     id TEXT PRIMARY KEY,
+     target TEXT NOT NULL,
+     proposed_value TEXT NOT NULL,
+     reason TEXT NOT NULL,
+     by_address TEXT NOT NULL,
+     state TEXT NOT NULL CHECK (state IN ('open', 'applied', 'dismissed')),
+     created_at INTEGER NOT NULL,
+     decided_at INTEGER,
+     decided_by TEXT
+   );
+   CREATE INDEX IF NOT EXISTS wake_rule_proposals_state ON wake_rule_proposals (state, created_at)`,
+  `CREATE INDEX IF NOT EXISTS items_sender_recipient ON items (sender, recipient, created_at DESC)`,
+  `CREATE INDEX IF NOT EXISTS spawn_intents_thread ON spawn_intents (thread_id);
+   CREATE INDEX IF NOT EXISTS spawn_intents_address ON spawn_intents (address)`,
+  `CREATE TABLE IF NOT EXISTS project_order (
+     id INTEGER PRIMARY KEY CHECK (id = 1),
+     mode TEXT NOT NULL CHECK (mode IN ('needs_you', 'recent', 'priority', 'alpha', 'custom')),
+     slugs TEXT NOT NULL,
+     updated_at INTEGER NOT NULL
+   )`,
+  `ALTER TABLE agents ADD COLUMN stage TEXT;
+   ALTER TABLE agents ADD COLUMN stage_at INTEGER`,
+  `CREATE TABLE IF NOT EXISTS owner_write_receipts (path TEXT NOT NULL, key TEXT NOT NULL, result TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(path, key)) WITHOUT ROWID`,
 ];
+
+/** better-sqlite3 says `open`, node:sqlite `isOpen`; a Db that says neither counts as open. */
+export function isOpen(db: Db): boolean {
+  const d = db as { open?: boolean; isOpen?: boolean };
+  return d.open !== false && d.isOpen !== false;
+}
 
 /** Per connection, outside any transaction: bb sets WAL, busy_timeout and auto_vacuum; these add to them. */
 export function tuneConnection(db: Db): void {
@@ -611,6 +704,13 @@ export function migrate(db: Db): void {
       db.prepare(`INSERT INTO _migrations (id) VALUES (?)`).run(i);
     });
   });
+}
+
+export const RECEIPT_MAX_AGE_MS = 7 * 86_400_000;
+
+export function pruneWriteReceipts(db: Db, now = Date.now(), maxAgeMs = RECEIPT_MAX_AGE_MS): number {
+  const r = db.prepare("DELETE FROM owner_write_receipts WHERE created_at < ?").run(now - maxAgeMs) as { changes?: number | bigint };
+  return Number(r.changes ?? 0);
 }
 
 /** SQLite refuses INDEXED BY a missing index at prepare; without the index this prepares the query unhinted. */

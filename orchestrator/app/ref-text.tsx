@@ -11,7 +11,7 @@ import { Button } from "./ui/button.tsx";
  * A link-styled control inside a line of text (2026-11-17, the shadcn pass): shadcn's link Button, sized and coloured by
  * the words around it, underlined in the hairline colour until hovered. Projects' and Scope's in-text links share it.
  */
-export const INLINE_LINK = "h-auto min-h-0 gap-1 p-0 align-baseline text-[length:inherit] leading-[inherit] font-[inherit] text-current whitespace-normal underline decoration-border underline-offset-4 hover:decoration-current has-[>svg]:px-0";
+export const INLINE_LINK = "h-auto min-h-0 gap-1 p-0 align-baseline text-[length:inherit] leading-[inherit] font-[inherit] text-current whitespace-normal underline decoration-border underline-offset-4 hover:decoration-current";
 
 /** What every row shares (the project and its PRs are added per row): set once by the Projects tab. */
 export type SharedRefs = Omit<RefContext, "project" | "projectPrs">;

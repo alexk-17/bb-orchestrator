@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
-import { experimental_useRpcQuery, useBbNavigate, useRealtime } from "@get-bb/plugin-sdk/app";
+import { useBbNavigate, useRealtime } from "@get-bb/plugin-sdk/app";
+import { useDetailQuery } from "../app/detail-query.ts";
 import { ChevronRight, ExternalLink, Lock, Plus, Search } from "lucide-react";
 import { type Deliverables } from "../contract.ts";
 import { DeliverableCard } from "../app/deliverables.tsx";
@@ -21,6 +22,7 @@ import { ToggleGroup, ToggleGroupItem } from "../app/ui/toggle-group.tsx";
 import { MULTIPLAYER_CHANNEL, MULTIPLAYER_WRITES, multiplayerContract, type BoardView, type PrView, type RecordView } from "./contract.ts";
 import { FILTERS, ago, byDay, clock, counts, filterCounts, healthAt, open, reviewed, settled, shown, span, took, type Filter } from "./core/views.ts";
 import { useChangeNotice, useVisibleRefresh } from "../app/change-listener.ts";
+import { useCoarsePointer } from "../app/phone.ts";
 
 const WHERE = "multiplayer";
 const NO_WATCHER = "-";
@@ -54,7 +56,7 @@ const Dot = ({ tone }: { tone: Tone }) => <span aria-hidden className="inline-bl
 
 function Ext({ href, children }: { href: string; children: ReactNode }) {
   return (
-    <Button asChild variant="outline" size="sm">
+    <Button asChild variant="outline" size="sm" className="[@media(pointer:coarse)]:min-h-11">
       <a href={href} target="_blank" rel="noreferrer">
         {children}
         <ExternalLink className="size-3" />
@@ -64,7 +66,7 @@ function Ext({ href, children }: { href: string; children: ReactNode }) {
 }
 
 const PrLink = ({ p }: { p: { url: string; name: string } }) => (
-  <a href={p.url} target="_blank" rel="noreferrer" className="font-medium underline underline-offset-2" onClick={(e) => e.stopPropagation()}>
+  <a href={p.url} target="_blank" rel="noreferrer" className="font-medium underline underline-offset-2 [@media(pointer:coarse)]:inline-flex [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11 [@media(pointer:coarse)]:items-center" onClick={(e) => e.stopPropagation()}>
     {p.name}
   </a>
 );
@@ -79,7 +81,7 @@ const asker = (r: RecordView) => r.asker?.name ?? r.asker?.id ?? "Someone";
 
 /** Reviews' Team boards section (Home first step 3, 2026-11-20): a card per board, which opens it on the Multiplayer page. */
 export function TeamBoards({ onOpen }: { onOpen: (board: string) => void }) {
-  const q = experimental_useRpcQuery({ contract: multiplayerContract, method: "multiplayer", input: null });
+  const q = useDetailQuery({ contract: multiplayerContract, method: "multiplayer", input: null });
   const again = useVisibleRefresh(q.refetch);
   useRealtime(MULTIPLAYER_CHANNEL, again);
   const minute = useMinute();
@@ -109,7 +111,7 @@ export function TeamBoards({ onOpen }: { onOpen: (board: string) => void }) {
 /** `initial`: the board a link (multiplayer/<id>) opens on. */
 export function MultiplayerTab({ deliverables, refetchAll, openCard, initial = null }: { deliverables: Deliverables | undefined; refetchAll: () => void; openCard: (id: string) => void; initial?: string | null }) {
   useGate();
-  const q = experimental_useRpcQuery({ contract: multiplayerContract, method: "multiplayer", input: null });
+  const q = useDetailQuery({ contract: multiplayerContract, method: "multiplayer", input: null });
   const again = useVisibleRefresh(q.refetch);
   useRealtime(MULTIPLAYER_CHANNEL, again);
   useChangeNotice(again, { whileHidden: true });
@@ -150,7 +152,7 @@ export function MultiplayerTab({ deliverables, refetchAll, openCard, initial = n
         ) : (
           <div className="flex items-center gap-2">
             <Select value={board.id} onValueChange={pick}>
-              <SelectTrigger size="sm" className="min-w-0 flex-1" data-board-select="">
+              <SelectTrigger size="sm" className="min-w-0 flex-1 [@media(pointer:coarse)]:h-11" data-board-select="">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -161,7 +163,7 @@ export function MultiplayerTab({ deliverables, refetchAll, openCard, initial = n
                 ))}
               </SelectContent>
             </Select>
-            <Btn size="sm" icon={<Plus />} onClick={() => setAdding(true)} data-add-board="">
+            <Btn size="sm" className="[@media(pointer:coarse)]:min-h-11" icon={<Plus />} onClick={() => setAdding(true)} data-add-board="">
               Add board
             </Btn>
           </div>
@@ -194,7 +196,7 @@ function Boards({ boards, records, now, on, pick, add }: { boards: BoardView[]; 
         <h2 className="m-0 flex items-center gap-2 text-sm font-semibold">
           Boards <Badge variant="secondary">{boards.length}</Badge>
         </h2>
-        <Btn size="sm" icon={<Plus />} onClick={add} data-add-board="">
+        <Btn size="sm" className="[@media(pointer:coarse)]:min-h-11" icon={<Plus />} onClick={add} data-add-board="">
           Add board
         </Btn>
       </div>
@@ -248,7 +250,7 @@ function Header({ b, slack, after }: { b: BoardView; slack: boolean; after: () =
       <div className="flex flex-wrap gap-2">
         {b.setup ? <Ext href={b.setup}>Setup message</Ext> : null}
         <Ext href={b.open}>Open in Slack</Ext>
-        <Btn size="sm" tone="ghost" onClick={() => setRemoving(true)} data-remove-board="">
+        <Btn size="sm" tone="ghost" className="[@media(pointer:coarse)]:min-h-11" onClick={() => setRemoving(true)} data-remove-board="">
           Remove
         </Btn>
       </div>
@@ -297,12 +299,12 @@ function AddBoard({ open: shown, onClose, sources, after }: { open: boolean; onC
         >
           <div className="grid gap-1.5">
             <Label htmlFor="mp-channel">Channel link or id</Label>
-            <Input id="mp-channel" required placeholder="https://…slack.com/archives/C…" value={f.channel} onChange={set("channel")} />
+            <Input id="mp-channel" required className="[@media(pointer:coarse)]:h-11" placeholder="https://…slack.com/archives/C…" value={f.channel} onChange={set("channel")} />
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="mp-watcher">Watcher</Label>
             <Select value={f.watcher} onValueChange={(w) => setF({ ...f, watcher: w })}>
-              <SelectTrigger id="mp-watcher" size="sm">
+              <SelectTrigger id="mp-watcher" size="sm" className="[@media(pointer:coarse)]:h-11">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
@@ -319,16 +321,16 @@ function AddBoard({ open: shown, onClose, sources, after }: { open: boolean; onC
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="grid gap-1.5">
               <Label htmlFor="mp-name">Name</Label>
-              <Input id="mp-name" placeholder="reviews" value={f.name} onChange={set("name")} />
+              <Input id="mp-name" className="[@media(pointer:coarse)]:h-11" placeholder="reviews" value={f.name} onChange={set("name")} />
             </div>
             <div className="grid gap-1.5">
               <Label htmlFor="mp-purpose">Purpose</Label>
-              <Input id="mp-purpose" placeholder="Code review requests" value={f.purpose} onChange={set("purpose")} />
+              <Input id="mp-purpose" className="[@media(pointer:coarse)]:h-11" placeholder="Code review requests" value={f.purpose} onChange={set("purpose")} />
             </div>
           </div>
           <div className="grid gap-1.5">
             <Label htmlFor="mp-setup">Setup message link</Label>
-            <Input id="mp-setup" placeholder="https://…slack.com/archives/C…/p…" value={f.setup} onChange={set("setup")} />
+            <Input id="mp-setup" className="[@media(pointer:coarse)]:h-11" placeholder="https://…slack.com/archives/C…/p…" value={f.setup} onChange={set("setup")} />
           </div>
           {error ? <p className="m-0 text-sm text-(--orch-danger)">{error}</p> : null}
           <DialogFooter>
@@ -437,11 +439,11 @@ function Now({ b, records, now, wide, show, openCard }: { b: BoardView; records:
                   ) : null}
                   {stateChip(r)}
                   {r.deliverable?.card ? (
-                    <Btn size="sm" onClick={() => openCard(r.deliverable!.card!)} data-open-card="">
+                    <Btn size="sm" className="[@media(pointer:coarse)]:min-h-11" onClick={() => openCard(r.deliverable!.card!)} data-open-card="">
                       Open card
                     </Btn>
                   ) : null}
-                  <Btn size="sm" tone="ghost" icon={<ChevronRight />} aria-label="Open the review" onClick={() => show(r)} data-prefetch-deliverable={r.deliverable?.id} />
+                  <Btn size="sm" tone="ghost" className="[@media(pointer:coarse)]:size-11" icon={<ChevronRight />} aria-label="Open the review" onClick={() => show(r)} data-prefetch-deliverable={r.deliverable?.id} />
                 </>
               }
             />
@@ -519,6 +521,7 @@ function verdictChip(p: PrView): ReactNode {
 const findingWords = (p: PrView) => (p.review?.findings ? (p.review.findings.length ? `${p.review.findings.length} finding${p.review.findings.length === 1 ? "" : "s"}` : "no findings") : null);
 
 function Timeline({ records, now, show }: { records: RecordView[]; now: number; show: (r: RecordView, pr: string) => void }) {
+  const coarse = useCoarsePointer();
   const [filter, setFilter] = useState<Filter>("all");
   const [q, setQ] = useState("");
   const n = filterCounts(records);
@@ -526,16 +529,16 @@ function Timeline({ records, now, show }: { records: RecordView[]; now: number; 
   return (
     <div className="flex flex-col gap-4" data-timeline="">
       <div className="flex flex-wrap items-center gap-2">
-        <ToggleGroup type="single" variant="outline" size="sm" aria-label="Filter" className="max-w-full overflow-x-auto" value={filter} onValueChange={(f) => f && setFilter(f as Filter)}>
+        <ToggleGroup type="single" variant="outline" size="sm" spacing={coarse ? 1 : 0} aria-label="Filter" className={coarse ? "max-w-full flex-wrap gap-1.5" : "max-w-full overflow-x-auto"} value={filter} onValueChange={(f) => f && setFilter(f as Filter)}>
           {FILTERS.map((x) => (
-            <ToggleGroupItem key={x.value} value={x.value} data-filter={x.value}>
+            <ToggleGroupItem key={x.value} value={x.value} data-filter={x.value} className="[@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11">
               {x.label} {n[x.value]}
             </ToggleGroupItem>
           ))}
         </ToggleGroup>
         <div className="relative ml-auto min-w-48 flex-1 sm:max-w-64">
           <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input aria-label="Search" placeholder="PR, repo or words" className="h-8 pl-8" value={q} onChange={(e) => setQ(e.target.value)} />
+          <Input aria-label="Search" placeholder="PR, repo or words" className="h-8 pl-8 [@media(pointer:coarse)]:h-11" value={q} onChange={(e) => setQ(e.target.value)} />
         </div>
       </div>
       {days.length === 0 ? <p className="m-0 text-sm text-muted-foreground">{records.length ? "Nothing matches." : "No reviews recorded on this board yet."}</p> : null}
@@ -560,7 +563,7 @@ function Timeline({ records, now, show }: { records: RecordView[]; now: number; 
                     <ul className="m-0 list-none divide-y p-0">
                       {r.prs.map((p) => (
                         <li key={p.url}>
-                          <Btn tone="ghost" className="h-auto w-full flex-wrap justify-start gap-x-3 gap-y-1 rounded-none px-4 py-2.5 text-left font-normal whitespace-normal" onClick={() => show(r, p.url)} data-pr={p.url} data-prefetch-deliverable={r.deliverable?.id}>
+                          <Btn tone="ghost" className="h-auto w-full flex-wrap justify-start gap-x-3 gap-y-1 rounded-none px-4 py-2.5 text-left font-normal whitespace-normal [@media(pointer:coarse)]:min-h-11" onClick={() => show(r, p.url)} data-pr={p.url} data-prefetch-deliverable={r.deliverable?.id}>
                             <span className="flex min-w-48 flex-1 items-baseline gap-2">
                               <span className="font-medium underline underline-offset-2">{p.name}</span>
                               <span className="min-w-0 [overflow-wrap:anywhere]">{p.title ?? ""}</span>
@@ -588,6 +591,7 @@ function Timeline({ records, now, show }: { records: RecordView[]; now: number; 
 
 function Review(props: { r: RecordView | null; pr: string | null; now: number; back: () => void; pickPr: (p: string) => void; deliverables: Deliverables | undefined; refetchAll: () => void; openCard: (id: string) => void }) {
   const { r, back } = props;
+  const coarse = useCoarsePointer();
   const navigate = useBbNavigate();
   if (!r)
     return (
@@ -606,7 +610,7 @@ function Review(props: { r: RecordView | null; pr: string | null; now: number; b
   return (
     <div className="flex flex-col gap-4" data-review={r.id}>
       <nav className="flex flex-wrap items-center gap-1 text-sm text-muted-foreground" aria-label="Breadcrumb">
-        <Btn size="sm" tone="ghost" className="px-1" onClick={back}>
+        <Btn size="sm" tone="ghost" className="px-1 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11" onClick={back}>
           Timeline
         </Btn>
         <ChevronRight className="size-3.5" />
@@ -637,9 +641,9 @@ function Review(props: { r: RecordView | null; pr: string | null; now: number; b
           </div>
         ) : null}
         {r.prs.length > 1 ? (
-          <ToggleGroup type="single" variant="outline" size="sm" className="w-fit max-w-full overflow-x-auto" value={p?.url ?? ""} onValueChange={(u) => u && props.pickPr(u)}>
+          <ToggleGroup type="single" variant="outline" size="sm" spacing={coarse ? 1 : 0} className={coarse ? "w-fit max-w-full flex-wrap gap-1.5" : "w-fit max-w-full overflow-x-auto"} value={p?.url ?? ""} onValueChange={(u) => u && props.pickPr(u)}>
             {r.prs.map((x) => (
-              <ToggleGroupItem key={x.url} value={x.url}>
+              <ToggleGroupItem key={x.url} value={x.url} className="[@media(pointer:coarse)]:h-11 [@media(pointer:coarse)]:min-w-11">
                 {x.name}
               </ToggleGroupItem>
             ))}
@@ -651,7 +655,7 @@ function Review(props: { r: RecordView | null; pr: string | null; now: number; b
           {r.permalink ? <Ext href={r.permalink}>Request</Ext> : null}
           {r.reply ? <Ext href={r.reply}>Slack reply</Ext> : null}
           {r.thread?.threadId ? (
-            <Btn size="sm" onClick={() => navigate.toThread(r.thread!.threadId!)} data-open-thread="">
+            <Btn size="sm" className="[@media(pointer:coarse)]:min-h-11" onClick={() => navigate.toThread(r.thread!.threadId!)} data-open-thread="">
               Open thread
             </Btn>
           ) : null}
@@ -669,7 +673,7 @@ function Review(props: { r: RecordView | null; pr: string | null; now: number; b
             <Chip tone={PR_CHIP_TONES.fail}>flagged</Chip>
             <span>{r.deliverable.flag}</span>
             {r.deliverable.card ? (
-              <Btn size="sm" onClick={() => props.openCard(r.deliverable!.card!)}>
+              <Btn size="sm" className="[@media(pointer:coarse)]:min-h-11" onClick={() => props.openCard(r.deliverable!.card!)}>
                 Open card
               </Btn>
             ) : null}

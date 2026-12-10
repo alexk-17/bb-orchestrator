@@ -36,6 +36,7 @@ const reading = z.union([
       // the PR's head commit: core/pr-links.ts links a reported PR only when it is the environment's HEAD. bb parses a host
       // call's output with this schema, which drops a field it doesn't name (2026-11-19: no reported PR ever linked).
       headRefOid: z.string().optional(),
+      size: z.object({ commits: z.number(), files: z.number(), additions: z.number(), deletions: z.number(), base: z.string() }).optional(),
     }),
   }),
   z.object({ outcome: z.literal("absent") }),

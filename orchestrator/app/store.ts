@@ -1,25 +1,36 @@
 // Module level, so a tab switch mid-write loses nothing and a pointer released while the panel is gone still counts.
+import { actions, beginAction, publishCache, type Action, type ActionPatch } from "./action-cache.ts";
+import { timeAction } from "./action-timing.ts";
 import { useSyncExternalStore } from "react";
 import { WRITE_BASE } from "../contract.ts";
 import { releaseAt } from "./gate.ts";
 
-export type Outcome = { ok: true; result?: unknown } | { ok: false; kind: string; message: string };
+export type Outcome = { ok: true; result?: unknown; patch?: ActionPatch } | { ok: false; kind: string; message: string };
 export type WriteKind = "answer" | "defer" | "return" | "other";
 export type Hide = "both" | "cards" | "deferred";
-export type Lock = { cardId: string | null; kind: WriteKind; done: boolean; doneAt: number; ok: boolean | null };
+export type Lock = {
+  drafts?: Map<string, unknown>;
+  action?: Action;
+  timing?: ReturnType<typeof timeAction>;
+  cardId: string | null;
+  kind: WriteKind;
+  done: boolean;
+  doneAt: number;
+  ok: boolean | null;
+};
 
 export const gate = {
   lock: null as Lock | null,
   pointerDown: false,
   lastReleaseAt: Number.NEGATIVE_INFINITY,
-  error: null as { where: string; message: string } | null,
+  error: null as { drafts?: Map<string, unknown>; where: string; rev?: number; message: string; retry?: () => Promise<unknown> } | null,
 };
 export const gone = new Map<string, Hide>();
 export const changed = new Map<string, string>();
 
 let version = 0;
 const listeners = new Set<() => void>();
-function emit() {
+export function refreshActions() {
   version++;
   for (const l of listeners) l();
 }
@@ -30,7 +41,7 @@ const subscribe = (l: () => void) => {
   };
 };
 export function useGate(): number {
-  return useSyncExternalStore(subscribe, () => version);
+  return useSyncExternalStore(subscribe, () => version, () => version);
 }
 
 let pressSeq = 0;
@@ -43,7 +54,7 @@ function onRelease() {
   setTimeout(() => {
     if (seq !== pressSeq) return;
     gate.pointerDown = false;
-    emit();
+    if (!gate.lock) refreshActions();
     tryUnlock();
   }, 0);
 }
@@ -54,10 +65,7 @@ export function pointerPressed() {
     installed = true;
   }
   pressSeq++;
-  if (!gate.pointerDown) {
-    gate.pointerDown = true;
-    emit();
-  }
+  gate.pointerDown = true;
 }
 
 let unlockTimer: ReturnType<typeof setTimeout> | undefined;
@@ -73,17 +81,17 @@ function tryUnlock() {
     return;
   }
   gate.lock = null;
-  emit();
+  refreshActions();
 }
 
 const TIMEOUT_MS = 30_000;
-async function post(path: string, body: unknown): Promise<Outcome> {
+async function post(path: string, body: unknown, requestKey?: string): Promise<Outcome> {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
     const res = await fetch(WRITE_BASE + path, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: { "content-type": "application/json", ...(requestKey ? { "idempotency-key": requestKey } : {}) },
       body: JSON.stringify(body),
       signal: ctl.signal,
     });
@@ -93,14 +101,14 @@ async function post(path: string, body: unknown): Promise<Outcome> {
     } catch {
     }
     if (json && typeof json === "object" && "ok" in json) {
-      if ((json as { ok: unknown }).ok === true) return { ok: true, result: (json as { result?: unknown }).result };
+      if ((json as { ok: unknown }).ok === true) return { ok: true, result: (json as { result?: unknown }).result, patch: (json as { patch?: ActionPatch }).patch };
       const e = (json as { error?: { kind?: unknown; message?: unknown } }).error;
       return { ok: false, kind: typeof e?.kind === "string" ? e.kind : "error", message: typeof e?.message === "string" ? e.message : `HTTP ${res.status}` };
     }
     return { ok: false, kind: "error", message: `Unexpected answer from the server (HTTP ${res.status})` };
   } catch (e) {
     const aborted = e instanceof DOMException && e.name === "AbortError";
-    return { ok: false, kind: "network", message: aborted ? "No answer from the server in 30 s; reload to check." : e instanceof Error ? e.message : String(e) };
+    return { ok: false, kind: "network", message: aborted ? "No response after 30 seconds." : e instanceof Error ? e.message : String(e) };
   } finally {
     clearTimeout(timer);
   }
@@ -118,33 +126,84 @@ export type WriteOptions = {
   card?: { id: string; rev: number; hide: Hide };
   kind: WriteKind;
   where?: string;
+  project?: string | null;
+  retry?: (requestKey?: string) => Promise<unknown>;
+  requestKey?: string;
+  prepare?: () => Promise<unknown>;
+  onSuccess?: () => void;
   after: () => void;
 };
+
+/** What this page wrote about (card ids, or a write's `where`), marked at send: a pushed refresh can beat the write's own response. */
+const handled = new Set<string>();
+export const handledHere = (id: string) => handled.has(id);
 
 export async function write(path: string, body: unknown, opts: WriteOptions): Promise<Outcome | null> {
   if (gate.lock) return null;
   const lock: Lock = { cardId: opts.card?.id ?? null, kind: opts.kind, done: false, doneAt: 0, ok: null };
+  for (const id of [opts.card?.id, opts.where]) if (id) handled.add(id);
+  const action = beginAction(path, body, opts.project, opts.where);
+  if (action) {
+    lock.action = action;
+    if (!opts.requestKey) lock.timing = timeAction(action.kind);
+  }
   // Set before any await: a second click in the same tick must find it.
   gate.lock = lock;
   gate.error = null;
-  emit();
-  const out = await post(path, body);
+  if (action) publishCache();
+  refreshActions();
+  const requestKey =
+    opts.requestKey ??
+    (action ? Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, "0")).join("") : undefined);
+  let out: Outcome;
+  try {
+    out = await post(path, opts.prepare ? await opts.prepare() : body, requestKey);
+  } catch (e) {
+    out = { ok: false, kind: "error", message: e instanceof Error ? e.message : String(e) };
+  }
+  lock.timing?.finished();
   lock.done = true;
   lock.ok = out.ok;
   lock.doneAt = performance.now();
   const card = opts.card;
-  if (out.ok) {
+  let refetch = !action;
+  if (action) {
+    if (out.ok) {
+      delete lock.drafts;
+      changed.delete(action.id);
+      actions.complete(action, out.result, out.patch);
+      opts.onSuccess?.();
+    } else if (out.kind === "conflict") {
+      actions.cancel(action);
+      changed.set(action.id, "This changed before your click reached it. Read it again.");
+      gate.error = { where: action.id, rev: action.rev, message: out.message };
+      gate.lock = null;
+      refetch = true;
+    } else {
+      actions.cancel(action);
+      gate.error = {
+        drafts: lock.drafts,
+        where: action.id,
+        rev: action.rev,
+        message: out.message,
+        retry: () => (opts.retry ? opts.retry(requestKey) : write(path, body, { ...opts, requestKey })),
+      };
+      gate.lock = null;
+    }
+  } else if (out.ok) {
     if (card) {
       gone.set(`${card.id}@${card.rev}`, card.hide);
       changed.delete(card.id);
     }
+    opts.onSuccess?.();
   } else if (out.kind === "conflict" && card) {
     changed.set(card.id, "This changed before your click reached it. Read it again.");
   } else {
-    gate.error = { where: card?.id ?? opts.where ?? "page", message: out.message };
+    gate.error = { where: card?.id ?? opts.where ?? "page", rev: card?.rev, message: out.message };
   }
-  emit();
-  opts.after();
+  if (action) publishCache();
+  refreshActions();
+  if (refetch) opts.after();
   tryUnlock();
   return out;
 }
@@ -152,7 +211,7 @@ export async function write(path: string, body: unknown, opts: WriteOptions): Pr
 /** A message on a page's error line, for an outcome that came back ok but did nothing. */
 export function showError(where: string, message: string) {
   gate.error = { where, message };
-  emit();
+  refreshActions();
 }
 
 export function pruneGone(cards: ReadonlySet<string>, deferred: ReadonlySet<string>) {
@@ -164,5 +223,5 @@ export function pruneGone(cards: ReadonlySet<string>, deferred: ReadonlySet<stri
       any = true;
     }
   }
-  if (any) emit();
+  if (any) refreshActions();
 }

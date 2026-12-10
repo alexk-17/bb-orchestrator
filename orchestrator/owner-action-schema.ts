@@ -18,7 +18,7 @@ const bbTarget = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("project"), projectId: routeSegment }),
   z.strictObject({
     kind: z.literal("page"),
-    subPath: ownerActionLine(300).regex(/^[\w@-]+(?:\/[\w@-]+)*$/).optional().describe("Subpath of the Orchestrator panel, such as needs-you. Omit it to open Home."),
+    subPath: ownerActionLine(300).regex(/^[\w@-]+(?:\/[\w@-]+)*$/).optional().describe("Subpath of the Orchestrator panel, such as alerts. Omit it to open Projects."),
   }),
 ]);
 export const ownerActionDetail = z.discriminatedUnion("kind", [

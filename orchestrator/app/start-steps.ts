@@ -1,7 +1,12 @@
-import type { Board, Feed, Projects } from "../contract.ts";
+import type { Board, NeedsYou, Projects } from "../contract.ts";
 
-export function setupLanding(feed: Pick<Feed, "posts"> | undefined) {
-  return feed ? feed.posts.length ? "needs" : "all" : null;
+export function showStartHere(
+  projects: readonly unknown[] | undefined,
+  queueCount: number,
+  needs: Pick<NeedsYou, "deferred" | "triaging" | "actions"> | undefined,
+): boolean {
+  if (!projects || !needs || projects.length > 0 || queueCount > 0) return false;
+  return needs.deferred.length === 0 && needs.triaging.length === 0 && !(needs.actions ?? []).some((a) => a.state === "agent");
 }
 
 export function startSteps(
@@ -46,7 +51,7 @@ export function startSteps(
     {
       id: "home",
       title: "Answer cards and review work",
-      text: "Use Needs you and Delivered on Home. For a project in scoping mode, open Scoping in Projects.",
+      text: "Answer asks in Projects and review proofs in Delivered. For a project in scoping mode, open Scoping in Projects.",
       done: false,
       actions: [] as const,
     },

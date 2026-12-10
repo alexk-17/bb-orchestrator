@@ -47,10 +47,11 @@ type Selection = { provider: string; model: string; reasoning: string };
 /**
  * The successor runs on the old thread's provider, model and reasoning. Config fills only what can't be read: all of
  * it without a provider, and model or reasoning on the configured provider. On another provider an unread model or
- * reasoning is left empty, so that provider's default applies.
+ * reasoning is left empty, so that provider's default applies. `carried` is true when the reasoning is the old thread's.
  */
-export function moveSelection(oldProvider: string | null | undefined, ran: { model?: string | null; reasoningLevel?: string | null } | null, fallback: Selection): Selection {
-  if (!oldProvider) return fallback;
+export function moveSelection(oldProvider: string | null | undefined, ran: { model?: string | null; reasoningLevel?: string | null } | null, fallback: Selection): Selection & { carried?: boolean } {
+  if (!oldProvider) return { ...fallback, carried: false };
   const same = oldProvider === fallback.provider;
-  return { provider: oldProvider, model: ran?.model || (same ? fallback.model : ""), reasoning: ran?.reasoningLevel || (same ? fallback.reasoning : "") };
+  const carried = !!ran?.reasoningLevel;
+  return { provider: oldProvider, model: ran?.model || (same ? fallback.model : ""), reasoning: carried ? ran!.reasoningLevel! : same ? fallback.reasoning : "", carried };
 }

@@ -59,11 +59,12 @@ function statements(hasInbox: boolean): { table: string; sql: string; setting: k
     },
     // the batched inbox's read marks of the mail just deleted
     ...(hasInbox ? [{ table: "inbox_entries", setting: "retentionDays" as const, sql: `DELETE FROM inbox_entries WHERE acked_at IS NOT NULL AND item_id NOT IN (SELECT id FROM items)` }] : []),
-    // a resolve or archive row is how a retired thread is known to be resolved; a live agent's rows date its last report
+    // a resolve or archive row is how a retired thread is known to be resolved; a live or clock-retired agent's rows date its last report
     {
       table: "board",
       setting: "retentionDays",
-      sql: `DELETE FROM board WHERE at < ? AND kind NOT IN ('resolved', 'archived') AND (from_address IS NULL OR from_address NOT IN ${LIVE})`,
+      sql: `DELETE FROM board WHERE at < ? AND kind NOT IN ('resolved', 'archived') AND (from_address IS NULL OR from_address NOT IN ${LIVE})
+        AND (from_address IS NULL OR from_address NOT IN (SELECT address FROM agents WHERE retirement_kind = 'missing'))`,
     },
     // each thread's latest status and every live agent's spawn stay, so its timeline bar keeps a colour and a start
     {

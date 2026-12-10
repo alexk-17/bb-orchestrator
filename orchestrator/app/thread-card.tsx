@@ -1,8 +1,9 @@
+import { useDetailQuery } from "./detail-query.ts";
 import { touches } from "../change-notice.ts";
 import { useChangeNotice } from "./change-listener.ts";
 import { useState, type MouseEvent } from "react";
 import type { z } from "zod";
-import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { rpcContract, WRITES, type Projects, type projectModeBody, type scopeThreadBody, type unscopeThreadBody } from "../contract.ts";
 import { Ellipsis } from "lucide-react";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
@@ -171,7 +172,7 @@ export function PrLink({ pr }: { pr: Pr }) {
 }
 
 function AgentContext({ threadId }: { threadId: string }) {
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "agentDetail", input: { threadId } });
+  const q = useDetailQuery({ contract: rpcContract, method: "agentDetail", input: { threadId } });
   useChangeNotice(n => { if (touches(n, "agents")) void q.refetch(); }, { refreshOnShow: true });
   if (!q.data) return <span>{q.isLoading ? "Loading context…" : "Context unavailable"}</span>;
   return <span>{q.data.model} <CtxMeter used={q.data.usedTokens} window={q.data.contextWindow} /></span>;
@@ -194,12 +195,12 @@ function ThreadCard({ t, openCard, ctl }: { t: ThreadSpec; openCard: OpenCard; c
   return (
     <li className="k-thread" data-lane={a.address} data-lane-state={l.state} data-lane-wait={w?.on ?? ""} data-rest={rest ? "true" : "false"}>
       <span className="k-face">
-        <Button variant="ghost" size="icon-sm" className="size-8" data-open-thread={a.threadId} title={`Open ${a.address}`} onClick={open}>
+        <Button variant="ghost" size="icon" data-open-thread={a.threadId} title={`Open ${a.address}`} onClick={open}>
           <AgentFace face={{ mon, dex: a.formDex, persona: a.persona }} address={a.address} size={28} boost={false} />
         </Button>
       </span>
       <div className="k-l1">
-        <Button variant="ghost" size="xs" className="k-title h-6 px-1 text-sm font-semibold" title={l.activity ?? a.address} onClick={open}>
+        <Button variant="ghost" size="xs" className="k-title px-1 text-sm font-semibold" title={l.activity ?? a.address} onClick={open}>
           {title}
         </Button>
         {a.unread ? <i className="unread" role="img" aria-label="something new" data-lane-unread="" title="something new since you last looked" /> : null}

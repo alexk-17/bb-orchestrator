@@ -24,7 +24,7 @@ function setup() {
   // publish gets no status nudge, since it can't have moved on).
   const realTurn = async (mail = true) => {
     e.setStatus(lead.threadId, "idle");
-    if (mail) e.send(cos, lead.address, "next step", null);
+    if (mail) e.send(cos, lead.address, "next step", null, null, { severity: "ACTION" });
     await e.flush();
     clock.t += 2000;
     await e.flush();

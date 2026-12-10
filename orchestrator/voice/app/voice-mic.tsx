@@ -6,7 +6,7 @@
 // only what's needed.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
+import { useDetailQuery } from "../../app/detail-query.ts";
 import { Check, Loader2, Mic, MicOff, PhoneOff, X } from "lucide-react";
 import { WRITE_BASE, WRITES } from "../../contract.ts";
 import { stage } from "../../app/store.ts";
@@ -35,7 +35,7 @@ export const clock = (ms: number) => {
 };
 
 export function VoiceMic({ disabled = false }: { disabled?: boolean }) {
-  const status = experimental_useRpcQuery({ contract: voiceContract, method: "voiceStatus", input: null });
+  const status = useDetailQuery({ contract: voiceContract, method: "voiceStatus", input: null });
   const [mic, setMic] = useState<MicState>({ call: "off", mode: null, spaceDown: false });
   const [state, setState] = useState<string>("off");
   const [problem, setProblem] = useState<string | null>(null);

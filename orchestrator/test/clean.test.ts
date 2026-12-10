@@ -3,7 +3,7 @@
 // merged locally without a PR, as in a repo with no remote) or pushed to its remote is clean.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { remoteBranchFor, worktreeVerdict, type WorkspaceRead } from "../core/clean.ts";
+import { isEnvironmentDestroyed, isEnvironmentGoneError, remoteBranchFor, worktreeVerdict, type WorkspaceRead } from "../core/clean.ts";
 
 function ws(o: { files?: (string | { path: string; status: string })[]; ahead?: number; unmerged?: boolean; squashDone?: boolean; base?: string | null; branch?: string; state?: string; fileCount?: number }): WorkspaceRead {
   const files = o.files ?? [];
@@ -78,6 +78,53 @@ test("a branch pushed to its remote is clean, though not merged", () => {
 test("an unreadable status or no base branch refuses instead of guessing", () => {
   assert.match(worktreeVerdict({ outcome: "unavailable", reason: "not_a_repo", message: "not a git repository" }, [], null).why, /unavailable \(not a git repository\)/);
   assert.match(worktreeVerdict(ws({ base: null }), [], null).why, /can't be compared/);
+  assert.deepEqual(worktreeVerdict(ws({ base: null }), ["origin/feat"], ws({ ahead: 0, base: "origin/feat" })), { clean: true, inBase: false, why: "its branch is pushed (origin/feat)" });
+});
+
+test("only bb--git's path_not_found counts as a gone worktree; other unavailable codes still refuse", () => {
+  assert.deepEqual(
+    worktreeVerdict({ outcome: "unavailable", failure: { code: "path_not_found", message: "Path does not exist: /repo/wt" } }, [], null),
+    { clean: true, inBase: false, why: "its worktree no longer exists" },
+  );
+  for (const r of [
+    { outcome: "unavailable", failure: { code: "permission_denied", message: "EACCES: permission denied" } },
+    { outcome: "unavailable", failure: { code: "not_git_repo", message: "Path is not a git repository: /repo/wt" } },
+    { outcome: "unavailable", failure: { code: "unknown_environment", message: "Unknown environment" } },
+    { outcome: "unavailable", failure: { code: "unknown", message: "Host is offline" } },
+    { outcome: "unavailable", failure: { code: "unknown", message: "Path does not exist: /repo/wt" } },
+    { outcome: "unavailable", reason: "git_failed", message: "git log timed out after 15000ms" },
+    { outcome: "not_applicable", reason: "non_git_environment", message: "Workspace status is not available for non-git environments" },
+    { outcome: "failed", message: "Workspace status unavailable." },
+  ] satisfies WorkspaceRead[]) {
+    const v = worktreeVerdict(r, [], null);
+    assert.equal(v.clean, false, JSON.stringify(r));
+    if (!v.clean) {
+      assert.equal(v.kind, "unread");
+      assert.match(v.why, /^its git status is unavailable \(/);
+    }
+  }
+});
+
+test("environment gone and destroyed predicates match only bb's positive signals", () => {
+  assert.equal(isEnvironmentDestroyed({ status: "destroyed" }), true);
+  assert.equal(isEnvironmentDestroyed({ lifecycle: { phase: "destroyed" } }), true);
+  for (const env of [{ status: "ready", lifecycle: { phase: "active" } }, { status: "ready", lifecycle: { phase: "teardown" } }, { status: "error" }, null, undefined]) {
+    assert.equal(isEnvironmentDestroyed(env), false, JSON.stringify(env));
+  }
+
+  assert.equal(isEnvironmentGoneError({ code: "environment_not_found" }), true);
+  assert.equal(isEnvironmentGoneError({ body: { code: "environment_not_found" } }), true);
+  assert.equal(isEnvironmentGoneError({ body: { error: { code: "environment_not_found" } } }), true);
+  for (const err of [
+    { status: 404, message: "Environment not found" },
+    { status: 404, code: "http_404", message: "Not found" },
+    { status: 503, code: "host_unavailable" },
+    new Error("Environment not found"),
+    null,
+    "environment_not_found",
+  ]) {
+    assert.equal(isEnvironmentGoneError(err), false, JSON.stringify(err));
+  }
 });
 
 test("the remote copy is origin's, else the only remote's", () => {
@@ -85,4 +132,18 @@ test("the remote copy is origin's, else the only remote's", () => {
   assert.equal(remoteBranchFor("feat", ["upstream/feat"]), "upstream/feat");
   assert.equal(remoteBranchFor("feat", ["a/feat", "b/feat"]), null, "two candidates: no guess");
   assert.equal(remoteBranchFor(null, ["origin/feat"]), null);
+});
+
+test("with its base unreadable, only a branch 0 commits ahead of its remote copy is safe, never as in its base", () => {
+  const head = ws({ base: null });
+  const timeout = "git log timed out after 15000ms";
+  assert.deepEqual(worktreeVerdict(head, ["origin/feat"], ws({ ahead: 0, base: "origin/feat" }), timeout), { clean: true, inBase: false, why: "its branch is pushed (origin/feat)" });
+  assert.deepEqual(worktreeVerdict(head, ["origin/feat"], ws({ ahead: 1, base: "origin/feat" }), timeout), {
+    clean: false,
+    kind: "unread",
+    why: "its branch couldn't be compared with its base (git log timed out after 15000ms) and origin/feat is behind",
+  });
+  assert.match(worktreeVerdict(head, ["origin/main"], null, timeout).why, /feat isn't pushed$/);
+  assert.match(worktreeVerdict(head, [], null, timeout).why, /there is no remote$/);
+  assert.equal(worktreeVerdict(ws({ base: null, files: ["a.ts"] }), ["origin/feat"], ws({ ahead: 0, base: "origin/feat" }), timeout).clean, false);
 });

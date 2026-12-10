@@ -22,7 +22,7 @@ function setup() {
 
 test("the ack rules are said once per digest, however many messages it holds", () => {
   const s = setup();
-  for (let i = 0; i < 6; i++) s.e.send(s.worker, s.lead.address, `finding ${i}`, null);
+  for (let i = 0; i < 6; i++) s.e.send(s.worker, s.lead.address, `finding ${i}`, null, null, { severity: "ACTION" });
   const { text, count } = s.e.batch.read(s.lead);
   assert.equal(count, 6);
   assert.equal(text.match(/stay open until orch_ack\(id, outcome\)/g)?.length, 1, "once, in the header");
@@ -32,7 +32,7 @@ test("the ack rules are said once per digest, however many messages it holds", (
 
 test("each message that needs an outcome is still marked, and a notice is not", () => {
   const s = setup();
-  const m = s.e.send(s.worker, s.lead.address, "please review", null);
+  const m = s.e.send(s.worker, s.lead.address, "please review", null, null, { severity: "ACTION" });
   s.e.ack(s.lead, m.id, "done", "looked"); // the worker gets a notice back
   const lead = s.e.batch.read(s.lead).text;
   assert.match(lead, new RegExp(`\\[${m.id}\\] message from ${s.worker.address}; ACTION; outcome\\n`));

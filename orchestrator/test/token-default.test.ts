@@ -74,7 +74,7 @@ async function noticeAndMessage(saved: Record<string, unknown>) {
   await h.tools.orch_send!.execute({ to: lead.address, text: "fyi: the release went out", severity: "INFO" }, { threadId: cos.threadId });
   await sleep(20);
   const afterNotice = h.sends.filter((s) => s.threadId === lead.threadId).length;
-  await h.tools.orch_send!.execute({ to: lead.address, text: "please check the release notes" }, { threadId: cos.threadId });
+  await h.tools.orch_send!.execute({ to: lead.address, text: "please check the release notes", severity: "ACTION" }, { threadId: cos.threadId });
   await sleep(20);
   await h.tools.orch_inbox!.execute({}, { threadId: cos.threadId }); // a later tool call's flush sends a due wake
   await sleep(20);

@@ -1,10 +1,10 @@
+import { useDetailQuery } from "./detail-query.ts";
 // Layout B's search (2026-11-16): one box beside the filters. It narrows the list to the projects with a hit and lists
 // the hits; three letters or more also ask the plugin for older answered cards. (The strip of Needs you, Blocked and
 // Changed since you looked that sat under it went on 2026-11-17, the owner: "just remove that row and just rely on the
 // filters at the top": the list already says what needs the owner and what is blocked.) 2026-11-17: shadcn's Input and
 // Card; a hit's project name is a link Button.
 import { useEffect, useState, type ReactNode } from "react";
-import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
 import { rpcContract, type Projects } from "../contract.ts";
 import { Search } from "lucide-react";
 import { INLINE_LINK, ProjectRefs, RefText } from "./ref-text.tsx";
@@ -75,7 +75,7 @@ export function useSettled(v: string, ms = 250): string {
 /** What the search found: the loaded lines by project, then older answered cards from the plugin. */
 export function SearchHits({ q, hits, tasks = [], projects, now, onOpen }: { q: string; hits: Hit[]; tasks?: TaskHit[]; projects: Project[]; now: number; onOpen: (slug: string) => void }) {
   const settled = useSettled(q.trim());
-  const older = experimental_useRpcQuery({ contract: rpcContract, method: "searchCards", input: { q: settled.slice(0, 80) }, enabled: settled.length >= OLDER_MIN });
+  const older = useDetailQuery({ contract: rpcContract, method: "searchCards", input: { q: settled.slice(0, 80) }, enabled: settled.length >= OLDER_MIN });
   const by = new Map(projects.map((p) => [p.slug, p] as const));
   const cards = settled.length >= OLDER_MIN ? (older.data ?? []) : [];
   return (

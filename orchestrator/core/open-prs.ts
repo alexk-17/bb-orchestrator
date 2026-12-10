@@ -26,8 +26,8 @@ export const AREA_MERGED = 40;
 /** The three places GitHub looks for CODEOWNERS, in its order. */
 export const CODEOWNERS_PATHS = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"] as const;
 
-/** One PR's state fields a wait reads (approved, green, ready, merged), and its head commit (a thread's PR link: pr-links.ts). */
-const WAIT_FIELDS = "url,number,state,isDraft,reviewDecision,statusCheckRollup,mergeable,mergeStateStatus,headRefOid";
+/** One PR's state fields a wait reads (approved, green, ready, merged), its head commit (a thread's PR link: pr-links.ts), and its size (a merge card: merge-size.ts). */
+const WAIT_FIELDS = "url,number,state,isDraft,reviewDecision,statusCheckRollup,mergeable,mergeStateStatus,headRefOid,commits,changedFiles,additions,deletions,baseRefName";
 const PATHWAYS_FIELDS = "url,number,title,state,isDraft,createdAt,baseRefName,headRefOid,commits,reviews,reviewDecision,statusCheckRollup,mergeable,mergeStateStatus";
 /** What the search can't return about an open PR: review, checks, merge state, branches, body. */
 // author and reviewRequests: the review states read who wrote it and who was asked; gh pages reviews in full
@@ -270,9 +270,12 @@ export function parseRepoArea(codeowners: string | null, merged: Json): RepoArea
 // A PR wait whose PR no live environment's bb reading covered in a pass reads its own PR by URL, so a wait on anyone's
 // PR can fire. The reading is put in bb's PR-status shape, so the engine's one rule for each condition decides.
 
+/** A PR's size as gh reads it; `commits` is the listed commits, which gh stops at 100. */
+export type PrSizeRead = { commits: number; files: number; additions: number; deletions: number; base: string };
+
 /** A bb PR-status reading (bb--github-pr-status pullRequests), as the engine reads it. */
 export type BbPrReading =
-  | { outcome: "available"; pullRequest: { url: string; number?: number; title?: string; state: string; draft?: boolean; sha?: string; createdAt?: number; headCommittedAt?: number; checksPendingSince?: number; reviews?: { login: string; state: string; sha: string; submittedAt: number | null }[]; staleReviewDismissal?: boolean | null; requiredApprovals?: number | null; attention?: string; checks?: { state?: string }; review?: { state?: string }; mergeability?: { state?: string; mergeable?: string | null; mergeStateStatus?: string | null }; inMergeQueue?: boolean | null; headRefOid?: string } }
+  | { outcome: "available"; pullRequest: { url: string; number?: number; title?: string; state: string; draft?: boolean; sha?: string; createdAt?: number; headCommittedAt?: number; checksPendingSince?: number; reviews?: { login: string; state: string; sha: string; submittedAt: number | null }[]; staleReviewDismissal?: boolean | null; requiredApprovals?: number | null; attention?: string; checks?: { state?: string }; review?: { state?: string }; mergeability?: { state?: string; mergeable?: string | null; mergeStateStatus?: string | null }; inMergeQueue?: boolean | null; headRefOid?: string; size?: PrSizeRead } }
   | { outcome: "absent" }
   | { outcome: "unavailable"; message?: string };
 
@@ -318,6 +321,10 @@ export function parseWaitReading(data: Json, branchRules: Json = null): BbPrRead
   const committedAt = headCommit && str(headCommit.committedDate) ? Date.parse(str(headCommit.committedDate)!) : NaN;
   const createdAt = str(n.createdAt) ? Date.parse(str(n.createdAt)!) : NaN;
   const pendingStarts = arr(n.statusCheckRollup).map(obj).filter((check) => checkOf(check) === "pending").map((check) => str(check.startedAt) ?? str(check.createdAt)).map((date) => date ? Date.parse(date) : NaN).filter(Number.isFinite);
+  const size: PrSizeRead | null =
+    Array.isArray(n.commits) && typeof n.changedFiles === "number" && typeof n.additions === "number" && typeof n.deletions === "number" && str(n.baseRefName)
+      ? { commits: n.commits.length, files: n.changedFiles, additions: n.additions, deletions: n.deletions, base: str(n.baseRefName)! }
+      : null;
   const reviews = arr(n.reviews).map(obj).map((item) => ({ login: str(obj(item.author).login), state: str(item.state), sha: str(obj(item.commit).oid), submittedAt: str(item.submittedAt) ? Date.parse(str(item.submittedAt)!) : NaN })).filter((item): item is { login: string; state: string; sha: string | null; submittedAt: number } => !!item.login && !!item.state && !isBot(item.login) && Number.isFinite(item.submittedAt)).map((item) => ({ login: item.login, state: item.state, sha: item.sha ?? "", submittedAt: item.submittedAt }));
   return {
     outcome: "available",
@@ -339,6 +346,7 @@ export function parseWaitReading(data: Json, branchRules: Json = null): BbPrRead
       review: { state: review ? (BB_REVIEW[review] ?? review.toLowerCase()) : "none" },
       mergeability: { state: merge, mergeable: mergeable ?? "UNKNOWN", mergeStateStatus: mergeState },
       ...(str(n.headRefOid) ? { headRefOid: str(n.headRefOid)! } : {}),
+      ...(size ? { size } : {}),
     },
   };
 }

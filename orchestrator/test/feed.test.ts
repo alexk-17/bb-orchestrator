@@ -59,7 +59,7 @@ test("a reply under a lead's deliverable is a direct message to that lead, with 
   assert.match(copy.body, new RegExp(`re deliverable ${d.id} "Onboarding checklist"`), "the copy names the post the message is about");
   await s.e.flush();
   const text = s.sent.find((x) => x.item.id === it.id)!.text;
-  assert.match(text, new RegExp(`replying in the feed to deliverable ${d.id} "Onboarding checklist" \\(rev 1\\)`), "the lead knows what 'this' is");
+  assert.match(text, new RegExp(`re deliverable ${d.id} "Onboarding checklist" \\(rev 1\\)`), "the lead knows what 'this' is");
   assert.match(text, /orch_ack\(id=/, "it keeps the direct line's rules");
   s.advance(M);
   s.e.ack(s.lead, it.id, "done", "Yes: it shows the invite prompt.");
@@ -169,7 +169,6 @@ test("the feed holds the owner's items and leaves the chatter out (D2, D4)", asy
   assert.ok(!keys.includes(`decision:${deferred.id}`), "a deferred card waits until it comes back");
   assert.ok(!keys.includes(`decision:${triaging.id}`), "a card still with the CoS isn't the owner's yet");
   assert.equal(keys.length, 5, "no mail, notice, direct row or thread status: those stay on Activity");
-  assert.ok(s.e.feedLeftOut(s.feed().leftOutSince) >= 2, "the footer counts what it leaves out");
   s.e.setHold("kite", true);
   assert.ok(!s.feed().posts.some((p) => p.key === `decision:${open.id}`), "a held project's cards aren't shown");
   s.e.setHold("kite", false);
@@ -400,7 +399,7 @@ test("the migration keys older direct messages to posts of their own", async () 
   assert.ok((db.prepare(`SELECT 1 FROM sqlite_master WHERE name = 'items_about'`).get()), "the conversation index");
 });
 
-test("You and the CoS: the owner's messages and the CoS's replies in order, with a chip for the mail to the CoS between two of the owner's messages", () => {
+test("You and the CoS: the owner's messages and the CoS's replies in order, omitting agent-to-agent mail", () => {
   const s = setup();
   const d = s.deliverable();
   const a = s.e.ownerCosMessage("Put otter on hold.");
@@ -418,9 +417,8 @@ test("You and the CoS: the owner's messages and the CoS's replies in order, with
   s.advance(M);
   s.e.ownerCosMessage("Hand it to kite.", [], post.key);
   const line = s.e.cosLine(null);
-  assert.deepEqual(line.entries.map((x) => x.kind), ["owner", "cos", "hidden", "owner"]);
-  assert.ok(line.entries[2]!.hidden >= 2, "the mail between is counted, not shown");
-  assert.match(line.entries[3]!.re!, /Dead letter/, "a reply under a post quotes it");
+  assert.deepEqual(line.entries.map((x) => x.kind), ["owner", "cos", "owner"]);
+  assert.match(line.entries[2]!.re!, /Dead letter/, "a reply under a post quotes it");
   assert.equal(line.entries[0]!.msg!.state, "answered");
   assert.ok(d);
 });

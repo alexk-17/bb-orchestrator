@@ -1,3 +1,4 @@
+import { useDetailQuery } from "./detail-query.ts";
 import { useVisibleRefresh } from "./change-listener.ts";
 // The CodeRabbit review queue's page (2026-11-18, from a contributor's public PR, redrawn on app/ui): one component,
 // ReviewQueueView, mounted as the CodeRabbit tab (app.tsx).
@@ -10,7 +11,7 @@ import { useVisibleRefresh } from "./change-listener.ts";
 // Every change is a page write (store.ts write to REVIEW_QUEUE_WRITE), never an RPC. Reorder: drag, or the ↑ ↓ buttons.
 import { useEffect, useState, type DragEvent } from "react";
 import { ChevronDown, ChevronUp, GripVertical, ListOrdered } from "lucide-react";
-import { experimental_useRpcQuery, useRealtime } from "@get-bb/plugin-sdk/app";
+import { useRealtime } from "@get-bb/plugin-sdk/app";
 import { assess, INTERVALS, type Entry, type QueueConfig } from "../core/review-queue.ts";
 import { QUEUE_CHANNEL, REVIEW_QUEUE_WRITE, queueContract, type QueueAction, type QueueView } from "../review-queue/contract.ts";
 import { PR_CHIP_TONES, css, tint } from "./palette.ts";
@@ -37,7 +38,7 @@ const ANY_HOST = "any";
 const NO_PICKER = "off";
 
 function useQueue() {
-  const q = experimental_useRpcQuery({ contract: queueContract, method: "reviewQueue", input: null });
+  const q = useDetailQuery({ contract: queueContract, method: "reviewQueue", input: null });
   const again = useVisibleRefresh(q.refetch);
   useRealtime(QUEUE_CHANNEL, again);
   useEffect(() => {

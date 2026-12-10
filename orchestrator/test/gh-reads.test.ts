@@ -84,7 +84,8 @@ test("every gh call is a fixed, read-only argument list: only search, pr view, p
   assert.deepEqual(ghArgs.files(PR), ["pr", "view", PR, "--json", "headRefOid,files"]);
   assert.deepEqual(ghArgs.merged("acme-co/widgets"), ["pr", "list", "--repo", "acme-co/widgets", "--state", "merged", "--search", "sort:updated-desc", "--limit", "40", "--json", "files,reviews"]);
   // headRefOid: a PR a thread reported links to it only when its head commit is the environment's HEAD (pr-links.ts)
-  assert.deepEqual(ghArgs.wait(ELSEWHERE), ["pr", "view", ELSEWHERE, "--json", "url,number,state,isDraft,reviewDecision,statusCheckRollup,mergeable,mergeStateStatus,headRefOid"]);
+  // commits, changedFiles, additions, deletions, baseRefName: a merge card draws the PR's size from GitHub (merge-size.ts)
+  assert.deepEqual(ghArgs.wait(ELSEWHERE), ["pr", "view", ELSEWHERE, "--json", "url,number,state,isDraft,reviewDecision,statusCheckRollup,mergeable,mergeStateStatus,headRefOid,commits,changedFiles,additions,deletions,baseRefName"]);
   assert.deepEqual(ghArgs.pathwaysWait(ELSEWHERE), ["pr", "view", ELSEWHERE, "--json", "url,number,title,state,isDraft,createdAt,baseRefName,headRefOid,commits,reviews,reviewDecision,statusCheckRollup,mergeable,mergeStateStatus"]);
   assert.deepEqual(ghArgs.codeowners("acme-co/widgets", ".github/CODEOWNERS"), ["api", "--method", "GET", "-H", "Accept: application/vnd.github.raw+json", "repos/acme-co/widgets/contents/.github/CODEOWNERS"]);
   assert.deepEqual(ghArgs.rules("acme-co/widgets", "release/2026"), ["api", "--method", "GET", "repos/acme-co/widgets/rules/branches/release/2026"]);

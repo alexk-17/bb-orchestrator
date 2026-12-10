@@ -34,8 +34,10 @@ needsReply and dueAt when set), then its body. A direct message keeps its own ru
 retain their existing tools and approval gates. The instruction recovery view and
 `inbox --hook` remain previews, not cursor-bearing reads.
 
-One durable `inbox_wakes` row per recipient coalesces arrivals. INFO never wakes
-alone; ACTION (the send default), needs-reply or a due deadline does. The wake
+One durable `inbox_wakes` row per recipient coalesces arrivals. Mail sent without
+a severity is low urgency by default (it rides the next high wake or delivers when
+the low-urgency batch window ends); explicit `severity="ACTION"`, `needs_reply=true`
+or a due deadline makes it urgent. INFO never wakes alone. The wake
 carries the first digest page within a 16,000-byte serialized budget. Later
 arrivals remain unread. A wake to a thread bb reports busy goes bare because bb
 queues it behind the turn. `inboxDebounceMs` defaults to 2000 and is checked by

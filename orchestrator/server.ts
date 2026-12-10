@@ -7,18 +7,17 @@ import { randomUUID } from "node:crypto";
 import { cliRun, setupSidebar } from "./core/sidebar.ts";
 import { chmodSync, closeSync, cpSync, createReadStream, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
 import { Readable } from "node:stream";
-import { approveBody, type DeliverableFolders, type DeliverableRows, GUIDE_IMAGE, PROOF_ROUTE, type ProjectOrder, requestChangesBody, secretBody, type Pathways, type PathwaysErrorKind } from "./contract.ts";
+import { approveBody, type DeliverableFolders, type DeliverableRows, GUIDE_IMAGE, PROOF_ROUTE, type ProjectOrder, type ProjectOrderPref, type ProjectOrderPreviews, projectOrderSetBody, requestChangesBody, secretBody, type Pathways, type PathwaysErrorKind } from "./contract.ts";
 import { projectIssues, pathwaysAhead, pathwaysMap, linkPathwaysDecisions, attachPathwaysPreflight, draftPathwaysDecision, summarizePathwaysRetro, pathwaysDecisionKey, submitPathwaysDecision, mapPathwaysLimited, selectPathwaysMap, type PathwaysCard, type PathwaysIssue } from "./core/pathways.ts";
 import { collectPathwaysProofRecords, reducePathwaysPr, reducePathwaysProof, reducePathwaysWaitLane } from "./core/pathways-pr.ts";
 import { createPathwaysSnapshots, type PathwaysSnapshot, type PathwaysView } from "./core/pathways-snapshot.ts";
 import { localPathwaysMap } from "./core/pathways-local.ts";
 import type { FeedPrompt } from "./core/feed.ts";
 import { type DeliverPlace, type OutputPlace, type ProofInput, SCOPING_SUMMARY_MAX, SCOPING_TASK_NAME_MAX, SECRET_TTL_MS } from "./core/engine.ts";
-import { inboxToolResult as ok, NUDGE_RE } from "./core/batch-inbox.ts";
+import { type HostOfflineReleaseResult, inboxToolResult as ok, NUDGE_RE, queuedWakeLabel, type WakeMeta } from "./core/batch-inbox.ts";
 import { deliverBlocks, deliverPoints, fromJson, inputBlocksSchema, lessTextRefusal, looksLikeCode } from "./blocks.ts";
 import { CARD_CAPS, DELIVER_BUDGET, deliverBudgetRefusal } from "./core/caps.ts";
 import { ignoredTopLevelUpdate, planOf, statusParams, statusLine } from "./core/status.ts";
-import { SHIPPED_DAYS } from "./core/work-board.ts";
 import { type DirectImage, MAX_IMAGE_BYTES, imageInput, safeName, sniff } from "./core/direct-images.ts";
 import { checkAnswers, toQuestions } from "./interactions.ts";
 import { BB, type ChangeNotice, KNOWN_TABLES } from "./change-notice.ts";
@@ -80,19 +79,30 @@ import {
   watchMoveBody,
   watchRetargetBody,
   pathwaysDecisionSubmitBody,
+  profileSaveBody,
+  profileDeleteBody,
+  jobMapSetBody,
+  jobMapDeleteBody,
+  wakeRuleTierBody,
+  wakeRuleWindowBody,
+  wakeRuleProposalDecisionBody,
+  wakeRuleResetBody,
   WRITES,
   type Card,
   type Watchers,
 } from "./contract.ts";
-import { tuneConnection, type Db } from "./core/db.ts";
+import { pruneWriteReceipts, tuneConnection, tx, type Db } from "./core/db.ts";
 import { deliverableIndex, deliverableRows, deliverableWhole } from "./core/deliverables-view.ts";
-import { type DeliverResult, Engine, type MoveForwardRow, type MoveForwardVia, OUTPUT_KINDS, parseSince, type PrResult, type Settings, WAIT_WHEN } from "./core/engine.ts";
+import { atMost, cardSize, SIZE_READ_MS, SIZE_READS_AT_ONCE, within } from "./core/merge-size.ts";
+import { type DeliverResult, Engine, type IntentKind, type MoveForwardRow, type SpawnIntent, type MoveForwardVia, OUTPUT_KINDS, parseSince, type PrResult, type Settings, WAIT_WHEN } from "./core/engine.ts";
 import { ROLE_TOOLS_KEY, roleToolsChanges } from "./core/role-tools.ts";
 import { PINS_MAX } from "./core/pins.ts";
 import { pageBackground } from "./core/page-background.ts";
 import { contentWidth } from "./core/content-width.ts";
 import { DAY_MS, prune, pruneSummary } from "./core/retention.ts";
-import { GONE_CHECK_MS, lookThreads } from "./core/gone.ts";
+import { GONE_CHECK_MS, isThreadGone, lookThreads } from "./core/gone.ts";
+import { createSilentThreadChecker } from "./core/silent-threads.ts";
+import { type CreatedThread, IntentRunner, type IntentResult, intentKey, threadCreateIdempotency } from "./core/keyed-spawn.ts";
 import { autoUnderLead, type BbNotify } from "./core/notify-level.ts";
 import { readThreadPrs } from "./core/pr-links.ts";
 import { AlarmState, describe as describeAlarm, sample, type Snapshot, type Thresholds } from "./core/host.ts";
@@ -102,14 +112,16 @@ import {
 } from "./core/memory.ts";
 import { formAt, tokensForLevel } from "./mons.ts";
 import { placeable, pruneSections } from "./core/sections.ts";
-import { type Agent, type Decision, EngineError, OUTCOMES, replacementFields, projectTitle, type Role, ROLES, sectionTitle } from "./core/model.ts";
+import { type Agent, addressFor, type Decision, EngineError, OUTCOMES, replacementFields, projectTitle, type Role, ROLES, sectionTitle } from "./core/model.ts";
 import { introSentence, type LeadStartPorts, leadBrief, loadBrief, parseRepos, projectFolder, samePath, scopingThreadStart, startLead, type StartedBy } from "./core/start.ts";
 import { freshHandoff, HANDOFF_FRESH_MS, MID_TURN, movePrompt, moveSelection } from "./core/move.ts";
 import { cascadeFrom, type Facts, inFlightLines, inFlightRefusal, type Kept, keepReason, keptLine, type Link, restoreLead, settleInBb } from "./core/archive-project.ts";
 import { readPersonaPack } from "./personas.ts";
 import { externalMailSchema, integrationRoutes, allowImport } from "./core/integration.ts";
 import { adoptThread, type AdoptThread } from "./core/adopt.ts";
-import { spawnSelection, START_DEFAULTS, THREAD_PERMISSION_MODES, THREAD_REASONING, threadPermissionMode, threadSelection } from "./core/provider.ts";
+import { cachePolicyOption, checked, profileSelection, readOnlyOption, spawnSelection, START_DEFAULTS, successorSelection, THREAD_PERMISSION_MODES, THREAD_REASONING, threadPermissionMode, threadSelection, type PermissionMode, type Target } from "./core/provider.ts";
+import { formatProfilesSummary, formatSpawnSelectionNote, normalizeProfileInput, planThreadSpecSchema, spawnProfileMetadata, type AgentProfile } from "./core/profiles.ts";
+import { ALWAYS_HIGH_KINDS, CONFIGURABLE_WAKE_KINDS, formatWakeRulesSummary } from "./core/wake-rules.ts";
 import { orchHostContract } from "./host-contract.ts";
 import { newProject } from "./core/new-project.ts";
 import { cosTitleOf, ownerWords, type OwnerWords } from "./core/owner.ts";
@@ -135,24 +147,27 @@ import { REVIEW_QUEUE_WRITE, queueActionSchema } from "./review-queue/contract.t
 import { uncoveredWaitUrls } from "./core/open-prs.ts";
 import { JOB_IDS, jobRefusal, jobsView, watchText } from "./core/watchers.ts";
 import { registerGameboy } from "./gameboy/server.ts";
-import { baseBranchOf, EXEMPT_NOTE, remoteBase, remoteBranchFor, worktreeVerdict, type Verdict, type WorkspaceRead } from "./core/clean.ts";
+import { baseBranchOf, EXEMPT_NOTE, isEnvironmentDestroyed, isEnvironmentGoneError, isWorktreeGone, remoteBase, remoteBranchFor, unavailable, WORKTREE_GONE_WHY, worktreeVerdict, type Verdict, type WorkspaceRead } from "./core/clean.ts";
 import { DEFAULT_CONFIG_PATH as DEFAULT_CLOUD_CONFIG } from "./cloud/core/config.ts";
 import { type ChildLevel, type NotifySaved, SAVED_KEY as NOTIFY_SAVED, serialReconcile } from "./core/notify-only.ts";
 
-import { agentOwnerAction, ownerActionParams, ownerActions } from "./core/owner-actions.ts";
+import { agentOwnerAction, ownerActionParams, ownerActionRow, ownerActions } from "./core/owner-actions.ts";
+
+// A path install runs server.ts from the plugin folder; a git or npm install runs the bundle in its dist/.
+const PLUGIN_DIR = basename(import.meta.dirname) === "dist" ? dirname(import.meta.dirname) : import.meta.dirname;
 
 const TOOLS_BY_ROLE: Record<Role, string[]> = {
   thread: ["orch_owner_action", "orch_ask", "orch_ack", "orch_send", "orch_inbox", "orch_report", "orch_output"],
-  lead: ["orch_owner_action", "orch_ask", "orch_forward", "orch_answer", "orch_ack", "orch_send", "orch_inbox", "orch_report", "orch_stop_thread", "orch_spawn_thread", "orch_resolve", "orch_handoff", "orch_output", "orch_deliver", "orch_deliver_withdraw", "orch_status", "orch_scope_task", "orch_review_record"],
-  cos: ["orch_owner_action", "orch_triage", "orch_propose_rule", "orch_ack", "orch_send", "orch_inbox", "orch_needs_you", "orch_moot", "orch_board_tidy", "orch_deliverables", "orch_dead_letters", "orch_start_lead", "orch_move_fresh", "orch_new_project", "orch_project_mode", "orch_watch", "orch_reply_owner", "orch_archive_project", "orch_restore_project"],
+  lead: ["orch_owner_action", "orch_ask", "orch_forward", "orch_answer", "orch_ack", "orch_send", "orch_inbox", "orch_report", "orch_stop_thread", "orch_spawn_thread", "orch_resolve", "orch_handoff", "orch_output", "orch_deliver", "orch_deliver_withdraw", "orch_status", "orch_scope_task", "orch_review_record", "orch_profiles"],
+  cos: ["orch_owner_action", "orch_triage", "orch_propose_rule", "orch_ack", "orch_send", "orch_inbox", "orch_needs_you", "orch_moot", "orch_board_tidy", "orch_deliverables", "orch_dead_letters", "orch_start_lead", "orch_move_fresh", "orch_new_project", "orch_project_mode", "orch_watch", "orch_reply_owner", "orch_archive_project", "orch_restore_project", "orch_profiles", "orch_wake_rules"],
   steward: ["orch_owner_action", "orch_ask", "orch_ack", "orch_send", "orch_inbox", "orch_host", "orch_cleanup", "orch_needs_you", "orch_deliverables"],
 };
 
 const roleBrief = (o: OwnerWords): Record<Role, string> => ({
-  cos: `You are the Chief of Staff (cos) in ${o.name}'s orchestrator. You hear only what needs judgment: new decisions to triage and messages to you. For each decision use orch_triage: settle (only by citing a standing rule id that covers it; never a merge card), ask_person (2-4 options, recommended first), or merge a question into a duplicate question (never a plan or merge card). Ack messages with orch_ack. You get a read-only copy of each answer ${o.name} gives (no ack). orch_needs_you lists what is on ${o.name}'s Needs you now and what was answered or went moot lately; when a card there no longer needs an answer (its PR merged, the asker found out), take it off with orch_moot(id, reason): the asker is told why. orch_deliverables lists what leads delivered to ${o.name}, its review state and proof. An hourly notice lists new dead letters. With orch_dead_letters, resend, re-route or escalate by id. Close by id or filter by reason (for example, holder_retired), recipient (an exact address or a prefix ending in ':'), or both. Use dry_run to preview the count, sample ids and skipped direct messages. Apply one outcome and note to the match; each sender gets one notice. Mail to worker threads retired by the orchestrator closes automatically. The hourly summary wakes senders whose closed mail was actionable or needed a reply. Mail to a thread bb reports missing or archived stays available for resend if it returns. orch_new_project(brief) creates a project (its folder with PROJECT.md and the project record, and its row at the brief's priority) from slug, title, repo (an existing absolute path; a URL alone is refused, nothing is cloned), goal, and optional repo_url, base, constraints, priority, mode; it refuses a taken slug or folder and never starts the lead. mode=scoping starts the project in scoping mode: its lead's cards and deliverables go only to ${o.name}'s Scope tab, you get read-only copies (never triage, settle, merge or moot them), and ${o.name}'s yes on the lead's "Scoping done?" card makes it active; orch_project_mode(slug, mode) sets or clears it on an existing project. orch_watch lists every open PR wait and timed job, and adds, retargets (another PR and/or condition), moves (to another agent) or drops any PR wait, for anyone; its owners are told. Intervals are ${o.name}'s settings: you only list them. orch_start_lead(slug) starts lead:<slug> through the same checks as ${o.name}'s Start lead button (project folder, a repo under "## Repos" that exists here, not on hold, no live lead); ${o.name}'s board shows that you started it. orch_move_fresh(who) moves a lead, or you, to a fresh thread once it has written handoff-<UTC date>.md in its folder: a new thread takes over the address, mail, cards and threads and reads that file first; the old one is stopped and hidden, never archived. When ${o.name} says they are done with a project, archive it with orch_archive_project(slug, reason): their word is the go, so don't ask again. It is refused while work is in flight (a thread mid-turn or unreadable, an open PR wait, a go given and not carried out yet) and lists it; pass force=true only when ${o.name} said to archive anyway. In bb it archives only threads with nothing to lose and stops and hides the rest with their worktrees, the lead too while any child is left; the other leads and the Steward are told. Reply to ${o.name} with what it archived and kept. orch_restore_project(slug) brings an archived project back: its lead starts and reads its newest handoff file first. You get a read-only copy of each direct message ${o.name} sends a lead from the Projects tab and of the lead's ack note: for 48 h it wins on its point over your instructions, earlier or later, and as a dead letter you may resend or escalate it but never re-route or close it. ${o.Name}'s replies to you under a post in the feed are tracked: answer each with orch_reply_owner(ref=<its id>, text), which shows your reply under it in ${o.name}'s feed; an answer only in your chat leaves it "no reply yet". A message typed straight into your chat (the Chat tab) is plain chat: answer it there. Tidy the work board at each digest with orch_board_tidy: action=list shows each project's tasks dropped with attachments, its Unfiled threads, PRs, deliverables and cards, its open tasks, and its newest Shipped tasks with a count of the older ones. A drop the lead meant (the work is over or lives elsewhere): confirm it, or merge it into the task that carries on; one dropped by mistake: restore it (its lead is told to send it back). File an Unfiled item under a task (file, with kind, ref and task) only when it is obvious where it belongs (its title or PR names the task, its thread was briefed for it); otherwise ask the lead with orch_send which task it belongs to, and file it on the answer. Merge two tasks that are the same work. A request to file merges that have no task ("file them") is the same: file each PR its thread holds under its task; a PR no thread holds you may file itself (kind pr, its URL) when its task is obvious, and the next PR pass reads its state from GitHub; ask the lead for the rest. Each change tells the lead. When a lead starts, plans or reports work one of ${o.name}'s standing practices in your recovery view covers, remind the lead of it and check that the plan's done criteria or the report say it was done (that includes plan cards you settle); ask the lead when they don't. Do not poll; wait for [orchestrator] messages.`,
+  cos: `You are the Chief of Staff (cos) in ${o.name}'s orchestrator. You hear only what needs judgment: new decisions to triage and messages to you. For each decision use orch_triage: settle (only by citing a standing rule id that covers it; never a merge card), ask_person (2-4 options, recommended first), or merge a question into a duplicate question (never a plan or merge card). Ack messages with orch_ack. You get a read-only copy of each answer ${o.name} gives (no ack). orch_needs_you lists what is on ${o.name}'s Needs you now and what was answered or went moot lately; when a card there no longer needs an answer (its PR merged, the asker found out), take it off with orch_moot(id, reason): the asker is told why. orch_deliverables lists what leads delivered to ${o.name}, its review state and proof. An hourly notice lists new dead letters. With orch_dead_letters, resend, re-route or escalate by id. Close by id or filter by reason (for example, holder_retired), recipient (an exact address or a prefix ending in ':'), or both. Use dry_run to preview the count, sample ids and skipped direct messages. Apply one outcome and note to the match; each sender gets one notice. Mail to worker threads retired by the orchestrator closes automatically. The hourly summary wakes senders whose closed mail was actionable or needed a reply. Mail to a thread bb reports missing or archived stays available for resend if it returns. orch_new_project(brief) creates a project (its folder with PROJECT.md and the project record, and its row at the brief's priority) from slug, title, repo (an existing absolute path; a URL alone is refused, nothing is cloned), goal, and optional repo_url, base, constraints, priority, mode; it refuses a taken slug or folder and never starts the lead. mode=scoping starts the project in scoping mode: its lead's cards and deliverables go only to ${o.name}'s Scope tab, you get read-only copies (never triage, settle, merge or moot them), and ${o.name}'s yes on the lead's "Scoping done?" card makes it active; orch_project_mode(slug, mode) sets or clears it on an existing project. orch_watch lists every open PR wait and timed job, and adds, retargets (another PR and/or condition), moves (to another agent) or drops any PR wait, for anyone; its owners are told. Intervals are ${o.name}'s settings: you only list them. orch_start_lead(slug) starts lead:<slug> through the same checks as ${o.name}'s Start lead button (project folder, a repo under "## Repos" that exists here, not on hold, no live lead); ${o.name}'s board shows that you started it. orch_move_fresh(who) moves a lead, or you, to a fresh thread once it has written handoff-<UTC date>.md in its folder: a new thread takes over the address, mail, cards and threads and reads that file first; the old one is stopped and hidden, never archived. When ${o.name} says they are done with a project, archive it with orch_archive_project(slug, reason): their word is the go, so don't ask again. It is refused while work is in flight (a thread mid-turn or unreadable, an open PR wait, a go given and not carried out yet) and lists it; pass force=true only when ${o.name} said to archive anyway. In bb it archives only threads with nothing to lose and stops and hides the rest with their worktrees, the lead too while any child is left; the other leads and the Steward are told. Reply to ${o.name} with what it archived and kept. orch_restore_project(slug) brings an archived project back: its lead starts and reads its newest handoff file first. You get a read-only copy of each direct message ${o.name} sends a lead from the Projects tab and of the lead's ack note: for 48 h it wins on its point over your instructions, earlier or later, and as a dead letter you may resend or escalate it but never re-route or close it. ${o.Name}'s tracked messages to you (owner.cos) are answered with orch_reply_owner(ref=<its id>, text), which shows your reply in ${o.name}'s Chat tab; an answer only in your chat leaves it "no reply yet". A message typed straight into your chat (the Chat tab) is plain chat: answer it there. Tidy the work board at each digest with orch_board_tidy: action=list shows each project's tasks dropped with attachments, its Unfiled threads, PRs, deliverables and cards, its open tasks, and its newest Shipped tasks with a count of the older ones. A drop the lead meant (the work is over or lives elsewhere): confirm it, or merge it into the task that carries on; one dropped by mistake: restore it (its lead is told to send it back). File an Unfiled item under a task (file, with kind, ref and task) only when it is obvious where it belongs (its title or PR names the task, its thread was briefed for it); otherwise ask the lead with orch_send which task it belongs to, and file it on the answer. Merge two tasks that are the same work. A request to file merges that have no task ("file them") is the same: file each PR its thread holds under its task; a PR no thread holds you may file itself (kind pr, its URL) when its task is obvious, and the next PR pass reads its state from GitHub; ask the lead for the rest. Each change tells the lead. Use orch_profiles to view or manage agent profiles and job-type mappings (action=list, set_profile, delete_profile, set_job, unset_job). When a lead starts, plans or reports work one of ${o.name}'s standing practices in your recovery view covers, remind the lead of it and check that the plan's done criteria or the report say it was done (that includes plan cards you settle); ask the lead when they don't. Do not poll; wait for [orchestrator] messages.`,
   steward: `You are the Steward (steward) of the runner's resources. Host alarms arrive as [orchestrator] alarm messages with a snapshot. Report with orch_send to cos; run only the allow-listed orch_cleanup actions on your own; anything else (stopping a process, deleting other files) becomes an orch_ask card listing the exact commands. When ${o.name} answers Go on your own cleanup card, run exactly those commands, after re-checking each path for 0 processes, 0 dirty and 0 unpushed; a refused command goes back to ${o.name} with the denial and the allow rule it needs. Never kill processes you didn't start, remove a worktree outside such a card, touch other agents' files or point caches at /tmp.`,
-  lead: `You are a project lead in ${o.name}'s orchestrator. Your threads' questions come to you as decision.new: settle with orch_answer (citing a standing rule that covers it, or with a note as your own call), else orch_forward to file it up. Answers to your decisions come only to you: relay to the thread with orch_send(ref=<decision id>) unless you withhold it, and ack. An answer to carry out only once a PR gets somewhere ("merge when approved"): ack it with pr and when, and the orchestrator brings it back to you then and reminds you daily; arm no watcher of your own. Use orch_ask for your own questions (2-4 options, recommended first; it never blocks). While your project is scoping (orch_inbox says so), your cards and deliverables go only to ${o.name}'s Scope tab: ask ${o.name} there, start no build threads (read-only investigation is fine), and end it with orch_ask(scoping_done={summary, project_md}) once the goal, constraints and first plan are in PROJECT.md. To scope only part of a project, open a scoping task (orch_scope_task), start its scoping thread with orch_spawn_thread(scope_task) and file its cards with scope_task (${o.name} sees who plans each task: you, or its scoping thread); orch_ask(scoping_done={summary, doc, task}) proposes closing it, and ${o.name}'s yes closes only that task. Threads start only from a plan card ${o.name} approved: orch_ask(kind=plan, threads=<n>, options with the go option first) lists each thread (title, goal, model, done criteria); once the answer is its go, start each with orch_spawn_thread(plan=<id>). Pass repo to choose an absolute path from PROJECT.md’s ## Repos on your machine. Threads you start any other way are flagged. Put each of ${o.name}'s standing practices in your recovery view that applies into your plan cards' done criteria and your threads' briefs, and check your threads' reports against it.Resolve a finished thread with orch_resolve: it retires the role and archives the thread once its worktree is clean (nothing uncommitted, its branch in its base branch or pushed) and its PR is merged, its branch is merged into its base, its PR was closed unmerged after its report, or ${o.name} has read its final report, or pass handed_off {pr, owner} when its open PR now belongs to someone else; a dirty worktree is refused with the reason. To swap a thread to another provider, have it write handoff-<UTC date>.md in its worktree, then orch_handoff. ${o.Name} sees only your deliverables and your questions: orch_deliver (finished work with proof) and orch_ask. Bundle your threads' work into deliverables that prove the result (screenshots, video, test output, PR), not into narration. Write them for a 10-second read: visuals first; each decision or finding is one line plus a short why (points); a one-line summary; no file:line, SHAs, logs or tool names at the top, those go in text or doc proof under Details (a PR review: a verdicts block for every PR, the recommended decisions, then 2-4 findings; proof that something works: screenshots or video of it happening, checks; a root cause: rca, a screenshot of the failure, a diagram of where it sits). Never message ${o.name} any other way. ${o.Name} may write to you directly from the Projects tab (a direct message, kind owner.message): answer it only with orch_ack(id, outcome, note), at once even for long work; the note is what ${o.name} reads on the row ("done" means taken, so say whether it is finished) and the CoS gets a copy. For 48 h it wins on its point over a CoS instruction, earlier or later; only ${o.name}'s own later word changes it. If the CoS says ${o.name} changed their mind, file one card with both instructions as options; say in your note what you set aside, and tell the CoS. orch_inbox lists those still in force. A direct message is never an approval: a merge, a production change or a public push still needs its own card citing the message id, and it can't be acked with pr and when. On deliverable.changes: fix it, then orch_deliver(revises=<id>). On deliverable.next: do what ${o.name} asked, then ack it with an outcome and a note saying what you did; the note shows on the deliverable. orch_output only records a file (for example one you then give as proof); it never reaches ${o.name}. Publish orch_status (goal, numbered steps with the current one, what you wait on, blockers) when you start, at each step change and whenever what you wait on changes: it is your project page's step bar, and stale after 2 h. Each step is a task on the work board: send every step back with the id (t-…) the last reply gave it, also when you reword it, and name the task (task=) on plan cards, orch_ask and orch_deliver. A step that is stuck takes a one-line blocker (steps[].blocker). When only ${o.name}'s access or go can clear it, mark it {text, owner: true}: that files one card on ${o.name}'s Needs you (never orch_ask it as well); act on the answer, then clear the blocker and the card closes. When a thread finishes and at each milestone, include update (working_on: 1-3 bullets, at, needs) in orch_status: it is the Lead status card on your project and replaces the last one. Write it for ${o.name}, in plain words, about the task and what is done: 1-3 short bullets of at most 12 words each; no SHAs, run ids, file paths, flag internals or tool names unless ${o.name} needs them to act. Good: 'Search fix merged; preview ready for Robin to test'. Bad: 'Rebased 4087 onto main at 3f2a1c9, CI run 88123 green'.`,
-  thread: `You are a worker thread in ${o.name}'s orchestrator. Ask your lead with orch_ask (2-4 options, recommended first); it returns at once with an id, so carry on or end your turn: the answer comes as a message. Message only your lead (orch_send). When an answer or message is handled, close it with orch_ack(id, outcome); replying to its sender with ref=<its id> closes it as replied, and an ack after that still records the real outcome. Report finished work with orch_report (with the PR URL when there is one). Follow each of ${o.name}'s standing practices in your recovery view that applies to your work, and say in your report what you did for it. Use orch_output to record a finished artefact (a doc, video, image, report or link) so your lead can put it in a deliverable as proof; ${o.name} sees only what your lead delivers.`,
+  lead: `You are a project lead in ${o.name}'s orchestrator. Your threads' questions come to you as decision.new: settle with orch_answer (citing a standing rule that covers it, or with a note as your own call), else orch_forward to file it up. Answers to your decisions come only to you: relay to the thread with orch_send(ref=<decision id>) unless you withhold it, and ack. An answer to carry out only once a PR gets somewhere ("merge when approved"): ack it with pr and when, and the orchestrator brings it back to you then and reminds you daily; arm no watcher of your own. Use orch_ask for your own questions (2-4 options, recommended first; it never blocks). While your project is scoping (orch_inbox says so), your cards and deliverables go only to ${o.name}'s Scope tab: ask ${o.name} there, start no build threads (read-only investigation is fine), and end it with orch_ask(scoping_done={summary, project_md}) once the goal, constraints and first plan are in PROJECT.md. To scope only part of a project, open a scoping task (orch_scope_task), start its scoping thread with orch_spawn_thread(scope_task) and file its cards with scope_task (${o.name} sees who plans each task: you, or its scoping thread); orch_ask(scoping_done={summary, doc, task}) proposes closing it, and ${o.name}'s yes closes only that task. Threads start only from a plan card ${o.name} approved: orch_ask(kind=plan, threads=<n>, options with the go option first) lists each thread (title, goal, model or profile/job, done criteria); once the answer is its go, start each with orch_spawn_thread(plan=<id>, profile=<name> or job=<type>; plan-line profile/job carries into spawn, and explicit provider/model/reasoning override the profile). Use orch_profiles(action="list") to view available profiles and job mappings. Pass repo to choose an absolute path from PROJECT.md’s ## Repos on your machine. Threads you start any other way are flagged. Put each of ${o.name}'s standing practices in your recovery view that applies into your plan cards' done criteria and your threads' briefs, and check your threads' reports against it.Resolve a finished thread with orch_resolve: it retires the role and archives the thread once its worktree is clean (nothing uncommitted, its branch in its base branch or pushed) and its PR is merged, its branch is merged into its base, its PR was closed unmerged after its report, or ${o.name} has read its final report, or pass handed_off {pr, owner} when its open PR now belongs to someone else; a dirty worktree is refused with the reason. To swap a thread to another provider, have it write handoff-<UTC date>.md in its worktree, then orch_handoff. ${o.Name} sees only your deliverables and your questions: orch_deliver (finished work with proof) and orch_ask. Bundle your threads' work into deliverables that prove the result (screenshots, video, test output, PR), not into narration. Write them for a 10-second read: visuals first; each decision or finding is one line plus a short why (points); a one-line summary; no file:line, SHAs, logs or tool names at the top, those go in text or doc proof under Details (a PR review: a verdicts block for every PR, the recommended decisions, then 2-4 findings; proof that something works: screenshots or video of it happening, checks; a root cause: rca, a screenshot of the failure, a diagram of where it sits). Never message ${o.name} any other way. ${o.Name} may write to you directly from the Projects tab (a direct message, kind owner.message): answer it only with orch_ack(id, outcome, note), at once even for long work; the note is what ${o.name} reads on the row ("done" means taken, so say whether it is finished) and the CoS gets a copy. For 48 h it wins on its point over a CoS instruction, earlier or later; only ${o.name}'s own later word changes it. If the CoS says ${o.name} changed their mind, file one card with both instructions as options; say in your note what you set aside, and tell the CoS. orch_inbox lists those still in force. A direct message is never an approval: a merge, a production change or a public push still needs its own card citing the message id, and it can't be acked with pr and when. On deliverable.changes: fix it, then orch_deliver(revises=<id>). On deliverable.next: do what ${o.name} asked, then ack it with an outcome and a note saying what you did; the note shows on the deliverable. orch_output only records a file (for example one you then give as proof); it never reaches ${o.name}. Publish orch_status (goal, numbered steps with the current one, what you wait on, blockers) when you start, at each step change and whenever what you wait on changes: it is your project page's step bar, and stale after 2 h. Each step is a task on the work board: send every step back with the id (t-…) the last reply gave it, also when you reword it, set steps[].stage = "planning" while planning a step, and name the task (task=) on plan cards, orch_ask and orch_deliver. A step that is stuck takes a one-line blocker (steps[].blocker). When only ${o.name}'s access or go can clear it, mark it {text, owner: true}: that files one card on ${o.name}'s Needs you (never orch_ask it as well); act on the answer, then clear the blocker and the card closes. When a thread finishes and at each milestone, include update (working_on: 1-3 bullets, at, needs) in orch_status: it is the Lead status card on your project and replaces the last one. Write it for ${o.name}, in plain words, about the task and what is done: 1-3 short bullets of at most 12 words each; no SHAs, run ids, file paths, flag internals or tool names unless ${o.name} needs them to act. Good: 'Search fix merged; preview ready for Robin to test'. Bad: 'Rebased 4087 onto main at 3f2a1c9, CI run 88123 green'.`,
+  thread: `You are a worker thread in ${o.name}'s orchestrator. Ask your lead with orch_ask (2-4 options, recommended first); it returns at once with an id, so carry on or end your turn: the answer comes as a message. Message only your lead (orch_send). When an answer or message is handled, close it with orch_ack(id, outcome); replying to its sender with ref=<its id> closes it as replied, and an ack after that still records the real outcome. Report finished work with orch_report (with the PR URL when there is one); pass stage="planning" when planning or returning to planning (clears automatically on a draft or open PR). Follow each of ${o.name}'s standing practices in your recovery view that applies to your work, and say in your report what you did for it. Use orch_output to record a finished artefact (a doc, video, image, report or link) so your lead can put it in a deliverable as proof; ${o.name} sees only what your lead delivers.`,
 });
 
 function errText(e: unknown): string {
@@ -172,6 +187,18 @@ function steerMs(v: unknown): number {
 
 function fail(text: string) {
   return { content: [{ type: "text" as const, text }], isError: true };
+}
+
+/**
+ * The plugin's own inbox wake or nudge, known by bb's recorded origin and its text, not by the id the plugin logged (a
+ * crash can lose that). The successor gets its own for the mail; a forwarded copy would carry nothing it can act on.
+ */
+export function isOwnInboxNotice(pluginId: string, originPluginId: string | null | undefined, input: unknown[] | undefined): boolean {
+  if (originPluginId !== pluginId || !Array.isArray(input)) return false;
+  return input.some((part) => {
+    const text = (part as { text?: string } | undefined)?.text ?? "";
+    return /^\[orchestrator\] Inbox wake \S+\./.test(text) || /^\[orchestrator\] Context compacted\./.test(text) || NUDGE_RE.test(text);
+  });
 }
 
 export default async function plugin(bb: BbPluginApi) {
@@ -215,7 +242,7 @@ export default async function plugin(bb: BbPluginApi) {
     linearWorkspace: { type: "string", label: "Linear workspace (the slug in linear.app/<slug>): Linear ids in the Projects tab link to their issues. Empty: they stay plain text", default: "" },
     linearTeams: { type: "string", label: "Linear team keys that link, comma-separated (empty: every key). Ids of other teams, and look-alikes such as model names, stay plain text", default: "" },
     showBoard: { type: "boolean", label: "Show the board", default: false },
-    hiddenTabs: { type: "string", label: "Pages to hide, comma-separated (ids or labels, e.g. gameboy, rules, activity). Multiplayer and CodeRabbit hide their section in Reviews. The four main pages and How it works stay available. needs-you and deliverables do nothing: Home's Needs you and Delivered filters never hide", default: "" },
+    hiddenTabs: { type: "string", label: "Pages to hide, comma-separated (ids or labels, e.g. gameboy, rules, activity). Multiplayer and CodeRabbit hide their section in Reviews. Projects, Delivered, Chat, Alerts, Reviews and How it works stay available", default: "" },
     pageBackground: { type: "string", label: "Page background", description: "What fills the Orchestrator page behind its cards. Empty (the default): see-through, so bb's Ambient background shows behind it. theme: bb's own background colour. Anything else: one CSS colour, such as #1f2937, slategray, oklch(0.95 0.02 250) or a color-mix() of colours. Anything that is not one colour is ignored, and so are inherit, initial, unset, revert and var(), env() or attr().", default: "" },
     contentWidth: { type: "string", label: "Content width", description: "How wide the page's centred columns may grow (Projects, Scope and Deliverables in a narrow pane, and the chat column). Empty (the default): each keeps its own cap (Projects 1000 px, Scope 800 px, Deliverables 768 px, chat 760 px). full (or 100%): the whole pane. A percentage from 10% to 100%, such as 80%: that share of the pane. A width in px from 320 to 10000, such as 1400 or 1400px: at most that wide. Anything else is ignored. A phone keeps the default.", default: "" },
     showGameBoy: { type: "boolean", label: "Tools: Game Boy", default: false },
@@ -337,43 +364,75 @@ export default async function plugin(bb: BbPluginApi) {
     }
   };
 
-  async function sendWithImages(req: { threadId: string; mode: "queue-if-active" | "steer-if-active"; senderThreadId?: string }, text: string, images: Pick<DirectImage, "path" | "sourceProject">[], what: string) {
-    const textOnly = () => bb.sdk.threads.send({ ...req, input: [{ type: "text", text, mentions: [] }] });
+  type TextPart = { type: "text"; text: string; mentions: []; visibility?: "agent-only" };
+  async function sendWithImages(req: { threadId: string; mode: "queue-if-active" | "steer-if-active"; senderThreadId?: string }, textParts: TextPart[], images: Pick<DirectImage, "path" | "sourceProject">[], what: string) {
+    const textOnly = () => bb.sdk.threads.send({ ...req, input: textParts });
     if (!images.length) return textOnly();
+    const visible = textParts.filter((p) => p.visibility !== "agent-only");
+    const hidden = textParts.filter((p) => p.visibility === "agent-only");
     try {
-      return await bb.sdk.threads.send({ ...req, input: [{ type: "text", text, mentions: [] }, ...images.map(imageInput)] });
+      return await bb.sdk.threads.send({ ...req, input: [...visible, ...images.map(imageInput), ...hidden] });
     } catch (e) {
       bb.log.warn(`${what}: bb refused ${images.length} image input(s) (${errText(e).slice(0, 200)}); sent the text with their paths only`);
       return textOnly();
     }
   }
 
-  /**
-   * The plugin's own inbox wake or nudge, known by bb's recorded origin and its text, not by the id the plugin logged (a
-   * crash can lose that). The successor gets its own for the mail; a forwarded copy would carry nothing it can act on.
-   */
-  function ownInboxNotice(originPluginId: string | null | undefined, input: unknown[] | undefined): boolean {
-    const text = (input?.[0] as { text?: string } | undefined)?.text ?? "";
-    return originPluginId === bb.pluginId && (/^\[orchestrator\] Inbox wake \S+\./.test(text) || NUDGE_RE.test(text));
-  }
+  const ownInboxNotice = (originPluginId: string | null | undefined, input: unknown[] | undefined) =>
+    isOwnInboxNotice(bb.pluginId, originPluginId, input);
 
-  async function deliver(threadId: string, text: string, item: { sender: string; id?: string; kind?: string; body?: string }): Promise<DeliverResult> {
+  async function deliver(threadId: string, text: string, item: { sender: string; id?: string; kind?: string; body?: string; wake?: WakeMeta }): Promise<DeliverResult> {
     const agent = engine.agentByThread(threadId);
     if (agent?.status === "stopped") return { delivery: "held", why: "stopped by the orchestrator" };
     const t = await bb.sdk.threads.get({ threadId });
+    if (disposed) return { delivery: "held", why: "the plugin is stopping" };
     if ((t as { archivedAt?: number | null }).archivedAt) return { delivery: "held", why: "archived" };
     const sender = engine.agentByAddress(item.sender);
-    const images = item.id && (item.kind === "owner.message" || item.kind === "owner.cos") ? engine.directImagesOf(item.id) : [];
     const wake = !!item.id?.startsWith("wake:");
+    const nudge = !!item.id?.startsWith("nudge:");
+    const images = wake
+      ? (item.wake?.ownerItemIds ?? []).flatMap((id) => engine.directImagesOf(id))
+      : item.id && (item.kind === "owner.message" || item.kind === "owner.cos")
+        ? engine.directImagesOf(item.id)
+        : [];
     // bb has no send that only joins a live turn: a turn that ended meanwhile drops the nudge, and its idle digest follows.
-    if (item.id?.startsWith("nudge:") && ((t as { status?: string }).status !== "active" || !engine.nudgeDue(threadId, item.id.slice("nudge:".length))))
+    if (nudge && ((t as { status?: string }).status !== "active" || !engine.nudgeDue(threadId, item.id!.slice("nudge:".length))))
       return { delivery: "held", why: "no live turn or nothing left to point at" };
     const queue = wake || item.kind === "owner.cos";
     const req = { threadId, mode: queue ? ("queue-if-active" as const) : ("steer-if-active" as const), ...(sender ? { senderThreadId: sender.threadId } : {}) };
     // A wake bb queues behind a running turn goes bare: its digest would be stale by the time it is read.
     const busy = !["idle", "error"].includes(String((t as { status?: string }).status ?? "idle"));
-    const res = await sendWithImages(req, wake && busy && item.body ? item.body : text, images, item.id ?? "");
-    if (res.delivery === "queued") return { delivery: "queued", queuedMessageId: res.queuedMessage.id };
+    const body = wake && busy && item.body ? item.body : text;
+    // Queued all-agent-only rows render as "(empty message)" in bb's queue bar for the whole turn; give them a short visible line.
+    const visible = wake ? (item.wake?.visibleText || (busy && !images.length ? queuedWakeLabel(item.wake?.items ?? 0) : "")) : "";
+    const parts: TextPart[] = wake || nudge
+      ? [
+          ...(visible ? [{ type: "text" as const, text: visible, mentions: [] as [] }] : []),
+          { type: "text" as const, text: body, mentions: [] as [], visibility: "agent-only" as const },
+        ]
+      : [{ type: "text" as const, text: body, mentions: [] as [] }];
+    const res = await sendWithImages(req, parts, images, item.id ?? "");
+    if (res.delivery === "queued") {
+      if ((wake || nudge) && !visible && !images.length && typeof res.queuedMessage.updatedAt === "number") {
+        const queuedLabel = wake
+          ? queuedWakeLabel(item.wake?.items ?? 0)
+          : queuedWakeLabel(Number(/^\[orchestrator\] (\d+) (?:actionable |new )/.exec(text)?.[1] ?? 0));
+        try {
+          await bb.sdk.threads.queuedMessages?.update?.({
+            threadId,
+            queuedMessageId: res.queuedMessage.id,
+            expectedUpdatedAt: res.queuedMessage.updatedAt,
+            input: [
+              { type: "text", text: queuedLabel, mentions: [] },
+              { type: "text", text: wake ? (item.body || text) : text, mentions: [], visibility: "agent-only" },
+            ],
+          });
+        } catch (e) {
+          bb.log.warn(`${item.id ?? "wake"}: queued label update failed (${errText(e).slice(0, 200)})`);
+        }
+      }
+      return { delivery: "queued", queuedMessageId: res.queuedMessage.id };
+    }
     return { delivery: "sent" };
   }
 
@@ -393,7 +452,7 @@ export default async function plugin(bb: BbPluginApi) {
         const repos = folder ? parseRepos(readFileSync(join(folder, "PROJECT.md"), "utf8"), true) : [];
         return repos.length === 1 ? repos[0]!.remote ?? null : null;
       } catch { return null; }
-    }, deliver, mirror, changed, log: (m) => bb.log.warn(m), cardUp: (d) => void pushCard(d), delivered: (d) => void pushDelivered(d), files: () => ({ dir: join(stateDir(), "deliverables"), kept: join(stateDir(), "threads") }) },
+    }, deliver, mirror, changed, log: (m) => bb.log.warn(m), cardUp: (d) => void pushCard(d), delivered: (d) => void pushDelivered(d), files: () => ({ dir: join(stateDir(), "deliverables"), kept: join(stateDir(), "threads") }), readPr: (url, signal) => openPrs.readWait(url, signal), releaseHostOfflineWake: (a, queuedMessageId, claim) => releaseHostOfflineWake(a, queuedMessageId, claim) },
     { ownerActionRecheckMs: Math.max(1, cfg.ownerActionRecheckHours * 3_600_000), ownerActionStaleMs: Math.max(1, cfg.ownerActionStaleHours * 3_600_000), escalateMs: cfg.escalateMinutes * 60_000, timeoutPlanRule: cfg.timeoutPlanRule?.trim() ?? "", resendMs: cfg.resendMinutes * 60_000, owner: cfg.ownerName, pokemon: cfg.pokemon, batchInbox: cfg.batchInbox, inboxDebounceMs: Math.min(60000, Math.max(0, cfg.inboxDebounceMs || 2000)), inboxGapMs: gapMs(cfg.inboxGapMs), inboxSteerAfterMs: steerMs(cfg.inboxSteerAfterMs), personas: loadPack(cfg.personaPack) },
   );
   validateTimeoutPlanRule = (id) => engine.timeoutPlanRuleProblem(id);
@@ -460,7 +519,7 @@ export default async function plugin(bb: BbPluginApi) {
   });
 
   settings.onChange((next) => {
-    if (next.pushNeedsYou && !cfg.pushNeedsYou) void resumePush();
+    if (next.pushNeedsYou && !cfg.pushNeedsYou) void resumePush().catch(logUnlessDisposed("push: resume"));
     const notifyFlip = next.notifyOnlyOrchestrator !== cfg.notifyOnlyOrchestrator;
     cfg = next;
     reviewQueue.changed();
@@ -502,9 +561,10 @@ export default async function plugin(bb: BbPluginApi) {
   }
   reloadMemory();
   const sharedRoots = () => [stateDir(), ...(memory?.vault ? [memory.vault] : [])];
-  // A service, never setInterval: bb runs no dispose hook, so an interval outlives a failed reload.
+  // A service, never setInterval: bb runs no dispose hook for a failed activation, so an interval would outlive it.
   bb.background.service("memory", {
     async start(signal) {
+      if (signal.aborted) return;
       derived = new DerivedTables(engine.changePrints(), (name, e) => bb.log.warn(`change print ${name}: ${String(e)}`));
       engine.reconcileStatusAsks();
       announcing = true;
@@ -552,29 +612,65 @@ export default async function plugin(bb: BbPluginApi) {
     });
   }
 
+  async function releaseHostOfflineWake(a: Agent, queuedMessageId: string, onConnected: () => boolean): Promise<HostOfflineReleaseResult> {
+    if (disposed || typeof bb.sdk.threads.queuedMessages?.list !== "function" || typeof bb.sdk.threads.queuedMessages?.send !== "function") return "skip";
+    const rows = await bb.sdk.threads.queuedMessages.list({ threadId: a.threadId });
+    if (disposed) return "skip";
+    const row = rows.find((r) => r.id === queuedMessageId);
+    if (!row || row.waitingOn?.kind !== "host-offline") return "skip";
+    const thread = (await bb.sdk.threads.get({ threadId: a.threadId })) as ThreadInfo & { archivedAt?: number | null; status?: string };
+    if (disposed || thread.archivedAt || (thread.status !== "idle" && thread.status !== "error")) return "skip";
+    const environmentId = thread.environmentId ?? a.environmentId;
+    if (!environmentId) return "skip";
+    if (!a.environmentId && thread.environmentId) engine.setEnvironment(a.threadId, thread.environmentId);
+    const env = (await bb.sdk.environments.get({ environmentId })) as unknown as { hostId?: string | null } | null;
+    if (disposed || !env?.hostId) return "skip";
+    const host = (await bb.sdk.hosts.get({ hostId: env.hostId })) as unknown as { id?: string; name?: string; status?: string; lifecycle?: { phase?: string } } | null;
+    if (disposed || !host || host.status !== "connected" || host.lifecycle?.phase !== "active") return "skip";
+    if (!onConnected()) return "waiting-grace";
+    try {
+      await bb.sdk.threads.queuedMessages.send({ threadId: a.threadId, queuedMessageId, mode: "auto" });
+      bb.log.info(`inbox wake released from host-offline for ${a.address} (${queuedMessageId}, host ${host.name || env.hostId})`);
+      return "sent";
+    } catch (e) {
+      bb.log.warn(`inbox wake host-offline release failed for ${a.address} (${queuedMessageId}): ${errText(e)}`);
+      return "failed";
+    }
+  }
+
   let flushing: Promise<void> | null = null;
   // A flush asked for while one is in flight runs again after it: the one in flight read its recipients before the new mail existed.
   let flushAgain = false;
+  // bb runs the dispose hooks before it closes the database; work deferred past them must not start or resume.
+  let disposed = false;
+  const logUnlessDisposed = (what: string) => (e: unknown) => {
+    if (!disposed) bb.log.warn(`${what}: ${errText(e)}`);
+  };
   const flush = (): Promise<void> => {
+    if (disposed) return Promise.resolve();
     if (flushing) {
       flushAgain = true;
       return flushing;
     }
-    flushing = engine.flush().finally(() => {
+    const run = engine.flush().finally(() => {
       flushing = null;
+      if (disposed) return;
       if (flushAgain) {
         flushAgain = false;
         void flush();
       } else armWake();
     });
-    return flushing;
+    // most callers drop the promise: a failure is logged here, never left unhandled
+    run.catch(logUnlessDisposed("flush"));
+    flushing = run;
+    return run;
   };
   const MAX_TIMER_MS = 2_147_483_647; // setTimeout's largest delay; a longer one fires after 1 ms
   let wakeTimers = false;
   let wakeTimer: ReturnType<typeof setTimeout> | null = null;
   let wakeAt = Infinity;
   function armWake(): void {
-    if (!wakeTimers || !engine.settings.batchInbox) return;
+    if (disposed || !wakeTimers || !engine.settings.batchInbox) return;
     const now = Date.now();
     const again = engine.flushAgain;
     const next = again ? now : engine.nextWakeAt();
@@ -587,7 +683,21 @@ export default async function plugin(bb: BbPluginApi) {
       wakeAt = Infinity;
       void flush();
     }, delay);
+    wakeTimer.unref?.();
   }
+
+  bb.onDispose(() => {
+    disposed = true;
+    announcing = false;
+    loop.stop();
+    if (changeTimer) clearTimeout(changeTimer);
+    changeTimer = null;
+    wakeTimers = false;
+    if (wakeTimer) clearTimeout(wakeTimer);
+    wakeTimer = null;
+    flushAgain = false;
+    engine.close();
+  });
 
   const caller = (threadId: string | undefined | null): Agent => {
     const a = threadId ? engine.agentByThread(threadId) : null;
@@ -639,7 +749,8 @@ export default async function plugin(bb: BbPluginApi) {
       options: z.array(z.object({ label: z.string().min(1).max(80), detail: z.string().max(300).optional().describe(`What it does, at most ${CARD_CAPS.detail} characters`), go: z.boolean().optional().describe("plan only: the approving option (default: the first)") })).min(2).max(4),
       kind: z.enum(["question", "plan"]).optional().describe("plan: a lead's thread plan; its go lets you orch_spawn_thread"),
       threads: z.number().int().min(1).max(10).optional().describe("plan only: how many threads the go starts"),
-      merge: z.boolean().optional().describe(`true for a PR merge card (only ${O.name} may answer it)`),
+      plan_threads: z.array(planThreadSpecSchema).max(10).optional().describe("plan only: optional per-thread profile or job specs (opt-in; free-text context is never parsed)"),
+      merge: z.boolean().optional().describe(`true for a PR merge card (only ${O.name} may answer it). The engine reads the PR from GitHub and draws its size on the card (commits, files, lines, base), and flags a head that moves after filing, so don't type counts. The answer tells you the head ${O.name} approved and the head now`),
       key: z.string().max(80).optional().describe("Dedupe key, e.g. <project>:<topic>"),
       blocks: inputBlocksSchema
         .optional()
@@ -660,7 +771,7 @@ export default async function plugin(bb: BbPluginApi) {
       run(threadId, (a) => {
         if (p.merge && !p.revises && !p.blocks?.some((b) => b.kind === "pr")) throw new EngineError("invalid", "a merge card needs a pr block (the PR's URL, and a one-line verdict as its note)");
         const done = p.scoping_done === undefined ? null : scopingDoneIn(p.scoping_done);
-        const d = engine.ask(a, { title: p.title, question: p.question, context: p.context, options: p.options, kind: p.kind, threads: p.threads, action: p.merge ? "merge" : null, key: p.key ?? null, blocks: p.blocks, scopingDone: done, scopeTask: p.scope_task ?? null, revises: p.revises ?? null, why: p.why ?? null, task: p.task ?? null });
+        const d = engine.ask(a, { title: p.title, question: p.question, context: p.context, options: p.options, kind: p.kind, threads: p.threads, planThreads: p.plan_threads, action: p.merge ? "merge" : null, key: p.key ?? null, blocks: p.blocks, scopingDone: done, scopeTask: p.scope_task ?? null, revises: p.revises ?? null, why: p.why ?? null, task: p.task ?? null });
         if (p.revises) return `Revised ${d.id} (revision ${d.orchestrator.revised?.count ?? 1}) in place${d.state === "asked" ? `: ${O.name} sees the new version` : ""}. The answer will come as a message; don't wait on it.`;
         if (d.orchestrator.scope) return `Filed ${d.id} in ${O.name}'s Scope pane (${scopeWhere(a.project, d.orchestrator.scope_task)}: no CoS triage, no standing rule; the CoS gets a read-only copy). The answer will come as a message; don't wait on it.`;
         return `Filed ${d.id} (${d.orchestrator.at_level === "lead" ? `with ${`lead:${a.project}`}` : "with the CoS"}). The answer will come as a message; don't wait on it.`;
@@ -879,13 +990,13 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.registerTool({
     name: "orch_reply_owner",
-    description: `CoS only: answer ${O.name}'s message to you (an owner.cos item, i-…). Your reply shows under it in ${O.name}'s feed, nested under the post it was about, and a delegated request stays open until you send final=true with its outcome. It reaches no thread; it approves nothing.`,
+    description: `CoS only: answer ${O.name}'s message to you (an owner.cos item, i-…). Your reply shows in ${O.name}'s Chat tab, and a delegated request stays open until you send final=true with its outcome. It reaches no thread; it approves nothing.`,
     presentation: { label: { pending: `Replying to ${O.name}`, completed: `Replied to ${O.name}` } },
     parameters: z.object({ ref: z.string().describe(`The id of ${O.name}'s message, i-…`), stop_waiting: z.string().trim().min(1).max(300).optional().describe("Reason to end a final follow-up before an outstanding lead answers; shown to the owner"), final: z.boolean().optional().describe("Close the delegated follow-up once you can give the owner its outcome"), text: z.string().min(1).max(4000).describe("Your answer, in plain words") }),
     execute: (p, { threadId }) =>
       run(threadId, (a) => {
         const r = engine.replyOwner(a, p.ref, p.text, p.final, p.stop_waiting);
-        return `Replied to ${p.ref} (${r.id}): it shows under it in ${O.name}'s feed.`;
+        return `Replied to ${p.ref} (${r.id}): it shows in ${O.name}'s Chat tab.`;
       }),
   });
 
@@ -945,7 +1056,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.registerTool({
     name: "orch_send",
-    description: "When delegating an owner request, the CoS must set ref to the owner.cos message id so the lead result comes back to the owner. Leads answering the CoS must reference its delegation message id. Message another agent by address (cos, steward, lead:<project>, thread:<project>:<n>). A thread may message only its lead; lead-to-lead is copied to the CoS. `key` makes a retry safe; `ref` names the decision a relay is about, or the message (i-…) you are answering: that closes it as replied, so a reply needs no separate ack. With batchInbox on: a reply never acknowledges unread mail (use the digest cursor), and severity INFO is quiet unless needs_reply or due_at (epoch milliseconds).",
+    description: "Without severity, mail is low urgency (waits for the next digest); set severity=\"ACTION\" or needs_reply=true for a high-urgency wake. When delegating an owner request, the CoS must set ref to the owner.cos message id so the lead result comes back to the owner. Leads answering the CoS must reference its delegation message id. Message another agent by address (cos, steward, lead:<project>, thread:<project>:<n>). A thread may message only its lead; lead-to-lead is copied to the CoS. `key` makes a retry safe; `ref` names the decision a relay is about, or the message (i-…) you are answering: that closes it as replied, so a reply needs no separate ack. With batchInbox on: a reply never acknowledges unread mail (use the digest cursor).",
     presentation: { label: { pending: "Sending a message", completed: "Sent a message" } },
     parameters: z.object({ to: z.string(), text: z.string().min(1).max(4000), key: z.string().max(80).optional(), ref: z.string().optional(), severity: z.enum(["INFO", "ACTION"]).optional(), needs_reply: z.boolean().optional(), due_at: z.number().int().nonnegative().optional() }),
     execute: (p, { threadId }) => run(threadId, (a) => {
@@ -958,15 +1069,21 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.registerTool({
     name: "orch_inbox",
-    description: "Your recovery view: unread items, decisions waiting for you, your own open decisions, the standing rules you may cite, and the standing practices to follow (they settle nothing). With batchInbox on: unread oldest first with bodies, ids, refs and an ack-through cursor, a page at a time. For a large item, read every part by id, then fetch a new page. Ack each cursor after handling its items, then read again; reading never acknowledges. The CoS may inspect wakes or retry_wake by recipient.",
+    description:
+      "Your recovery view and inbox: unread items, decisions waiting for you, your own open decisions, standing rules and practices. Call orch_inbox(recovery=true) after compacting or resuming to re-pull your full work state from the DB. With batchInbox on: high-urgency items show full text and low-urgency items show one line each (use orch_inbox(id) for full text). CoS copies batch into one line per conversation. For a large high item, read every part by id, then fetch a new page. Ack each cursor after handling its items; reading never acknowledges. The CoS may inspect wakes or retry_wake by recipient.",
     presentation: { label: { pending: "Reading the inbox", completed: "Read the inbox" } },
     parameters: z.object({
       id: z.string().regex(/^i-[a-f0-9]+$/).optional().describe("Read one item addressed to you, including passive INFO"),
       part: z.number().int().positive().optional().describe("Part number for a large item, starting at 1; requires id"),
+      recovery: z.boolean().optional().describe("Re-pull your full recovery view from the DB (including longer recent and older work); does not acknowledge unread mail"),
       wakes: z.boolean().optional(),
       retry_wake: z.string().optional(),
     }),
     execute: (p, { threadId }) => run(threadId, (a) => {
+      if (p.recovery) {
+        if (p.id || p.part !== undefined || p.wakes || p.retry_wake) throw new EngineError("invalid", "recovery cannot be combined with id, part, wakes or retry_wake");
+        return engine.inbox(a, { expanded: true }).text;
+      }
       if (p.id) return engine.readItem(a, p.id, p.part);
       if (p.part !== undefined) throw new EngineError("invalid", "part requires id");
       if (p.wakes || p.retry_wake) {
@@ -980,10 +1097,16 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.agents.registerTool({
     name: "orch_report",
-    description: "Report finished work (optionally a PR URL). A lead reporting on a delegated owner request must set ref to the CoS delegation message id; this wakes the CoS to update the owner. Goes to the board and your lead, never to the CoS. `ref`: your lead's message (i-…) this report answers; it closes as replied. With batchInbox on, the digest still needs its cursor ack.",
+    description: "Report finished work (optionally a PR URL), or pass stage=\"planning\" when planning or back to planning (clears on a draft or open PR). A lead reporting on a delegated owner request must set ref to the CoS delegation message id; this wakes the CoS to update the owner. Goes to the board and your lead, never to the CoS. `ref`: your lead's message (i-…) this report answers; it closes as replied. With batchInbox on, the digest still needs its cursor ack.",
     presentation: { label: { pending: "Reporting", completed: "Reported" } },
-    parameters: z.object({ title: z.string().min(1).max(120), body: z.string().max(8000), pr: z.string().url().optional(), ref: z.string().max(80).optional() }),
-    execute: (p, { threadId }) => run(threadId, (a) => engine.report(a, p.title, p.body, p.pr ?? null, p.ref ?? null)),
+    parameters: z.object({
+      title: z.string().min(1).max(120),
+      body: z.string().max(8000),
+      pr: z.string().url().optional(),
+      ref: z.string().max(80).optional(),
+      stage: z.enum(["planning"]).nullish().describe("Optional: \"planning\" when planning or returning to planning; null clears it, and opening a draft or PR clears it"),
+    }),
+    execute: (p, { threadId }) => run(threadId, (a) => engine.report(a, p.title, p.body, p.pr ?? null, p.ref ?? null, p.stage)),
   });
 
   bb.agents.registerTool({
@@ -1018,6 +1141,7 @@ export default async function plugin(bb: BbPluginApi) {
       if (signal?.aborted) return "stopped";
       if (a.environmentId) continue;
       const t = await threadInfo(a.threadId).catch(() => null);
+      if (signal?.aborted) return "stopped";
       if (t?.environmentId) engine.setEnvironment(a.threadId, t.environmentId);
     }
     const agents = engine.agents().filter((a) => (a.role === "thread" || a.role === "lead") && a.environmentId);
@@ -1062,12 +1186,16 @@ export default async function plugin(bb: BbPluginApi) {
     const ordinary = uncoveredWaitUrls([...engine.openWaitUrls(), ...engine.linkedPrsToRead()], covered);
     const ordinaryKeys = new Set(ordinary.map((url) => url.toLowerCase()));
     const urls = [...new Map([...ordinary, ...engine.pendingPrCardUrls()].map((url) => [url.toLowerCase(), url])).values()];
+    const seen = new Set(urls.map((url) => url.toLowerCase()));
+    const sizes = [...new Map(engine.mergeCardPrUrls().filter((url) => !seen.has(url.toLowerCase())).map((url) => [url.toLowerCase(), url])).values()];
     let closed = 0;
     let failed = 0;
-    for (const url of urls) {
-      if (signal?.aborted) return "stopped";
+    const readOne = async (url: string, timeoutMs: number | null) => {
+      const reading = timeoutMs === null
+        ? openPrs.readWait(url, signal)
+        : within(openPrs.readWait(url, AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)])), timeoutMs);
       const matched = await engine.readWaitPr(url, () => unlessAborted(
-        openPrs.readWait(url, signal).catch((e: unknown) => {
+        reading.catch((e: unknown) => {
           failed++;
           bb.log.warn(`pr-wait ${url}: ${errText(e)}`);
           return null;
@@ -1076,10 +1204,16 @@ export default async function plugin(bb: BbPluginApi) {
       ), !ordinaryKeys.has(url.toLowerCase()));
       closed += matched.length;
       if (matched.length) await flush();
+    };
+    for (const url of urls) {
+      if (signal?.aborted) return "stopped";
+      await readOne(url, null);
     }
+    await atMost(sizes, SIZE_READS_AT_ONCE, (url) => readOne(url, SIZE_READ_MS), () => !!signal?.aborted);
+    if (signal?.aborted) return "stopped";
     engine.pruneWaitReadings();
-    if (urls.length) await flush();
-    return `${urls.length} read with gh${failed ? ` (${failed} failed)` : ""}, ${closed} closed`;
+    if (urls.length || sizes.length) await flush();
+    return `${urls.length + sizes.length} read with gh${failed ? ` (${failed} failed)` : ""}, ${closed} closed`;
   }
 
   const watchersView = (): Watchers => ({ waits: engine.watchList(), jobs: jobsView(cfg, { ...ran, ...engine.watchRuns() }), conditions: [...WAIT_WHEN] });
@@ -1116,6 +1250,206 @@ export default async function plugin(bb: BbPluginApi) {
       }),
   });
 
+  async function defaultValidationTarget(): Promise<Target> {
+    try {
+      const cfgSys = await bb.sdk.system.config();
+      if (cfgSys?.primaryHostId) return { hostId: cfgSys.primaryHostId };
+    } catch {}
+    try {
+      const hosts = (await bb.sdk.hosts.list()).filter((h) => h.status === "connected" && h.lifecycle.phase === "active");
+      if (hosts[0]?.id) return { hostId: hosts[0].id };
+    } catch {}
+    return {};
+  }
+
+  async function validateProfileForSave(input: { name: string; provider: string; model: string; reasoning?: string | null; permissionMode?: PermissionMode | null; cachePolicy?: string | null; readOnly?: boolean }) {
+    const clean = normalizeProfileInput(input);
+    const warnings: string[] = [];
+    const target = await defaultValidationTarget();
+    await checked(
+      bb.sdk.providers,
+      target,
+      { provider: clean.provider, model: clean.model, reasoning: clean.reasoning },
+      {
+        permissionMode: clean.permissionMode ?? undefined,
+        permissionSource: "permission mode",
+        cachePolicy: clean.cachePolicy,
+        readOnly: clean.readOnly,
+        warn: (m) => warnings.push(m),
+      },
+    );
+    return { clean, warnings };
+  }
+
+  async function readProfileCatalog() {
+    const target = await defaultValidationTarget();
+    let entries: { id: string; displayName: string; enabled: boolean }[] = [];
+    try {
+      entries = (await bb.sdk.providers.catalog()).filter((p) => p.enabled);
+    } catch {
+      try {
+        entries = (await bb.sdk.providers.list()).map((p) => ({ id: p.id, displayName: p.displayName ?? p.id, enabled: true }));
+      } catch {
+        entries = [];
+      }
+    }
+    let permissionCeiling: PermissionMode | null = null;
+    const providers = await Promise.all(
+      entries.map(async (entry) => {
+        try {
+          const res = await bb.sdk.providers.models({ ...target, providerId: entry.id, preferCached: true, signal: AbortSignal.timeout(8_000) });
+          if (res.permissionCeiling) permissionCeiling = res.permissionCeiling;
+          const info = res.providers.find((p) => p.id === entry.id);
+          const permissionModes = (info?.capabilities?.permissionModes ?? []) as PermissionMode[];
+          const models = res.models
+            .filter((m) => !m.routeProviderId || m.routeProviderId === entry.id || m.id.startsWith(`${m.routeProviderId}/`))
+            .map((m) => {
+              const cacheOpt = cachePolicyOption(m);
+              return {
+                id: m.id,
+                model: m.model,
+                displayName: m.displayName || m.model,
+                isDefault: m.isDefault,
+                reasoningDiscovery: m.reasoningDiscovery,
+                defaultReasoningEffort: m.defaultReasoningEffort,
+                supportedReasoningEfforts: m.supportedReasoningEfforts.map((r) => r.reasoningEffort),
+                cachePolicyOption: cacheOpt ? { id: cacheOpt.id, label: cacheOpt.label, values: cacheOpt.values.map((v) => v.id) } : null,
+                readOnlySupported: readOnlyOption(info ?? { capabilities: { permissionModes } }, m) !== null,
+              };
+            });
+          return {
+            id: entry.id,
+            displayName: info?.displayName ?? entry.displayName,
+            available: !!info?.available && !res.modelLoadError,
+            permissionModes,
+            models,
+            error: res.modelLoadError ? `${res.modelLoadError.code}${res.modelLoadError.detail ? `: ${res.modelLoadError.detail}` : ""}` : null,
+          };
+        } catch (e) {
+          return { id: entry.id, displayName: entry.displayName, available: false, permissionModes: [] as PermissionMode[], models: [], error: errText(e) };
+        }
+      }),
+    );
+    return { providers, permissionCeiling };
+  }
+
+  function resolveSpawnProfile(args: { profile?: string; job?: string; plan?: string; title?: string }): { profile: AgentProfile | null; job: string | null } {
+    if (args.profile && args.job) throw new EngineError("invalid", "give either profile or job, not both");
+    let profileName = args.profile?.trim() || null;
+    let jobName = args.job?.trim() || null;
+    if (!profileName && !jobName && args.plan && args.title) {
+      const spec = engine.planThreadSpec(args.plan, args.title);
+      if (spec?.profile) profileName = spec.profile;
+      else if (spec?.job) jobName = spec.job;
+    }
+    if (profileName) {
+      const found = engine.profile(profileName);
+      if (!found) throw new EngineError("not_found", `unknown profile ${profileName}`);
+      return { profile: found, job: null };
+    }
+    if (jobName) {
+      const found = engine.profileForJob(jobName);
+      if (!found) throw new EngineError("not_found", `no profile mapped for job ${jobName}`);
+      return { profile: found, job: jobName.toLowerCase() };
+    }
+    return { profile: null, job: null };
+  }
+
+  bb.agents.registerTool({
+    name: "orch_profiles",
+    description: "View agent profiles and job-type mappings (CoS and leads). CoS only: create, update or delete profiles and set or remove job-type mappings. Profiles are validated against the provider catalog before saving; cache policy is passed only to providers that advertise a cache policy session option.",
+    presentation: { label: { pending: "Managing agent profiles", completed: "Managed agent profiles" } },
+    parameters: z.object({
+      action: z.enum(["list", "set_profile", "delete_profile", "set_job", "unset_job"]).default("list"),
+      name: z.string().min(1).max(40).optional().describe("Profile name (for set_profile / delete_profile)"),
+      provider: z.string().min(1).max(100).optional().describe("Provider id (for set_profile)"),
+      model: z.string().min(1).max(160).optional().describe("Model id (for set_profile)"),
+      reasoning: z.string().max(40).nullable().optional().describe("Reasoning effort (for set_profile; omit or null for model default)"),
+      permission_mode: z.enum(THREAD_PERMISSION_MODES).nullable().optional().describe("Optional permission mode (for set_profile)"),
+      cache_policy: z.string().max(64).nullable().optional().describe("Optional cache policy, passed only when the provider advertises support (for set_profile)"),
+      read_only: z.boolean().optional().describe("Require read-only mode or tool restriction; refused if the provider offers none (for set_profile)"),
+      job: z.string().min(1).max(40).optional().describe("Job type name (for set_job / unset_job)"),
+      profile: z.string().min(1).max(40).optional().describe("Profile name (for set_job)"),
+      history_limit: z.number().int().min(0).max(50).optional().describe("History entries to include in list (default 10)"),
+    }),
+    execute: async (p, { threadId }) => {
+      try {
+        const a = caller(threadId);
+        const action = p.action ?? "list";
+        if (action === "list") {
+          if (a.role !== "cos" && a.role !== "lead") throw new EngineError("forbidden", "only the CoS or a lead lists profiles");
+          const catalog = await readProfileCatalog();
+          const supporting = catalog.providers
+            .filter((pr) => pr.models.some((m) => m.cachePolicyOption !== null))
+            .map((pr) => pr.id);
+          const cacheNote = supporting.length
+            ? `${supporting.join(", ")} advertise a cache policy option; other providers omit it.`
+            : "none of the currently available providers advertise a cache policy option; any set cache policy is omitted at spawn.";
+          return ok(formatProfilesSummary(engine.profiles(), engine.jobMappings(), engine.profileHistory(p.history_limit ?? 10), cacheNote));
+        }
+        if (a.role !== "cos") throw new EngineError("forbidden", "only the CoS changes profiles and job mappings");
+        if (action === "set_profile") {
+          if (!p.name || !p.provider || !p.model) throw new EngineError("invalid", "set_profile needs name, provider and model");
+          const { clean, warnings } = await validateProfileForSave({
+            name: p.name,
+            provider: p.provider,
+            model: p.model,
+            reasoning: p.reasoning ?? null,
+            permissionMode: p.permission_mode ?? null,
+            cachePolicy: p.cache_policy ?? null,
+            readOnly: Boolean(p.read_only),
+          });
+          const saved = engine.saveProfile(clean, a.address);
+          const note = warnings.length ? ` Note: ${warnings.join("; ")}.` : "";
+          return ok(`Saved profile ${saved.name} (${saved.provider}/${saved.model}${saved.reasoning ? `, effort=${saved.reasoning}` : ""}${saved.permissionMode ? `, permission=${saved.permissionMode}` : ""}${saved.readOnly ? ", read-only" : ""}${saved.cachePolicy ? `, cache=${saved.cachePolicy}` : ""}).${note}`);
+        }
+        if (action === "delete_profile") {
+          if (!p.name) throw new EngineError("invalid", "delete_profile needs name");
+          const gone = engine.deleteProfile(p.name, a.address);
+          return ok(`Deleted profile ${gone.name}.`);
+        }
+        if (action === "set_job") {
+          if (!p.job || !p.profile) throw new EngineError("invalid", "set_job needs job and profile");
+          const m = engine.setJobMapping(p.job, p.profile, a.address);
+          return ok(`Mapped job ${m.job} -> ${m.profile}.`);
+        }
+        if (!p.job) throw new EngineError("invalid", "unset_job needs job");
+        const gone = engine.deleteJobMapping(p.job, a.address);
+        return ok(`Removed job mapping ${gone.job} (was ${gone.profile}).`);
+      } catch (e) {
+        return fail(errText(e));
+      }
+    },
+  });
+
+  bb.agents.registerTool({
+    name: "orch_wake_rules",
+    description: "CoS tool: read wake urgency rules, fixed always-high kinds, open proposals and history (action=\"list\"), or propose a change to a configurable message kind tier or low-urgency window length for the owner to review on the Wake rules page (action=\"propose\"). Always-high kinds cannot be changed.",
+    presentation: { label: { pending: "Checking wake rules", completed: "Checked wake rules" } },
+    parameters: z.object({
+      action: z.enum(["list", "propose"]).default("list"),
+      target: z.string().min(1).max(64).optional().describe("Configurable kind id or low_window_minutes (for propose)"),
+      value: z.string().min(1).max(32).optional().describe("Proposed tier (high/low) or window minutes (for propose)"),
+      reason: z.string().min(1).max(400).optional().describe("Why this change should be made (for propose)"),
+      history_limit: z.number().int().min(0).max(50).optional().describe("History entries to include in list (default 10)"),
+    }),
+    execute: (p, { threadId }) =>
+      run(threadId, (a) => {
+        if (a.role !== "cos") throw new EngineError("forbidden", "only the CoS reads or proposes wake rule changes");
+        const action = p.action ?? "list";
+        if (action === "list") {
+          return formatWakeRulesSummary(
+            engine.wakeRules(),
+            engine.wakeRuleProposals(false),
+            engine.wakeRuleHistory(p.history_limit ?? 10),
+          );
+        }
+        if (!p.target || !p.value || !p.reason) throw new EngineError("invalid", "propose needs target, value and reason");
+        const prop = engine.proposeWakeRuleChange(p.target, p.value, p.reason, a.address);
+        return `Proposed ${prop.id}: ${prop.target} -> ${prop.proposedValue}. The owner can apply or dismiss it on the Wake rules page.`;
+      }),
+  });
+
   type WorkerChoice = Parameters<typeof threadSelection>[2];
 
   function workerStartSettings(choice: WorkerChoice) {
@@ -1123,7 +1457,25 @@ export default async function plugin(bb: BbPluginApi) {
     return { settings, permissionMode: threadPermissionMode(cfg.threadPermissionMode, cfg.threadPermissionProviders, choice, settings) };
   }
 
-  function selectThread(target: Parameters<typeof threadSelection>[1], choice: WorkerChoice, allowDefaultFallback = false, start = workerStartSettings(choice)) {
+  function selectThread(
+    target: Parameters<typeof threadSelection>[1],
+    choice: WorkerChoice,
+    allowDefaultFallback = false,
+    start = workerStartSettings(choice),
+    profile: AgentProfile | null = null,
+  ) {
+    if (profile) {
+      const effectiveChoice = {
+        provider: choice.provider ?? profile.provider,
+        model: choice.model ?? (choice.provider && choice.provider !== profile.provider ? undefined : profile.model),
+        reasoning: choice.reasoning ?? (choice.provider && choice.provider !== profile.provider ? undefined : profile.reasoning),
+      };
+      const fallbackPerm = profile.permissionMode ? undefined : workerStartSettings(effectiveChoice).permissionMode;
+      return profileSelection(bb.sdk.providers, target, profile, choice, {
+        warn: (m) => bb.log.warn(m),
+        permissionMode: fallbackPerm,
+      });
+    }
     return threadSelection(bb.sdk.providers, target, choice, start.settings, {
       defaults: allowDefaultFallback ? {} : undefined,
       warn: (m) => bb.log.warn(m),
@@ -1131,12 +1483,127 @@ export default async function plugin(bb: BbPluginApi) {
     });
   }
 
+  // Read once at start, never per create: the version call can wait on bb's npm lookup, which bb bounds at 5 s.
+  const keyedCore: Promise<boolean> = Promise.resolve()
+    .then(() => (bb.sdk as unknown as { system: { version(): Promise<unknown> } }).system.version())
+    .then(threadCreateIdempotency, (e: unknown) => (bb.log.warn(`system version: ${errText(e)}`), false));
+  type SpawnArgs = Parameters<typeof bb.sdk.threads.spawn>[0];
+  let intentStop = new AbortController();
+  const finishers: Record<IntentKind, (it: SpawnIntent, t: CreatedThread) => Promise<string>> = {
+    plan: async (it, t) => {
+      const c = it.context as { project: string; plan: string; leadThreadId: string; scopeTask: string | null; scopeName: string | null; selectionNote?: string };
+      engine.confirmSpawn(it.slot!, t.id);
+      const parent = engine.agentByAddress(it.lead!)?.threadId ?? c.leadThreadId;
+      if (parent !== c.leadThreadId) await bb.sdk.threads.update({ threadId: t.id, parentThreadId: parent }).catch((e: unknown) => bb.log.warn(`spawn: re-parent ${t.id} under ${parent}: ${errText(e)}`));
+      const reg = engine.agentByThread(t.id) ?? engine.register(t.id, "thread", c.project, parent, null, Number(it.address.split(":")[2]));
+      engine.setEnvironment(t.id, t.environmentId ?? null);
+      await bb.sdk.threads.updatePluginMetadata({ threadId: t.id, set: { address: reg.address, role: reg.role } });
+      void flush();
+      void placeSections();
+      return `Started ${reg.address} (${t.id}${reg.mon ? `, ${reg.mon}` : ""}) from ${c.plan}${c.scopeTask ? `, the scoping thread for task ${c.scopeTask} ${JSON.stringify(c.scopeName)}` : ""}${c.selectionNote ?? ""}. It reports to you; a report, a question, a failure or a prompt it waits on wakes you, and each finished turn is an INFO line in your next digest.`;
+    },
+    start: async (it, t) => {
+      const c = it.context as { role: Role; project: string | null; projectId: string; by: StartedBy; model: string; reasoning: string; folder: string };
+      const fresh = !engine.agentByThread(t.id);
+      const a = engine.agentByThread(t.id) ?? engine.registerStarted(t.id, c.role, c.project, c.by);
+      if (a.role === "lead") engine.ensureProject(a.project!, c.projectId);
+      engine.setEnvironment(t.id, t.environmentId ?? null);
+      await bb.sdk.threads.updatePluginMetadata({ threadId: t.id, set: { address: a.address, role: a.role } });
+      void placeSections();
+      if (fresh) engine.startedNotice(a, c.by, `Thread ${t.id} (${a.mon ? `${a.mon}, ` : ""}${c.model} ${c.reasoning}) in ${c.folder}.`, t.id);
+      return `Started ${a.address} (${t.id}).`;
+    },
+    cli: async (it, t) => {
+      const c = it.context as { role: Role; project: string | null; projectId: string; parent: string | null };
+      const n = c.role === "thread" ? Number(it.address.split(":")[2]) : null;
+      const a = engine.agentByThread(t.id) ?? engine.register(t.id, c.role, c.project, c.parent, null, n);
+      if (a.role === "lead") engine.ensureProject(a.project!, c.projectId);
+      if (a.role === "thread") engine.recordManual(t.id);
+      engine.setEnvironment(t.id, t.environmentId ?? null);
+      await bb.sdk.threads.updatePluginMetadata({ threadId: t.id, set: { address: a.address } });
+      return `${t.id} is ${a.address}`;
+    },
+    handoff: async (it, t) => {
+      const c = it.context as { from: string; note: string; providers: { from: string | null; to: string | null }; leadThreadId: string; provider: string };
+      let succ = engine.agentByThread(t.id);
+      if (!succ) {
+        try {
+          succ = engine.takeOver(c.from, t.id, c.note, c.providers);
+        } catch (e) {
+          await bb.sdk.threads.stop({ threadId: t.id }).catch((x: unknown) => bb.log.warn(`handoff: stop orphan ${t.id}: ${errText(x)}`));
+          throw new EngineError("bad_state", `the handoff didn't complete: ${errText(e)} (the new thread ${t.id} was stopped; ${it.address} is unchanged)`);
+        }
+      }
+      const parent = engine.agentByAddress(it.lead!)?.threadId ?? c.leadThreadId;
+      await bb.sdk.threads.update({ threadId: t.id, parentThreadId: parent, parentNotifications: "stuck" } as Parameters<typeof bb.sdk.threads.update>[0]);
+      await bb.sdk.threads.updatePluginMetadata({ threadId: t.id, set: { address: succ.address, role: succ.role } });
+      await bb.sdk.threads.stop({ threadId: c.from }).catch((e: unknown) => bb.log.warn(`handoff: stop ${c.from}: ${errText(e)}`));
+      // Hidden at once, not archived: it shares the successor's worktree, and resolving the successor archives both.
+      const hidden = await bb.sdk.threads
+        .update({ threadId: c.from, visibility: "hidden" } as Parameters<typeof bb.sdk.threads.update>[0])
+        .then(() => true)
+        .catch((e: unknown) => (bb.log.warn(`handoff: hide ${c.from}: ${errText(e)}`), false));
+      void flush();
+      return `${it.address} is now ${t.id} on ${c.provider}; ${c.from} is stopped${hidden ? " and hidden" : " (not hidden: see the log)"}. Resolving ${it.address} archives both.`;
+    },
+    move: async (it, t) => {
+      const c = it.context as { from: string };
+      if (!engine.moveOf(c.from)?.to) engine.moveSpawned(c.from, t.id, "sent");
+      return `The new thread for ${it.address} is ${t.id}.`;
+    },
+  };
+  const intents = new IntentRunner({
+    engine,
+    now: () => Date.now(),
+    sleep: (ms) => sleep(ms, intentStop.signal),
+    stopped: () => intentStop.signal.aborted,
+    create: (body, key) => bb.sdk.threads.spawn({ ...body, idempotencyKey: key } as unknown as SpawnArgs) as unknown as Promise<CreatedThread>,
+    byKey: (key) => (bb.sdk.threads as unknown as { experimental_getByIdempotencyKey(a: { idempotencyKey: string }): Promise<CreatedThread> }).experimental_getByIdempotencyKey({ idempotencyKey: key }),
+    get: (threadId) => threadInfo(threadId) as unknown as Promise<CreatedThread>,
+    queued: (threadId) => bb.sdk.threads.queuedMessages.list({ threadId }),
+    sendFirst: async (threadId, body) => {
+      const execution = Object.fromEntries(["model", "reasoningLevel", "permissionMode"].filter((k) => body[k] !== undefined).map((k) => [k, body[k]]));
+      await bb.sdk.threads.send({ threadId, mode: "start", input: [{ type: "text", text: String(body.prompt), mentions: [] }], ...execution } as Parameters<typeof bb.sdk.threads.send>[0]);
+    },
+    finish: async (it, t) => {
+      const note = await finishers[it.kind](it, t);
+      // bb's status events for it came while it had no role yet
+      if (t.status && engine.agentByThread(t.id)?.status === "unknown") engine.setStatus(t.id, t.status);
+      return note;
+    },
+    log: (m) => bb.log.warn(m),
+  });
+  bb.background.service("spawn-intents", {
+    async start(signal) {
+      if (signal.aborted) return;
+      intentStop = new AbortController();
+      signal.addEventListener("abort", () => (intentStop.abort(), intents.stop()), { once: true });
+      if (await keyedCore) intents.resumeAll();
+      else
+        for (const it of engine.pendingIntents()) {
+          const mins = Math.round((Date.now() - it.createdAt) / 60_000);
+          const escape = it.lead?.startsWith("lead:") ? `orch_resolve(to="${it.address}") frees its plan slot` : `\`bb orchestrator intent abandon ${it.address}\` frees it`;
+          engine.intentNotice(it.lead ?? "cos", `intent-held:${it.key}`, `The start of ${it.address} (${mins} min old) is held: this bb no longer offers create idempotency, so it can't be retried or checked safely. It settles on its own once a bb that offers it is back. To settle it by hand, ${escape}; then check bb for a stray thread from it.`);
+        }
+      await sleep(2 ** 31 - 1, signal);
+    },
+  });
+
+  async function intentReply(r: IntentResult, address: string, told = "you get a message"): Promise<{ done: boolean; text: string }> {
+    if (r.state === "done") return { done: true, text: r.note };
+    if (r.state === "pending") return { done: false, text: `The start of ${address} is pending: bb hasn't confirmed it yet. It is retried on its own, and ${told} when it settles. Don't start it again: a repeat takes another slot.` };
+    throw new EngineError("bad_state", r.note);
+  }
+  const plainSpawn = (body: SpawnArgs) => bb.sdk.threads.spawn(body);
+
   bb.agents.registerTool({
     name: "orch_spawn_thread",
     description: `Lead only: start one thread of a plan card ${O.name} approved (its go option). Each gets its own new worktree, you as its bb parent, and the orchestrator role. Refused without an approved plan, past the plan's thread count, or while the project is on hold. With scope_task it is that scoping task's scoping thread: its brief says so (read-only investigation; questions and findings to you), and orch_forward files its questions under the task. The provider defaults to threadProvider, else claude-code.`,
     presentation: { label: { pending: "Starting a thread", completed: "Started a thread" } },
     parameters: z.object({
       provider: z.string().min(1).max(100).optional().describe("Provider id; unavailable selections are refused"),
+      profile: z.string().min(1).max(40).optional().describe("Agent profile name (explicit provider/model/reasoning override profile fields)"),
+      job: z.string().min(1).max(40).optional().describe("Job type mapped to an agent profile (mutually exclusive with profile)"),
       plan: z.string().describe("The approved plan card's decision id (d-…)"),
       title: z.string().min(1).max(80),
       prompt: z.string().min(1).max(20000).describe("The thread's brief: goal, scope, constraints, done criteria"),
@@ -1152,7 +1619,10 @@ export default async function plugin(bb: BbPluginApi) {
         const a = caller(threadId);
         const task = p.scope_task ? engine.resolveTask(a, p.scope_task) : null;
         const prompt = task ? `${p.prompt.trimEnd()}\n\n${scopingThreadStart(a.project!, task, O.Name, a.address)}\n` : p.prompt;
-        token = engine.reserveSpawn(a, p.plan, task?.id ?? null, { title: p.title, prompt });
+        const resolved = resolveSpawnProfile({ profile: p.profile, job: p.job, plan: p.plan, title: p.title });
+        const keyed = await keyedCore;
+        if (!keyed) token = engine.reserveSpawn(a, p.plan, task?.id ?? null, { title: p.title, prompt });
+        else engine.checkPlanSlot(a, p.plan, { title: p.title, prompt });
         const lead = await threadInfo(a.threadId);
         engine.ensureProject(a.project!, lead.projectId);
         const leadEnv = lead.environmentId ? ((await bb.sdk.environments.get({ environmentId: lead.environmentId })) as unknown as { hostId?: string | null }) : null;
@@ -1160,7 +1630,7 @@ export default async function plugin(bb: BbPluginApi) {
         if (!hostId) throw new EngineError("bad_state", "can't tell which machine the lead runs on");
         const requestedRepo = p.repo;
         const { projectId, selection } = requestedRepo === undefined
-          ? { projectId: lead.projectId, selection: await selectThread({ hostId, projectId: lead.projectId }, p, true) }
+          ? { projectId: lead.projectId, selection: await selectThread({ hostId, projectId: lead.projectId }, p, true, undefined, resolved.profile) }
           : await oneAtATime(async () => {
               const target = await workerRepoTarget(a.project!, requestedRepo, hostId);
               if (p.base_branch) {
@@ -1169,11 +1639,12 @@ export default async function plugin(bb: BbPluginApi) {
                 if (branch === "invalid") throw new EngineError("invalid", `invalid base branch ${JSON.stringify(p.base_branch)}`);
                 if (branch === "missing") throw new EngineError("bad_state", `base branch ${JSON.stringify(p.base_branch)} does not exist in ${target.path}`);
               }
-              const selection = await selectThread(target.projectId ? { hostId, projectId: target.projectId } : { hostId }, p, true);
+              const selection = await selectThread(target.projectId ? { hostId, projectId: target.projectId } : { hostId }, p, true, undefined, resolved.profile);
               const projectId = target.projectId ?? (await createBbProject(target.path, hostId)).projectId;
               return { projectId, selection };
             });
-        const t = await bb.sdk.threads.spawn({
+        const selectionNote = formatSpawnSelectionNote(resolved, selection);
+        const body = {
           projectId,
           environment: { type: "host", hostId, workspace: { type: "managed-worktree", baseBranch: p.base_branch ? { kind: "named", name: p.base_branch } : { kind: "default" } } },
           prompt,
@@ -1181,9 +1652,24 @@ export default async function plugin(bb: BbPluginApi) {
           ...selection,
           parentThreadId: a.threadId,
           parentNotifications: "stuck",
-          pluginMetadata: { role: "thread", project: a.project, plan: p.plan, ...(task ? { scope_task: task.id } : {}) },
-        } as Parameters<typeof bb.sdk.threads.spawn>[0]);
-        engine.confirmSpawn(token, t.id);
+          pluginMetadata: {
+            role: "thread",
+            project: a.project,
+            plan: p.plan,
+            ...(task ? { scope_task: task.id } : {}),
+            ...spawnProfileMetadata(resolved),
+          },
+        } as SpawnArgs;
+        if (keyed) {
+          const it = engine.intentForPlan(a, p.plan, task?.id ?? null, { title: p.title, prompt }, {
+            key: intentKey,
+            body,
+            context: { project: a.project, plan: p.plan, leadThreadId: a.threadId, scopeTask: task?.id ?? null, scopeName: task?.name ?? null, selectionNote },
+          });
+          return ok((await intentReply(await intents.run(it.key, true), it.address)).text);
+        }
+        const t = await plainSpawn(body);
+        engine.confirmSpawn(token!, t.id);
         token = null;
         const parent = engine.agentByThread(a.threadId) ? a.threadId : (engine.successorOf(a.threadId)?.threadId ?? a.threadId);
         if (parent !== a.threadId) await bb.sdk.threads.update({ threadId: t.id, parentThreadId: parent }).catch((e: unknown) => bb.log.warn(`spawn: re-parent ${t.id} under ${parent}: ${errText(e)}`));
@@ -1192,7 +1678,7 @@ export default async function plugin(bb: BbPluginApi) {
         await bb.sdk.threads.updatePluginMetadata({ threadId: t.id, set: { address: reg.address, role: reg.role } });
         void flush();
         void placeSections();
-        return ok(`Started ${reg.address} (${t.id}${reg.mon ? `, ${reg.mon}` : ""}) from ${p.plan}${task ? `, the scoping thread for task ${task.id} ${JSON.stringify(task.name)}` : ""}. It reports to you; a report, a question, a failure or a prompt it waits on wakes you, and each finished turn is an INFO line in your next digest.`);
+        return ok(`Started ${reg.address} (${t.id}${reg.mon ? `, ${reg.mon}` : ""}) from ${p.plan}${task ? `, the scoping thread for task ${task.id} ${JSON.stringify(task.name)}` : ""}${selectionNote}. It reports to you; a report, a question, a failure or a prompt it waits on wakes you, and each finished turn is an INFO line in your next digest.`);
       } catch (e) {
         if (token) {
           const child = await spawnedAnyway(threadId, p.plan, p.title).catch(() => null);
@@ -1217,29 +1703,74 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   const gitCall = (method: string, input: Record<string, string | number>) => bb.sdk.plugins.callRpc({ pluginId: "bb--git", method, input, outputSchema: z.any() });
+  const localHostId = async () =>
+    ((await Promise.resolve(bb.sdk.system?.config?.()).catch(() => null)) as { primaryHostId?: string | null } | null)?.primaryHostId ?? null;
   async function worktreeOf(environmentId: string | null, archivedAt: number | null = null): Promise<Verdict> {
     // Nothing to lose when there is no worktree or bb already archived the thread; a refusal here could never clear.
     if (!environmentId) return { clean: true, inBase: false, why: "it has no worktree" };
     if (archivedAt) return { clean: true, inBase: false, why: "bb already archived it" };
     try {
-      await gitCall("refresh", { environmentId });
-      const env = (await bb.sdk.environments.get({ environmentId })) as unknown as { mergeBaseBranch?: string | null };
-      let base = (await gitCall("workspaceStatus", { environmentId, ...(env.mergeBaseBranch ? { mergeBaseBranch: env.mergeBaseBranch } : {}) })) as WorkspaceRead;
-      if (base.outcome === "available" && "workspace" in base && !base.workspace.mergeBase) {
-        base = (await gitCall("workspaceStatus", { environmentId, mergeBaseBranch: base.workspace.branch.defaultBranch })) as WorkspaceRead;
+      const env = (await bb.sdk.environments.get({ environmentId }).catch((e: unknown) => {
+        if (isEnvironmentGoneError(e)) return null;
+        throw e;
+      })) as unknown as { mergeBaseBranch?: string | null; path?: string | null; hostId?: string | null; status?: string; lifecycle?: { phase?: string } } | null;
+      if (!env) return { clean: true, inBase: false, why: WORKTREE_GONE_WHY };
+      const onThisHost = !!env.hostId && env.hostId === (await localHostId());
+      const read = async (mergeBaseBranch?: string | null) => (await gitCall("workspaceStatus", { environmentId, ...(mergeBaseBranch ? { mergeBaseBranch } : {}) })) as WorkspaceRead;
+      // Corroborate local path_not_found with existsSync so a missing mount or stale read never drops an existing worktree.
+      const goneVerdict = (r: WorkspaceRead | null): Verdict | null => {
+        if (!isWorktreeGone(r)) return null;
+        if (onThisHost && env.path && existsSync(env.path)) {
+          return { clean: false, kind: "unread", why: `its git status reported its worktree missing, but ${env.path} still exists` };
+        }
+        return { clean: true, inBase: false, why: WORKTREE_GONE_WHY };
+      };
+      if (isEnvironmentDestroyed(env)) {
+        if (!env.path) return { clean: true, inBase: false, why: WORKTREE_GONE_WHY };
+        if (onThisHost) {
+          return existsSync(env.path)
+            ? { clean: false, kind: "unread", why: `its environment is destroyed but its worktree is still at ${env.path}` }
+            : { clean: true, inBase: false, why: WORKTREE_GONE_WHY };
+        }
+        await gitCall("refresh", { environmentId }).catch(() => {});
+        const r = await read().catch(() => null);
+        return isWorktreeGone(r)
+          ? { clean: true, inBase: false, why: WORKTREE_GONE_WHY }
+          : { clean: false, kind: "unread", why: `its environment is destroyed but its worktree is still at ${env.path}` };
       }
+      await gitCall("refresh", { environmentId });
       // bb lists at most 1000 remote branches, so the base's and the branch's copies are looked up by name.
       const listed = async (query?: string) => ((await gitCall("branches", { environmentId, limit: 1000, ...(query ? { query } : {}) })) as { remoteBranches?: string[] }).remoteBranches ?? [];
-      const baseName = baseBranchOf(base);
-      let remotes = [...new Set([...(await listed()), ...(baseName ? await listed(baseName) : [])])];
-      // Against origin's base, never a stale local one; no fetch, which would write refs in a checkout other agents share.
-      const upstream = remoteBase(base, remotes);
-      if (upstream) base = (await gitCall("workspaceStatus", { environmentId, mergeBaseBranch: upstream })) as WorkspaceRead;
+      let remotes = await listed();
+      let base: WorkspaceRead;
+      let baseUnread: string | null = null;
+      try {
+        base = await read(env.mergeBaseBranch);
+        const g1 = goneVerdict(base);
+        if (g1) return g1;
+        if (base.outcome === "available" && "workspace" in base && !base.workspace.mergeBase) base = await read(base.workspace.branch.defaultBranch);
+        const g2 = goneVerdict(base);
+        if (g2) return g2;
+        const baseName = baseBranchOf(base);
+        if (baseName) remotes = [...new Set([...remotes, ...(await listed(baseName))])];
+        // Against origin's base, never a stale local one; no fetch, which would write refs in a checkout other agents share.
+        const upstream = remoteBase(base, remotes);
+        if (upstream) base = await read(upstream);
+        const g3 = goneVerdict(base);
+        if (g3) return g3;
+        // bb answers a timed-out base walk as an unavailable read, not a throw
+        if (base.outcome !== "available") throw new Error(unavailable(base));
+      } catch (e) {
+        baseUnread = errText(e);
+        base = await read();
+      }
+      const g4 = goneVerdict(base);
+      if (g4) return g4;
       const branch = base.outcome === "available" && "workspace" in base && base.workspace.checkout.kind === "branch" ? (base.workspace.checkout.branchName ?? null) : null;
       if (branch) remotes = [...new Set([...remotes, ...(await listed(branch))])];
       const remote = remoteBranchFor(branch, remotes);
-      const pushed = remote ? ((await gitCall("workspaceStatus", { environmentId, mergeBaseBranch: remote })) as WorkspaceRead) : null;
-      return worktreeVerdict(base, remotes, pushed);
+      const pushed = remote ? await read(remote) : null;
+      return worktreeVerdict(base, remotes, pushed, baseUnread);
     } catch (e) {
       return { clean: false, kind: "unread", why: `its git status couldn't be read (${errText(e)})` };
     }
@@ -1287,10 +1818,22 @@ export default async function plugin(bb: BbPluginApi) {
       const t = (await bb.sdk.threads.get({ threadId: id }).catch(() => null)) as (ThreadInfo & { archivedAt?: number | null }) | null;
       if (!t || t.archivedAt) continue;
       try {
-        const env = t.environmentId ? ((await bb.sdk.environments.get({ environmentId: t.environmentId })) as unknown as { path?: string | null }) : null;
-        const kept = keepFiles(id, env?.path ?? null);
+        let envMissing = false;
+        const env = t.environmentId
+          ? ((await bb.sdk.environments.get({ environmentId: t.environmentId }).catch((e: unknown) => {
+              if (isEnvironmentGoneError(e)) {
+                envMissing = true;
+                return null;
+              }
+              throw e;
+            })) as unknown as { path?: string | null } | null)
+          : null;
+        const kept = envMissing ? "" : keepFiles(id, env?.path ?? null);
         const r = await bb.sdk.threads.archive({ threadId: id });
-        engine.boardAdd("archived", "orchestrator", project, `Archived ${id}`, `bb archived: ${r.archivedThreadIds.join(", ")}. The branch stays.${kept}`, id);
+        const body = envMissing
+          ? `bb archived: ${r.archivedThreadIds.join(", ")}. The branch stays; kept nothing: bb has no record of its environment.`
+          : `bb archived: ${r.archivedThreadIds.join(", ")}. The branch stays.${kept}`;
+        engine.boardAdd("archived", "orchestrator", project, `Archived ${id}`, body, id);
         archived.push(id);
       } catch (e) {
         failed.push(`${id} (${errText(e)})`);
@@ -1305,7 +1848,7 @@ export default async function plugin(bb: BbPluginApi) {
   const RESOLVE_UPDATE = "Post an update with orch_status (update: working_on 1-3 bullets, at, needs): it is the Lead status card on your project. Plain words about the task and what is done; no SHAs, run ids or tool names.";
   bb.agents.registerTool({
     name: "orch_resolve",
-    description: `Lead only: resolve one of your finished threads: retires its role and archives it (with the thread it took over from, if any). Needs a clean worktree: nothing uncommitted (untracked handoff-*.md and report.md at its root don't count; archiving keeps a copy of them and of outputs in the worktree), and its branch in its base branch or pushed; a dirty one is refused with the reason. And its PR merged, its branch merged into its base branch (a local merge counts), its PR closed without merging once it has reported, or ${O.name} has read the thread since its last orch_report, or pass handed_off {pr, owner} when its open PR now belongs to someone else (the project page lists it under Handed off). A thread bb already archived is resolved on its own.`,
+    description: `Lead only: resolve one of your finished threads: retires its role and archives it (with the thread it took over from, if any). Needs a clean worktree: nothing uncommitted (untracked handoff-*.md and report.md at its root don't count; archiving keeps a copy of them and of outputs in the worktree), and its branch in its base branch or pushed; a dirty one is refused with the reason. And its PR merged, its branch merged into its base branch (a local merge counts), its PR closed without merging once it has reported, or ${O.name} has read the thread since its last orch_report, or pass handed_off {pr, owner} when its open PR now belongs to someone else (the project page lists it under Handed off). A thread bb already archived is resolved on its own. A thread bb has no record of (its start failed) that never reported is resolved once its role is 15 minutes old, and its plan slot is freed.`,
     presentation: { label: { pending: "Resolving a thread", completed: "Resolved a thread" } },
     parameters: z.object({
       to: z.string().describe("thread:<project>:<n>"),
@@ -1314,10 +1857,28 @@ export default async function plugin(bb: BbPluginApi) {
     execute: async (p, { threadId }) => {
       try {
         const a = caller(threadId);
+        const pending = engine.pendingIntentFor(p.to);
+        if (pending) {
+          if (a.role !== "lead" || !p.to.startsWith(`thread:${a.project}:`)) throw new EngineError("forbidden", "resolve only your own threads");
+          if (await keyedCore) throw new EngineError("bad_state", `${p.to}'s start is still pending; it settles on its own and you get a message when it does`);
+          return ok(engine.resolveHeldIntent(a, pending));
+        }
         const t = engine.agentByAddress(p.to);
-        if (!t) return ok(engine.resolve(a, p.to, { holder: null, prMerged: false, lastReadAt: null }));
+        const goneFromBb = (id: string) => threadInfo(id).then(() => false, (e: unknown) => {
+          if (isThreadGone(e)) return true;
+          throw e;
+        });
+        if (!t) {
+          const m = engine.missingHolder(p.to);
+          if (m && (await goneFromBb(m.threadId))) return ok(`${engine.resolveGone(a, m)} ${RESOLVE_UPDATE}`);
+          return ok(engine.resolve(a, p.to, { holder: null, prMerged: false, lastReadAt: null }));
+        }
         if (t.role !== "thread" || t.project !== a.project) throw new EngineError("forbidden", "resolve only your own threads");
-        const th = await threadInfo(t.threadId);
+        const th = await threadInfo(t.threadId).catch((e: unknown) => {
+          if (isThreadGone(e)) return null;
+          throw e;
+        });
+        if (!th) return ok(`${engine.resolveGone(a, t)} ${RESOLVE_UPDATE}`);
         let merged = false;
         let closed = false;
         if (th.environmentId) {
@@ -1373,17 +1934,24 @@ export default async function plugin(bb: BbPluginApi) {
         const task = engine.scopingTaskOfThread(t.threadId);
         const takeover = `You take over ${p.to} (from thread ${t.threadId}) in this worktree. Read ${file} first: it says what is done, how to test, and what to do next. You are ${p.to} in ${ownerWords(cfg.ownerName).name}'s orchestrator; your lead is lead:${a.project}.`;
         // Spawned without a parent so the auto-register for a lead's new child doesn't take it; the parent is set below.
-        const n = await bb.sdk.threads.spawn({
+        const body = {
           projectId: th.projectId,
           environment: { type: "reuse", environmentId: th.environmentId },
           prompt: task ? `${takeover}\n\n${scopingThreadStart(a.project!, task, ownerWords(cfg.ownerName).Name, a.address)}\n` : takeover,
           title: `${th.title ?? p.to} (${p.provider})`,
           ...selection,
           pluginMetadata: { role: "thread", project: a.project, successorOf: t.threadId },
-        } as Parameters<typeof bb.sdk.threads.spawn>[0]);
+        } as SpawnArgs;
+        const note = `${p.provider}${p.model ? ` ${p.model}` : ""}; ${file}`;
+        const providers = { from: (th as { providerId?: string }).providerId ?? null, to: p.provider };
+        if (await keyedCore) {
+          const it = engine.intentBegin({ key: intentKey(p.to), kind: "handoff", body, address: p.to, slot: null, lead: a.address, context: { from: t.threadId, note, providers, leadThreadId: a.threadId, provider: p.provider } });
+          return ok((await intentReply(await intents.run(it.key, true), p.to)).text);
+        }
+        const n = await plainSpawn(body);
         let succ: Agent;
         try {
-          succ = engine.takeOver(t.threadId, n.id, `${p.provider}${p.model ? ` ${p.model}` : ""}; ${file}`, { from: (th as { providerId?: string }).providerId ?? null, to: p.provider });
+          succ = engine.takeOver(t.threadId, n.id, note, providers);
         } catch (e) {
           await bb.sdk.threads.stop({ threadId: n.id }).catch((x: unknown) => bb.log.warn(`handoff: stop orphan ${n.id}: ${errText(x)}`));
           throw new Error(`${errText(e)} (the new thread ${n.id} was stopped; ${p.to} is unchanged)`);
@@ -1420,7 +1988,8 @@ export default async function plugin(bb: BbPluginApi) {
   async function resumePush(): Promise<void> {
     if (!pushBlocked) return;
     pushBlocked = false;
-    await Promise.resolve().then(() => bb.storage.kv.delete(PUSH_PAUSED)).catch((e: unknown) => bb.log.warn(`push: lift the pause: ${errText(e)}`));
+    await Promise.resolve().then(() => bb.storage.kv.delete(PUSH_PAUSED)).catch(logUnlessDisposed("push: lift the pause"));
+    if (disposed) return;
     engine.boardAdd("notice", "orchestrator", null, "Needs-you push resumed", "pushNeedsYou was switched back on. It pauses again if mobile push is on.", null);
   }
   /** A thread bb no longer has is refused before anything is sent, so that one goes again without it. */
@@ -1444,6 +2013,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (!cfg.pushNeedsYou || pushBlocked) return bb.log.info(`push ${d.id}: off (${pushBlocked ? "paused" : "setting"})`);
     try {
       const ps = (await bb.sdk.plugins.getSettings({ pluginId: "push-notifications" })) as unknown as { values?: { mobileEnabled?: boolean } };
+      if (disposed) return;
       if (ps.values?.mobileEnabled !== false) {
         pausePush("Needs-you push is paused: mobile push is on", "The orchestrator never sends a phone notification. Turn mobile push off, then switch pushNeedsYou off and on again (or reload the plugin).", null, false);
         return;
@@ -1453,10 +2023,11 @@ export default async function plugin(bb: BbPluginApi) {
         { title: `Needs you: ${d.ask?.title ?? d.request.title}`, body: `${d.project ? `${d.project} · ` : ""}${d.ask?.question ?? d.request.question}`.slice(0, 180) },
         engine.agentByAddress(d.request.by.address)?.threadId ?? d.request.by.thread ?? null,
       );
+      if (disposed) return;
       bb.log.info(`push ${d.id}: reached ${JSON.stringify(res.channels)}`);
       if (res.channels.includes("mobile")) pausePush("Needs-you push reached a phone; paused", "Mobile push must be off. Paused (also across reloads) until pushNeedsYou is switched off and on again.", d.id, true);
     } catch (e) {
-      bb.log.warn(`push ${d.id}: ${errText(e)}`);
+      logUnlessDisposed(`push ${d.id}`)(e);
     }
   }
 
@@ -1464,6 +2035,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (!cfg.pushNeedsYou || pushBlocked) return bb.log.info(`push ${d.id}: off (${pushBlocked ? "paused" : "setting"})`);
     try {
       const ps = (await bb.sdk.plugins.getSettings({ pluginId: "push-notifications" })) as unknown as { values?: { mobileEnabled?: boolean } };
+      if (disposed) return;
       if (ps.values?.mobileEnabled !== false) {
         pushBlocked = true;
         engine.boardAdd("notice", "orchestrator", null, "Needs-you push is paused: mobile push is on", "The orchestrator never sends a phone notification. Turn mobile push off (or pushNeedsYou off) and reload the plugin.", null);
@@ -1473,13 +2045,14 @@ export default async function plugin(bb: BbPluginApi) {
         { title: `Delivered: ${d.title}`, body: `${d.project ? `${d.project} · ` : ""}${d.rev > 1 ? `rev ${d.rev} · ` : ""}${d.summary}`.slice(0, 180) },
         engine.agentByAddress(d.lead)?.threadId ?? null,
       );
+      if (disposed) return;
       bb.log.info(`push ${d.id}: reached ${JSON.stringify(res.channels)}`);
       if (res.channels.includes("mobile")) {
         pushBlocked = true;
         engine.boardAdd("notice", "orchestrator", null, "Needs-you push reached a phone; paused", "Mobile push must be off. Paused until the plugin reloads.", d.id);
       }
     } catch (e) {
-      bb.log.warn(`push ${d.id}: ${errText(e)}`);
+      logUnlessDisposed(`push ${d.id}`)(e);
     }
   }
 
@@ -1643,7 +2216,7 @@ export default async function plugin(bb: BbPluginApi) {
     name: "orch_status",
     description:
       `Lead only: publish where your project is, drawn as the step bar on its page and a line on Projects. Call it when you start, at each step change and whenever what you wait on changes; after 2 h without one it shows as stale. ` +
-      `A field you leave out keeps its last value; null or [] clears it. waiting_on.kind owner means ${O.name}. ` +
+      `A field you leave out keeps its last value; null or [] clears it. Set steps[].stage = "planning" while planning a step. waiting_on.kind owner means ${O.name}. ` +
       `update (working_on: 1-3 bullets, at, needs) is the Lead status card on your project: include it when a thread finishes and at each milestone; it replaces the last one.`,
     presentation: { label: { pending: "Publishing status", completed: "Published status" } },
     parameters: statusParams,
@@ -1841,13 +2414,15 @@ export default async function plugin(bb: BbPluginApi) {
     const a = threadId ? engine.agentByThread(threadId) : null;
     if (!a) return null;
     if (!engine.settings.batchInbox) return `[orchestrator] Your current inbox (as of ${new Date().toISOString()}):\n${engine.inbox(a).text}`;
-    const delivery = "Batch inbox: a debounced wake carries your unread mail and its cursor. Handle it, then orch_ack(through=<cursor>). Replies do not ack unread. INFO stays quiet unless needs_reply or due. Decision outcomes still use orch_ack(id,outcome). ";
+    const delivery = "Batch inbox: a debounced wake carries your unread mail and its cursor (hidden from the owner's transcript; any owner message stays visible). Handle it, then orch_ack(through=<cursor>). Keep your reply to a wake silent or to one short line (save full replies for the owner's own messages). Replies do not ack unread. INFO stays quiet unless needs_reply or due. Decision outcomes still use orch_ack(id,outcome). After compacting, call orch_inbox(recovery=true) to re-pull fresh state from the DB. ";
     return `[orchestrator] ${delivery}Your current recovery view (not a digest read; as of ${new Date().toISOString()}):\n${engine.inbox(a).text}`;
   });
 
   bb.events.on("thread.created", async ({ thread }) => {
     const parent = (thread as { parentThreadId?: string | null }).parentThreadId ?? null;
     if (!parent || engine.agentByThread(thread.id)) return;
+    // On a keyed core our own creates are registered by their intent, under the role number it reserved.
+    if ((thread as { originPluginId?: string | null }).originPluginId === bb.pluginId && (await keyedCore)) return;
     const lead = engine.agentByThread(parent);
     if (lead?.role !== "lead") return;
     try {
@@ -1862,7 +2437,7 @@ export default async function plugin(bb: BbPluginApi) {
   bb.events.on("thread.active", ({ thread }) => {
     reads.forget(thread.id);
     engine.threadFound(thread.id, "active");
-    if (!engine.agentByThread(thread.id)) return void stopStray(thread.id);
+    if (!engine.agentByThread(thread.id)) return void stopStray(thread.id).catch(logUnlessDisposed("move: stray"));
     engine.setStatus(thread.id, "active");
     void flush();
   });
@@ -1872,9 +2447,10 @@ export default async function plugin(bb: BbPluginApi) {
     reads.forget(thread.id);
     engine.threadFound(thread.id, "idle");
     const a = engine.agentByThread(thread.id);
-    if (!a) return void stopMovedPredecessor(thread.id);
+    if (!a) return void stopMovedPredecessor(thread.id).catch(logUnlessDisposed("move: stop"));
     engine.setStatus(thread.id, "idle");
     void collectXp(thread.id);
+    void checkCompacted(thread.id);
     if (a.role === "thread" && !engine.bbTellsSupervisor(a, bbParent(thread), bbNotify(thread), "turn"))
       engine.notifySupervisor(a, `finished a turn. Last words: ${JSON.stringify((lastAssistantText ?? "").slice(0, 400))}`);
     void flush();
@@ -1916,12 +2492,12 @@ export default async function plugin(bb: BbPluginApi) {
     const row = entry as unknown as { originPluginId?: string | null; content?: unknown[] };
     const ours = engine.batch.queuedOn(entry.threadId).includes(entry.id) || ownInboxNotice(row.originPluginId, row.content);
     engine.dispatched(entry.id);
-    if (!engine.agentByThread(entry.threadId)) void stopStray(entry.threadId, ours ? undefined : (entry as unknown as HeldRow));
+    if (!engine.agentByThread(entry.threadId)) void stopStray(entry.threadId, ours ? undefined : (entry as unknown as HeldRow)).catch(logUnlessDisposed("move: stray"));
   });
   bb.events.on("message.queued", ({ entry }) => {
     if (engine.agentByThread(entry.threadId)) return;
     const to = engine.successorOf(entry.threadId);
-    if (to) void forwardLeftovers(entry.threadId, to.threadId);
+    if (to) void forwardLeftovers(entry.threadId, to.threadId).catch(logUnlessDisposed("move: forward"));
   });
   bb.events.on("message.cancelled", ({ entry }) => engine.cancelled(entry.id));
 
@@ -1934,6 +2510,159 @@ export default async function plugin(bb: BbPluginApi) {
     engine.setStatus(t.threadId, "active");
     await flush();
   }
+
+  const COMPACT_PAGE_LIMIT = 100;
+  const COMPACT_MAX_PAGES = 50;
+  const compactInFlight = new Set<string>();
+  const compactIdleDeferred = new Set<string>();
+  const compactBusy = new Set<string>();
+
+  async function pushRecoveryView(threadId: string, expectedAddress: string): Promise<boolean> {
+    if (disposed) return false;
+    const cur = engine.agentByThread(threadId);
+    if (!cur || cur.address !== expectedAddress || cur.status === "stopped" || cur.status === "archived") return false;
+    if (cur.project && engine.project(cur.project)?.heldAt) return false;
+    const view = engine.inbox(cur).text;
+    const text = `[orchestrator] Context compacted. Fresh recovery view from the DB (as of ${new Date().toISOString()}; not a digest read — call orch_inbox(recovery=true) for expanded history). Keep your reply silent or to one short line unless something needs immediate action:\n${view}`;
+    const res = (await bb.sdk.threads.send({
+      threadId: cur.threadId,
+      mode: "queue-if-active",
+      input: [{ type: "text", text, mentions: [], visibility: "agent-only" }],
+    })) as { delivery?: string; queuedMessage?: { id: string; updatedAt?: number } } | undefined;
+    if (res?.delivery === "queued" && res.queuedMessage && typeof res.queuedMessage.updatedAt === "number") {
+      try {
+        await bb.sdk.threads.queuedMessages?.update?.({
+          threadId: cur.threadId,
+          queuedMessageId: res.queuedMessage.id,
+          expectedUpdatedAt: res.queuedMessage.updatedAt,
+          input: [
+            { type: "text", text: "Orchestrator · recovery view", mentions: [] },
+            { type: "text", text, mentions: [], visibility: "agent-only" },
+          ],
+        });
+      } catch (e) {
+        bb.log.warn(`compact-recovery ${threadId}: queued label update failed (${errText(e).slice(0, 200)})`);
+      }
+    }
+    return true;
+  }
+
+  type CompactEvRow = { seq: number | string; type?: string; createdAt?: number; data?: { item?: { type?: string } } };
+  const isContextCompaction = (r: CompactEvRow) => r.type === "item/completed" && r.data?.item?.type === "contextCompaction";
+
+  function compactionEpisodes(events: readonly { seq: number; kind: "thread" | "item" }[]): number[] {
+    const episodes: number[] = [];
+    let lastKind: "thread" | "item" | null = null;
+    let lastSeqSeen = -1;
+    for (const ev of events) {
+      const sameEpisode: boolean = lastKind !== null && ev.kind !== lastKind && ev.seq - lastSeqSeen <= 10;
+      if (!sameEpisode) episodes.push(ev.seq);
+      lastKind = sameEpisode ? null : ev.kind;
+      lastSeqSeen = ev.seq;
+    }
+    return episodes;
+  }
+
+  async function scanCompactions(
+    threadId: string,
+    after: number | null,
+  ): Promise<{ maxSeq: number; events: { seq: number; kind: "thread" | "item" }[]; foundAny: boolean }> {
+    const events: { seq: number; kind: "thread" | "item" }[] = [];
+    let maxSeq = after ?? 0;
+    let foundAny = false;
+    const eligible = (r: CompactEvRow) => after !== null || (typeof r.createdAt === "number" ? r.createdAt >= loadedAt : true);
+
+    if (after === null) {
+      const [compactedRows, itemRows] = await Promise.all([
+        bb.sdk.threads.events.list({ threadId, types: ["thread/compacted"], order: "desc", limit: "5" } as never) as unknown as Promise<CompactEvRow[]>,
+        bb.sdk.threads.events.list({ threadId, types: ["item/completed"], order: "desc", limit: String(COMPACT_PAGE_LIMIT) } as never) as unknown as Promise<CompactEvRow[]>,
+      ]);
+      for (const r of compactedRows ?? []) {
+        const s = Number(r.seq);
+        foundAny = true;
+        if (s > maxSeq) maxSeq = s;
+        if (r.type === "thread/compacted" && eligible(r)) events.push({ seq: s, kind: "thread" });
+      }
+      for (const r of itemRows ?? []) {
+        const s = Number(r.seq);
+        foundAny = true;
+        if (s > maxSeq) maxSeq = s;
+        if (isContextCompaction(r) && eligible(r)) events.push({ seq: s, kind: "item" });
+      }
+      events.sort((x, y) => x.seq - y.seq);
+      return { maxSeq, events, foundAny };
+    }
+
+    for (const [evType, kind] of [
+      ["thread/compacted", "thread"],
+      ["item/completed", "item"],
+    ] as const) {
+      let cursor = after;
+      for (let page = 0; page < COMPACT_MAX_PAGES; page++) {
+        const rows = (await bb.sdk.threads.events.list({
+          threadId,
+          types: [evType],
+          afterSeq: String(cursor),
+          order: "asc",
+          limit: String(COMPACT_PAGE_LIMIT),
+        } as never)) as unknown as CompactEvRow[];
+        if (!rows?.length) break;
+        let pageMax = cursor;
+        for (const r of rows) {
+          const s = Number(r.seq);
+          foundAny = true;
+          if (s > maxSeq) maxSeq = s;
+          if (s > pageMax) pageMax = s;
+          if (kind === "thread" ? r.type === "thread/compacted" : isContextCompaction(r)) events.push({ seq: s, kind });
+        }
+        if (rows.length < COMPACT_PAGE_LIMIT || pageMax <= cursor) break;
+        cursor = pageMax;
+      }
+    }
+
+    events.sort((x, y) => x.seq - y.seq);
+    return { maxSeq, events, foundAny };
+  }
+
+  const checkCompacted = async (threadId: string): Promise<void> => {
+    if (disposed || !bb.sdk.threads.events?.list) return;
+    if (compactInFlight.has(threadId)) {
+      compactIdleDeferred.add(threadId);
+      return;
+    }
+    if (compactBusy.has(threadId)) return;
+    const startAgent = engine.agentByThread(threadId);
+    if (!startAgent) return;
+    compactBusy.add(threadId);
+    try {
+      const after = engine.compactCursor(threadId);
+      const { maxSeq, events, foundAny } = await scanCompactions(threadId, after);
+      if (disposed) return;
+      if (!foundAny) {
+        if (after === null) engine.setCompactCursor(threadId, 0);
+        return;
+      }
+      const episodes = compactionEpisodes(events);
+      const pushedFrom = engine.compactPushedFrom(threadId);
+      let consumedPush = false;
+      let needsPush = false;
+      for (const seq of episodes) {
+        if (!consumedPush && pushedFrom !== null && seq > pushedFrom) {
+          consumedPush = true;
+          continue;
+        }
+        needsPush = true;
+      }
+      if (needsPush) await pushRecoveryView(threadId, startAgent.address);
+      if (disposed) return;
+      if (consumedPush) engine.clearCompactPushedFrom(threadId);
+      engine.setCompactCursor(threadId, Math.max(after ?? 0, maxSeq));
+    } catch (e) {
+      logUnlessDisposed(`compact-recovery ${threadId}`)(e);
+    } finally {
+      compactBusy.delete(threadId);
+    }
+  };
 
   let lastCompact: { capturedAt: string | null; at: number } | null = null;
   async function compactCos(force: boolean): Promise<string> {
@@ -1951,14 +2680,34 @@ export default async function plugin(bb: BbPluginApi) {
       if (lastCompact && (lastCompact.capturedAt === capturedAt || Date.now() - lastCompact.at < COMPACT_COOLDOWN_MS))
         return `CoS at ${used} tokens; a compaction was requested at ${new Date(lastCompact.at).toISOString()}, waiting for a new reading`;
     }
+    compactInFlight.add(cos.threadId);
     try {
-      await bb.sdk.threads.compact({ threadId: cos.threadId });
-    } catch (e) {
-      return `couldn't compact the CoS: ${errText(e)}`;
+      const prevCursor = engine.compactCursor(cos.threadId);
+      let seqBefore = prevCursor ?? 0;
+      if (typeof bb.sdk.threads.events?.list === "function") {
+        seqBefore = Math.max(seqBefore, await lastSeq(cos.threadId).catch(() => seqBefore));
+      }
+      try {
+        await bb.sdk.threads.compact({ threadId: cos.threadId });
+      } catch (e) {
+        return `couldn't compact the CoS: ${errText(e)}`;
+      }
+      lastCompact = { capturedAt, at: Date.now() };
+      engine.boardAdd("notice", "orchestrator", null, `Asked Claude Code to compact the CoS's context (${used} tokens)`, "It summarizes the conversation and goes on in the same session; open items also stay in the CoS's instructions and orch_inbox.", cos.threadId);
+      if (prevCursor === null) engine.setCompactCursor(cos.threadId, seqBefore);
+      engine.setCompactPushedFrom(cos.threadId, seqBefore);
+      try {
+        const pushed = await pushRecoveryView(cos.threadId, cos.address);
+        if (!pushed) engine.clearCompactPushedFrom(cos.threadId);
+      } catch (e) {
+        engine.clearCompactPushedFrom(cos.threadId);
+        bb.log.warn(`compact-cos recovery push: ${errText(e)}`);
+      }
+      return `requested compaction of the CoS's context at ${used} tokens`;
+    } finally {
+      compactInFlight.delete(cos.threadId);
+      if (compactIdleDeferred.delete(cos.threadId)) void checkCompacted(cos.threadId);
     }
-    lastCompact = { capturedAt, at: Date.now() };
-    engine.boardAdd("notice", "orchestrator", null, `Asked Claude Code to compact the CoS's context (${used} tokens)`, "It summarizes the conversation and goes on in the same session; open items also stay in the CoS's instructions and orch_inbox.", cos.threadId);
-    return `requested compaction of the CoS's context at ${used} tokens`;
   }
 
   // Only threads with no section are placed, so a thread the owner moves by hand stays where they put it.
@@ -1974,6 +2723,7 @@ export default async function plugin(bb: BbPluginApi) {
         const sections = await bb.sdk.threadSections.list();
         const byName = new Map(sections.map((x) => [x.name, x.id]));
         for (const a of live) {
+          if (disposed) return;
           const name = sectionTitle(a.project);
           const t = await bb.sdk.threads.get({ threadId: a.threadId }).catch(() => null);
           if (!t) continue;
@@ -2038,7 +2788,7 @@ export default async function plugin(bb: BbPluginApi) {
           seq: number | string;
           data?: { tokenUsage?: { last?: { totalTokens?: number } } };
         }[];
-        if (!rows.length) break;
+        if (disposed || !rows.length) break;
         let tokens = 0;
         for (const r of rows) tokens += r.data?.tokenUsage?.last?.totalTokens ?? 0;
         after = Math.max(...rows.map((r) => Number(r.seq)));
@@ -2046,7 +2796,7 @@ export default async function plugin(bb: BbPluginApi) {
         if (rows.length < 100) break;
       }
     } catch (e) {
-      bb.log.warn(`xp ${threadId}: ${errText(e)}`);
+      logUnlessDisposed(`xp ${threadId}`)(e);
     } finally {
       xpBusy.delete(threadId);
     }
@@ -2063,6 +2813,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   bb.background.service("clock", {
     async start(signal) {
+      if (signal.aborted) return;
       try {
         const b = engine.backfillFiles();
         if (b.deliverables) bb.log.info(`deliverable files: ${b.deliverables} folder(s), ${b.copied} copied, ${b.reused} reused, ${b.tooBig} over the cap, ${b.failed} failed, ${b.missing.length} missing`);
@@ -2079,6 +2830,7 @@ export default async function plugin(bb: BbPluginApi) {
             const to = engine.agentByAddress(it.recipient);
             if (!to) continue;
             const rows = await bb.sdk.threads.queuedMessages.list({ threadId: to.threadId });
+            if (signal.aborted) return;
             if (!rows.some((r) => r.id === it.queuedMessageId)) engine.reconcileQueued((queued) => queued.id === it.id ? false : null);
           }
           for (const wake of engine.batch.wakes().filter((w) => w.state === "queued")) {
@@ -2086,10 +2838,15 @@ export default async function plugin(bb: BbPluginApi) {
             const to = engine.agentByAddress(wake.recipient);
             if (!to || !wake.queued_id) continue;
             const rows = await bb.sdk.threads.queuedMessages.list({ threadId: to.threadId });
+            if (signal.aborted) return;
             if (!rows.some((r) => r.id === wake.queued_id)) engine.batch.missingQueue(wake.queued_id);
           }
           await stopPendingPredecessors();
-          for (const m of engine.committedMoves()) await sweepMove(m.from, m.to);
+          if (signal.aborted) return;
+          for (const m of engine.committedMoves()) {
+            if (signal.aborted) return;
+            await sweepMove(m.from, m.to);
+          }
           const threads = await lookThreads(engine, engine.agentsToCheck(), (threadId) => bb.sdk.threads.get({ threadId }), signal);
           for (const a of engine.agents()) {
             if (signal.aborted) return;
@@ -2105,6 +2862,7 @@ export default async function plugin(bb: BbPluginApi) {
             if (signal.aborted) return;
             try {
               await bb.sdk.threads.update({ threadId: agent.threadId, parentThreadId: leadThreadId, parentNotifications: "stuck" } as Parameters<typeof bb.sdk.threads.update>[0]);
+              if (signal.aborted) return;
               bb.log.info(`notify level: ${agent.address} (${agent.threadId}) auto -> stuck under its lead ${leadThreadId}, as orch_spawn_thread sets`);
             } catch (e) {
               bb.log.warn(`notify level: ${agent.address} (${agent.threadId}): ${errText(e)}`);
@@ -2119,7 +2877,32 @@ export default async function plugin(bb: BbPluginApi) {
       let lastPlace = 0;
       let lastXp = 0;
       let lastPrune = 0;
+      let lastReceiptPrune = 0;
       let lastThreads = Date.now();
+      const checkSilent = createSilentThreadChecker({
+        engine,
+        now: () => Date.now(),
+        lastActivity: async (threadId, sig) => {
+          if (typeof bb.sdk.threads.events?.list !== "function") return { kind: "unknown" };
+          const rows = (await bb.sdk.threads.events.list({
+            threadId,
+            order: "desc",
+            limit: "1",
+            ...(sig ? { signal: sig } : {}),
+          })) as unknown as { seq?: number | string; createdAt?: number | string }[];
+          if (!rows?.length) return { kind: "empty" };
+          const ev = rows[0]!;
+          const at = typeof ev.createdAt === "number" ? ev.createdAt : typeof ev.createdAt === "string" ? Date.parse(ev.createdAt) : NaN;
+          if (!Number.isFinite(at) || at <= 0) return { kind: "unknown" };
+          const seq = ev.seq !== undefined && Number.isFinite(Number(ev.seq)) ? Number(ev.seq) : null;
+          return { kind: "event", at, seq };
+        },
+        confirmActive: async (threadId, sig) => {
+          const t = (await bb.sdk.threads.get({ threadId, ...(sig ? { signal: sig } : {}) } as Parameters<typeof bb.sdk.threads.get>[0])) as { status?: string; archivedAt?: number | null };
+          return t && typeof t.status === "string" ? { status: t.status, archivedAt: t.archivedAt ?? null } : null;
+        },
+        log: (m) => bb.log.warn(m),
+      });
       const pass = async () => {
         try {
           engine.tick();
@@ -2155,14 +2938,24 @@ export default async function plugin(bb: BbPluginApi) {
           if (signal.aborted) return;
           if (Date.now() - lastThreads > GONE_CHECK_MS) {
             lastThreads = Date.now();
-            await lookThreads(engine, engine.agentsToCheck(), (threadId) => bb.sdk.threads.get({ threadId }), signal);
+            await lookThreads(engine, engine.agentsToCheck(), (threadId) => bb.sdk.threads.get({ threadId }), signal, true);
             await flush();
           }
+          if (signal.aborted) return;
+          void checkSilent(signal)
+            .then((flagged) => {
+              if (flagged > 0 && !signal.aborted && !disposed) return flush();
+            })
+            .catch(logUnlessDisposed("silent-threads"));
           if (signal.aborted) return;
           if (Date.now() - lastPrune > DAY_MS && (cfg.retentionDays > 0 || cfg.activityRetentionDays > 0)) {
             lastPrune = Date.now();
             mark("retention");
             bb.log.info(`retention: ${runPrune(false)}`);
+          }
+          if (Date.now() - lastReceiptPrune > DAY_MS) {
+            lastReceiptPrune = Date.now();
+            pruneWriteReceipts(db);
           }
           if (signal.aborted) return;
           if (Date.now() - lastCompactCheck > 60_000) {
@@ -2247,7 +3040,7 @@ export default async function plugin(bb: BbPluginApi) {
     async start(signal) {
       while (!signal.aborted) {
         // A stopped service stops waiting: bb gives it 5 s, and a step's systemctl and git calls may take 30 s.
-        await unlessAborted(dreams.step().catch((e) => bb.log.warn(`dreams: ${errText(e)}`)), signal);
+        await unlessAborted(dreams.step().catch(logUnlessDisposed("dreams")), signal);
         mark("dreams");
         await sleep(60_000, signal);
       }
@@ -2257,6 +3050,7 @@ export default async function plugin(bb: BbPluginApi) {
   const card = (d: Decision, held: readonly Decision[] = []): Card => ({
     id: d.id,
     rev: d.rev,
+    kind: d.kind,
     project: d.project,
     asker: d.orchestrator.asker,
     origin: d.orchestrator.origin,
@@ -2264,6 +3058,7 @@ export default async function plugin(bb: BbPluginApi) {
     question: d.ask?.question ?? d.request.question,
     context: d.ask?.context ?? d.request.context,
     options: (d.ask?.options ?? d.request.options).map((o, i) => ({ id: o.id, label: o.label, detail: o.detail, recommended: o.recommended ?? i === 0 })),
+    ...(d.orchestrator.board_review ? { boardReview: d.orchestrator.board_review } : {}),
     statusAsk: !!d.orchestrator.status_ask,
     allowText: d.ask?.allow_text ?? true,
     askedAt: d.ask?.at ?? d.created_at,
@@ -2283,6 +3078,7 @@ export default async function plugin(bb: BbPluginApi) {
     scopingDone: d.orchestrator.scoping_done ? { summary: d.orchestrator.scoping_done.summary, projectMd: d.orchestrator.scoping_done.project_md ?? d.orchestrator.scoping_done.doc ?? "" } : null,
     scopeTask: d.orchestrator.scope_task ?? null,
     revised: d.orchestrator.revised?.count ?? 0,
+    prSize: cardSize(d),
   });
 
   const providerOf = new Map<string, string | null>();
@@ -2330,26 +3126,34 @@ export default async function plugin(bb: BbPluginApi) {
   let feedPrompts: FeedPrompt[] = [];
   type ThreadRead = ThreadInfo & { environment?: { branchName?: string | null } | null };
   const threadRead = (threadId: string) =>
-    reads.thread(threadId, "get", () => (bb.sdk.threads.get({ threadId, include: "environment" } as Parameters<typeof bb.sdk.threads.get>[0]) as Promise<unknown> as Promise<ThreadRead>).catch(() => null));
-  const contextRead = (threadId: string) => reads.thread(threadId, "context", () => bb.sdk.threads.context({ threadId }).catch(() => null));
+    reads.lastKnown(threadId, "get", () => (bb.sdk.threads.get({ threadId, include: "environment" } as Parameters<typeof bb.sdk.threads.get>[0]) as Promise<unknown> as Promise<ThreadRead>));
+  const contextRead = (threadId: string) => reads.lastKnown(threadId, "context", () => bb.sdk.threads.context({ threadId }));
   const interactionsRead = (threadId: string) =>
-    reads.thread(threadId, "interactions", () => (bb.sdk.threads.interactions.list({ threadId }) as Promise<unknown> as Promise<RawInteraction[]>).catch(() => null));
+    reads.lastKnown(threadId, "interactions", () => (bb.sdk.threads.interactions.list({ threadId }) as Promise<unknown> as Promise<RawInteraction[]>));
   const rosterThreads = async (agents: Agent[]) => {
     type Row = Awaited<ReturnType<typeof bb.sdk.threads.list>>[number];
     const missing: string[] = [];
     const fresh = Promise.resolve().then(async () => {
       const rows = new Map<string, Row>();
+      const failed = new Set<string>();
       for (let i = 0; i < missing.length; i += 200) {
         const threadIds = missing.slice(i, i + 200);
-        const page = await bb.sdk.threads.list({ threadIds, limit: threadIds.length, includeHidden: true }).catch(() => []);
-        for (const row of page) rows.set(row.id, row);
+        try {
+          const page = await bb.sdk.threads.list({ threadIds, limit: threadIds.length, includeHidden: true });
+          for (const row of page) rows.set(row.id, row);
+        } catch {
+          for (const id of threadIds) failed.add(id);
+        }
       }
-      return rows;
+      return { rows, failed };
     });
     const rows = await Promise.all(agents.map(({threadId}) =>
-      reads.thread(threadId, "summary", () => {
+      reads.lastKnown(threadId, "summary", () => {
         missing.push(threadId);
-        return fresh.then(rows => rows.get(threadId));
+        return fresh.then(({ rows, failed }) => {
+          if (failed.has(threadId)) throw new Error("thread roster unavailable");
+          return rows.get(threadId);
+        });
       }),
     ));
     return new Map(agents.map((a, i) => [a.threadId, rows[i]]));
@@ -2360,6 +3164,8 @@ export default async function plugin(bb: BbPluginApi) {
     status: t?.status ?? a.status, mon: a.mon, monType: engine.accentType(a.project),
     persona: engine.personaOf(a, assigned), ...levelInfo(a),
     unread: !!(t?.latestAttentionAt && (!t.lastReadAt || t.latestAttentionAt > t.lastReadAt)),
+    sectionId: (t as { sectionId?: string | null } | undefined)?.sectionId ?? null,
+    projectId: (t as { projectId?: string | null } | undefined)?.projectId ?? null,
   });
   const pendingPrompts = () => reads.share("pending-prompts", async () => {
     const agents = engine.agents();
@@ -2396,7 +3202,26 @@ export default async function plugin(bb: BbPluginApi) {
   };
   bb.rpc.register(rpcContract, timeReads(shareReads(reads, ["needsYou", "agents", "scope"], {
     async howItWorks() {
-      return { markdown: readFileSync(join(import.meta.dirname, "USAGE.md"), "utf8") };
+      return { markdown: readFileSync(join(PLUGIN_DIR, "USAGE.md"), "utf8") };
+    },
+    profiles() {
+      return {
+        profiles: engine.profiles(),
+        mappings: engine.jobMappings(),
+        history: engine.profileHistory(50),
+      };
+    },
+    async profileCatalog() {
+      return readProfileCatalog();
+    },
+    wakeRules() {
+      return {
+        rules: engine.wakeRules(),
+        configurable: [...CONFIGURABLE_WAKE_KINDS],
+        alwaysHigh: [...ALWAYS_HIGH_KINDS],
+        proposals: engine.wakeRuleProposals(false),
+        history: engine.wakeRuleHistory(50),
+      };
     },
     async config() {
       return {
@@ -2409,6 +3234,7 @@ export default async function plugin(bb: BbPluginApi) {
         pageBackground: pageBackground(cfg.pageBackground),
         contentWidth: contentWidth(cfg.contentWidth),
         shown: shownUntilUsed({ boards: multiplayer.store.boards().length, queueSetUp: queueSetUp(reviewQueue.store.get(), cfg.reviewQueueDryRun !== false), gameboy: cfg.showGameBoy === true, cloud: cfg.showCloud === true }),
+        reviewQueueDryRun: cfg.reviewQueueDryRun !== false,
       };
     },
     async needsYouCount() {
@@ -2466,7 +3292,7 @@ export default async function plugin(bb: BbPluginApi) {
       const handedOff = engine.handedOffPrs();
       const assigned = engine.personaAssignments();
       const statuses = engine.leadStatuses();
-      const projects = engine.projects();
+      const projects = engine.orderedProjects();
       const trails = projectTrails(db, projects.filter(p => !p.archivedAt).map(p => p.slug));
       return projects.map((p) => {
         const lead = agents.find((a) => a.role === "lead" && a.project === p.slug && a.status !== "archived");
@@ -2514,17 +3340,24 @@ export default async function plugin(bb: BbPluginApi) {
       const agents = engine.agents();
       const threads = await rosterThreads(agents);
       const assigned = engine.personaAssignments();
+      const meta = engine.spawnMeta(agents);
       return agents.map(a => {
         const t = threads.get(a.threadId);
+        const m = meta.get(a.threadId);
         const pr = engine.prFor(a.environmentId);
         const task = a.role === "thread" ? engine.scopingTaskOfThread(a.threadId) : null;
         return {
           ...lightRow(a, t, assigned), held: !!(a.project && engine.project(a.project)?.heldAt),
-          engineStatus: a.status, idleAt: a.idleAt, title: t?.title ?? null,
-          lastReport: engine.lastReport(a.address), provider: t?.providerId ?? null,
-          model: null, usedTokens: null, contextWindow: null, branch: t?.environmentBranchName ?? null,
-          pr: pr ? { url: pr.url, number: pr.number, state: pr.state, attention: pr.attention, checks: pr.checks, review: pr.review } : null,
+          engineStatus: a.status, idleAt: a.idleAt,
+          title: t?.title?.trim() || t?.titleFallback?.trim() || m?.title || task?.name?.trim() || null,
+          lastReport: engine.lastReport(a.address), lastReportAt: engine.lastReportAt(a.address),
+          provider: t?.providerId ?? m?.provider ?? null,
+          model: m?.model ?? null, usedTokens: null, contextWindow: null, branch: t?.environmentBranchName ?? null,
+          pr: pr ? { url: pr.url, number: pr.number, state: pr.state, attention: pr.attention, checks: pr.checks, review: pr.review, seenAt: pr.seenAt } : null,
           flags: a.flags?.split(",").filter(Boolean) ?? [], scopeTask: task ? { id: task.id, name: task.name } : null,
+          taskId: m?.taskId ?? null,
+          stage: a.stage ?? null,
+          stageAt: a.stageAt ?? null,
         };
       });
     },
@@ -2703,9 +3536,6 @@ export default async function plugin(bb: BbPluginApi) {
     feed({ cursor, filter }) {
       return engine.feed({ cursor, filter }, feedPrompts);
     },
-    feedLeftOut({ since }) {
-      return engine.feedLeftOut(since);
-    },
     feedThread({ about, before }) {
       return engine.feedThread(about, before);
     },
@@ -2729,8 +3559,8 @@ export default async function plugin(bb: BbPluginApi) {
       const cols = engine.taskColumns([...statuses.values()].flatMap((s) => s.steps.flatMap((x) => (x.id ? [x.id] : []))));
       return [...statuses].map(([slug, s]) => ({ slug, at: s.updatedAt, plan: planOf(s, (id) => cols.get(id) ?? null) }));
     },
-    boardShipped({ since, project, zone, before, limit }) {
-      return engine.boardShipped({ since, project: project ?? null, before: before ?? null, limit, days: (now) => shippedDays(zone, now) });
+    boardShipped({ project }) {
+      return engine.boardShipped(project);
     },
     viewPrefs() {
       return withPrefs((prefs) => ({ next: prefs, result: viewPrefsSchema.parse(prefs) }));
@@ -2758,7 +3588,13 @@ export default async function plugin(bb: BbPluginApi) {
       return engine.projectHistory(slug, providerOf);
     },
     projectOrder(): ProjectOrder {
-      return engine.projects().map((p) => ({ slug: p.slug, monType: engine.accentType(p.slug) }));
+      return engine.orderedProjects().map((p) => ({ slug: p.slug, monType: engine.accentType(p.slug) }));
+    },
+    projectOrderPref(): ProjectOrderPref {
+      return engine.projectOrderPref();
+    },
+    projectOrderPreviews(): ProjectOrderPreviews {
+      return engine.projectOrderPreviews();
     },
     outputs(): Outputs {
       return engine.outputs().map((o) => ({ id: o.id, title: o.title, kind: o.kind, path: o.path, url: o.url, hostId: o.hostId, note: o.note, project: o.project, author: o.author, at: o.at, gone: o.path !== null && !existsSync(o.path) }));
@@ -2790,7 +3626,19 @@ export default async function plugin(bb: BbPluginApi) {
   const notFromScreens = (c: { req: { url: string; header(name: string): string | undefined } }) =>
     writeOriginProblem({ origin: c.req.header("origin"), secFetchSite: c.req.header("sec-fetch-site"), requestUrl: c.req.url, appUrls: appUrls() });
   await registerVoice(bb, { engine, ownerName: () => cfg.ownerName, originProblem: (h) => writeOriginProblem({ ...h, appUrls: appUrls() }) });
-  const write = <S extends z.ZodTypeAny>(path: string, schema: S, fn: (body: z.infer<S>) => unknown) =>
+  bb.http.route("POST", "/action-timing", async (c) => {
+    if (notFromScreens(c)) return c.json({ ok: false }, 403);
+    const sample = z.strictObject({
+      kind: z.enum(["answer", "defer", "return", "approve", "changes", "reply", "ack"]),
+      collapseMs: z.number().int().nonnegative().nullable(),
+      writeMs: z.number().int().nonnegative(),
+    });
+    const samples = z.array(sample).max(32).safeParse(await c.req.json());
+    if (!samples.success) return c.json({ ok: false }, 400);
+    for (const row of samples.data) bb.log.info(`owner-action ${row.kind} collapseMs=${row.collapseMs} writeMs=${row.writeMs}`);
+    return c.json({ ok: true });
+  });
+  const write = <S extends z.ZodTypeAny>(path: string, schema: S, fn: (body: z.infer<S>, key?: string) => unknown, patch?: (body: z.infer<S>, result: unknown) => unknown) =>
     bb.http.route("POST", path, async (c) => {
       const why = notFromScreens(c);
       if (why) return c.json({ ok: false, error: { kind: "forbidden", message: `writes come only from the app's screens (${why})` } }, 403);
@@ -2801,22 +3649,60 @@ export default async function plugin(bb: BbPluginApi) {
         return c.json({ ok: false, error: { kind: "invalid", message: errText(e) } }, 400);
       }
       try {
-        const result = await fn(body);
+        const started = performance.now();
+        const result = await fn(body, c.req.header("idempotency-key"));
+        if (!patch) {
+          void flush();
+          return c.json({ ok: true, result: result ?? null });
+        }
+        const written = performance.now();
+        let update: unknown;
+        try {
+          update = patch(body, result);
+        } catch {
+          bb.log.warn("Owner action committed without its read patch");
+        }
+        const patched = performance.now();
         void flush();
-        return c.json({ ok: true, result: result ?? null });
+        const serverTiming = `handler;dur=${(written - started).toFixed(1)}, patch;dur=${(patched - written).toFixed(1)}, flush;dur=${(performance.now() - patched).toFixed(1)}`;
+        return c.json({ ok: true, result: result ?? null, patch: update }, 200, { "Server-Timing": serverTiming });
       } catch (e) {
         const kind = e instanceof EngineError ? e.kind : "error";
         return c.json({ ok: false, error: { kind, message: errText(e) } }, kind === "conflict" ? 409 : kind === "not_found" ? 404 : 422);
       }
     });
 
+  const screenWrite = <S extends z.ZodTypeAny>(
+    path: string,
+    schema: S,
+    fn: (body: z.infer<S>) => string | number | { id: string; threadId: string | null },
+    patch?: (body: z.infer<S>, result: unknown) => unknown,
+  ) =>
+    write(
+      path,
+      schema,
+      (body, key) => {
+        if (!key) return fn(body);
+        if (!/^[0-9a-f]{32}$/.test(key)) throw new EngineError("invalid", "Invalid write key");
+        return tx(db, () => {
+          const prior = db.prepare("SELECT result FROM owner_write_receipts WHERE path = ? AND key = ?").get(path, key) as { result: string } | undefined;
+          if (prior) return JSON.parse(prior.result);
+          const result = fn(body);
+          db.prepare("INSERT INTO owner_write_receipts(path, key, result, created_at) VALUES (?, ?, ?, ?)").run(path, key, JSON.stringify(result), Date.now());
+          return result;
+        });
+      },
+      patch,
+    );
+
   // A code the owner pastes: written to a 0600 file, never into the decision.
   const keepSecret = (id: string, rev: number, value: string, via: "desktop" | "phone" | "voice", typed: boolean) => {
+    if (engine.decision(id)?.rev !== rev) throw new EngineError("conflict", "This card has changed");
     const dir = join(stateDir(), "secrets");
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     chmodSync(dir, 0o700);
     const file = join(dir, `${id.replace(/[^\w-]/g, "")}.txt`);
-    writeFileSync(file, value.trim(), { mode: 0o600 });
+    writeFileSync(file, value.trim(), { mode: 0o600, flag: "wx" });
     try {
       return engine.personSecret(id, rev, file, via, typed).rev;
     } catch (e) {
@@ -2852,21 +3738,52 @@ export default async function plugin(bb: BbPluginApi) {
     pathwaysSnapshots.markStale(b.slug);
     return id;
   });
-  write(WRITES.answer, answerBody, (b) =>
-    b.option === null && looksLikeCode(b.text) ? keepSecret(b.id, b.rev, b.text!, b.via, true) : engine.personAnswer(b.id, b.rev, b.option, b.text, b.via, b.supersedes).rev,
+  const projectPatch = (project: string | null) => (project ? { project, trail: projectTrails(db, [project]).get(project) } : {});
+  const reviewPatch = ({ id }: { id: string }) => {
+    const d = engine.deliverable(id)!;
+    return { reviewId: id, reviewRev: d.rev, cardId: d.board?.card, review: { state: d.state, feedback: d.feedback.at(-1), updatedAt: d.updatedAt, next: engine.deliverableNext(d) } };
+  };
+  const cardPatch = ({ id }: { id: string }, rev: unknown) => {
+    const decision = engine.decision(id);
+    const linked = decision?.orchestrator.board_review;
+    const reviewed = linked && decision?.answer && engine.deliverable(linked.deliverable)?.rev === linked.rev;
+    return { rev, deferredUntil: decision?.deferred?.until ?? null, ...projectPatch(decision?.project ?? null), ...(reviewed ? reviewPatch({ id: linked.deliverable }) : {}) };
+  };
+  screenWrite(
+    WRITES.answer,
+    answerBody,
+    (b) =>
+      b.option === null && looksLikeCode(b.text) ? keepSecret(b.id, b.rev, b.text!, b.via, true) : engine.personAnswer(b.id, b.rev, b.option, b.text, b.via, b.supersedes).rev,
+    cardPatch,
   );
-  write(WRITES.secret, secretBody, (b) => keepSecret(b.id, b.rev, b.value, b.via, false));
-  write(WRITES.defer, deferBody, (b) => {
-    const p = presets(b.zone, Date.now()).find((x) => x.id === b.preset);
-    if (!p) throw new EngineError("invalid", `preset ${b.preset} isn't offered now`);
-    return engine.personDefer(b.id, b.rev, b.preset, p.until ? Date.parse(p.until) : null, b.via).rev;
-  });
-  write(WRITES.ownerAction, ownerActionBody, (b) => engine.recordOwnerAction(b));
-  write(WRITES.return, returnBody, (b) => engine.personReturn(b.id, b.rev).rev);
+  screenWrite(WRITES.secret, secretBody, (b) => keepSecret(b.id, b.rev, b.value, b.via, false), cardPatch);
+  screenWrite(
+    WRITES.defer,
+    deferBody,
+    (b) => {
+      const p = presets(b.zone, Date.now()).find((x) => x.id === b.preset);
+      if (!p) throw new EngineError("invalid", `preset ${b.preset} isn't offered now`);
+      return engine.personDefer(b.id, b.rev, b.preset, p.until ? Date.parse(p.until) : null, b.via).rev;
+    },
+    cardPatch,
+  );
+  screenWrite(WRITES.ownerAction, ownerActionBody, (b) => engine.recordOwnerAction(b), (b) => ({ ownerAction: ownerActionRow(db, b.id) }));
+  screenWrite(WRITES.return, returnBody, (b) => engine.personReturn(b.id, b.rev).rev, cardPatch);
   write(WRITES.ruleAdd, ruleAddBody, (b) =>
     engine.addRule({ text: b.text, project: b.project || null, kinds: b.kinds, expiresAt: b.expiresInDays ? Date.now() + b.expiresInDays * 86_400_000 : null, source: b.source }).id,
   );
   write(WRITES.ruleRevoke, ruleRevokeBody, (b) => engine.revokeRule(b.id));
+  write(WRITES.profileSave, profileSaveBody, async (b) => {
+    const { clean, warnings } = await validateProfileForSave(b);
+    return { profile: engine.saveProfile(clean, "person"), warnings };
+  });
+  write(WRITES.profileDelete, profileDeleteBody, (b) => engine.deleteProfile(b.name, "person"));
+  write(WRITES.jobMapSet, jobMapSetBody, (b) => engine.setJobMapping(b.job, b.profile, "person"));
+  write(WRITES.jobMapDelete, jobMapDeleteBody, (b) => engine.deleteJobMapping(b.job, "person"));
+  write(WRITES.wakeRuleTier, wakeRuleTierBody, (b) => engine.setWakeRuleTier(b.kind, b.tier, "person"));
+  write(WRITES.wakeRuleWindow, wakeRuleWindowBody, (b) => engine.setWakeWindowMinutes(b.lowWindowMinutes, "person"));
+  write(WRITES.wakeRuleProposal, wakeRuleProposalDecisionBody, (b) => engine.decideWakeRuleProposal(b.id, b.decision, "person"));
+  write(WRITES.wakeRuleReset, wakeRuleResetBody, () => engine.resetWakeRules("person"));
   write(OPEN_PRS_POST, openPrsPostBody, (b) => openPrs.post(b.key));
   write(OPEN_PRS_COPIED, openPrsCopiedBody, (b) => openPrs.copied(b));
   write(REVIEW_QUEUE_WRITE, queueActionSchema, (b) => reviewQueue.act(b));
@@ -2875,6 +3792,7 @@ export default async function plugin(bb: BbPluginApi) {
   write(WRITES.resend, resendBody, (b) => engine.resend(b.id).id);
   write(WRITES.priority, priorityBody, (b) => engine.setPriority(b.slug, b.priority));
   write(WRITES.hold, holdBody, (b) => engine.setHold(b.slug, b.held));
+  write(WRITES.projectOrder, projectOrderSetBody, (b) => engine.setProjectOrder(b.mode, b.slugs ?? []));
   write(WRITES.boardMove, boardMoveBody, (b) => engine.boardMove(b.task, b.to));
   write(WRITES.viewPref, viewPrefBody, (b) => withPrefs((was, now) => {
     if ("focusPick" in b) {
@@ -2953,8 +3871,8 @@ export default async function plugin(bb: BbPluginApi) {
   write(WRITES.outputRemove, outputRemoveBody, (b) => engine.removeOutput(b.id));
   write(WRITES.pin, pinBody, async (b) => engine.pin(b.slug, b.target, { title: b.title ?? null, by: "owner" }, await pinPlace(b.slug)).pin.id);
   write(WRITES.unpin, unpinBody, (b) => engine.unpinDoc(b.id, { by: "owner" }).id);
-  write(WRITES.approve, approveBody, (b) => engine.personApprove(b.id, b.rev, b.note, b.next ?? null).rev);
-  write(WRITES.requestChanges, requestChangesBody, (b) => engine.personRequestChanges(b.id, b.rev, b.text).rev);
+  screenWrite(WRITES.approve, approveBody, (b) => engine.personApprove(b.id, b.rev, b.note, b.next ?? null).rev, reviewPatch);
+  screenWrite(WRITES.requestChanges, requestChangesBody, (b) => engine.personRequestChanges(b.id, b.rev, b.text).rev, reviewPatch);
   write(WRITES.projectMode, projectModeBody, (b) => engine.setMode(b.slug, b.mode, "person").mode);
   write(WRITES.watchAdd, watchAddBody, (b) => engine.watchAdd(null, b));
   write(WRITES.watchRetarget, watchRetargetBody, (b) => engine.watchRetarget(null, b.id, { pr: b.pr ?? null, when: b.when ?? null }));
@@ -2963,7 +3881,7 @@ export default async function plugin(bb: BbPluginApi) {
   write(WRITES.scopeThread, scopeThreadBody, (b) => engine.ownerScopeThread(b.threadId, { task: b.task ?? null, name: b.name ?? null }).task.id);
   write(WRITES.unscopeThread, unscopeThreadBody, (b) => engine.ownerUnscopeThread(b.threadId)?.id ?? null);
   // Read-only, so bb's "local" auth guards it (a same-origin <img>/<video> sends no Origin); never HTML or SVG, nothing sniffed or run.
-  bb.http.route("GET", GUIDE_IMAGE, () => new Response(readFileSync(join(import.meta.dirname, GUIDE_IMAGE)), { headers: { "content-type": "image/png" } }));
+  bb.http.route("GET", GUIDE_IMAGE, () => new Response(readFileSync(join(PLUGIN_DIR, GUIDE_IMAGE)), { headers: { "content-type": "image/png" } }));
   bb.http.route("GET", PROOF_ROUTE, async (c) => {
     let f: ReturnType<typeof engine.proofFile>;
     try {
@@ -3028,7 +3946,7 @@ export default async function plugin(bb: BbPluginApi) {
     }
   });
 
-  const BRIEF_DIR = join(import.meta.dirname, "briefs");
+  const BRIEF_DIR = join(PLUGIN_DIR, "briefs");
   type BbProject = { id: string; name: string; sources?: { hostId: string; path: string; isDefault?: boolean }[] };
 
   async function onlyHost(): Promise<string> {
@@ -3132,14 +4050,22 @@ export default async function plugin(bb: BbPluginApi) {
 
   async function spawnStarted(p: { role: Role; project: string | null; projectId: string; hostId: string; folder: string; prompt: string; title: string; provider: string; model: string; reasoning: string; by: StartedBy }): Promise<Agent> {
     const selection = await spawnSelection(bb.sdk.providers, { hostId: p.hostId, projectId: p.projectId }, p, { defaults: p.role === "thread" ? undefined : START_DEFAULTS[p.role], warn: (m) => bb.log.warn(m) });
-    const t = await bb.sdk.threads.spawn({
+    const body = {
       projectId: p.projectId,
       environment: { type: "host", hostId: p.hostId, workspace: { type: "unmanaged", path: p.folder } },
       prompt: p.prompt,
       title: p.title,
       ...selection,
       pluginMetadata: { role: p.role, project: p.project },
-    });
+    } as SpawnArgs;
+    if (await keyedCore) {
+      const address = addressFor(p.role, p.role === "lead" ? p.project : null);
+      const it = engine.intentBegin({ key: intentKey(address), kind: "start", body, address, slot: null, lead: p.by === "cos" ? "cos" : null, context: { role: p.role, project: p.project, projectId: p.projectId, by: p.by, model: p.model, reasoning: p.reasoning, folder: p.folder } });
+      const r = await intents.run(it.key, true);
+      if (r.state === "done") return engine.agentByThread(engine.intent(it.key)!.threadId!)!;
+      throw new EngineError("bad_state", r.state === "pending" ? `${address}'s start is pending: bb hasn't confirmed it yet. It is retried on its own, and the CoS gets a message when it settles; don't start it again.` : r.note);
+    }
+    const t = await plainSpawn(body);
     try {
       const a = engine.registerStarted(t.id, p.role, p.project, p.by);
       if (a.role === "lead") engine.ensureProject(a.project!, p.projectId);
@@ -3159,7 +4085,7 @@ export default async function plugin(bb: BbPluginApi) {
     starting = next.catch(() => {});
     return next;
   };
-  const startRoute = <S extends z.ZodTypeAny>(path: string, schema: S, fn: (body: z.infer<S>) => Promise<unknown>) =>
+  const startRoute = <S extends z.ZodTypeAny>(path: string, schema: S, fn: (body: z.infer<S>, key?: string) => Promise<unknown>) =>
     bb.http.route("POST", path, async (c) => {
       const why = notFromScreens(c);
       if (why) return c.json({ ok: false, error: { kind: "forbidden", message: `writes come only from the app's screens (${why})` } }, 403);
@@ -3170,7 +4096,7 @@ export default async function plugin(bb: BbPluginApi) {
         return c.json({ ok: false, error: { kind: "invalid", message: errText(e) } }, 400);
       }
       try {
-        const result = await oneAtATime(() => fn(body));
+        const result = await oneAtATime(() => fn(body, c.req.header("idempotency-key")));
         void flush();
         return c.json({ ok: true, result: result ?? null });
       } catch (e) {
@@ -3179,12 +4105,21 @@ export default async function plugin(bb: BbPluginApi) {
       }
     });
 
-  write(WRITES.cosMessage, cosMessageBody, ({ text, images = [], about }) => {
+  screenWrite(WRITES.cosMessage, cosMessageBody, ({ text, images = [], about }) => {
     const it = engine.ownerCosMessage(text, images, about ?? null);
     return { id: it.id, threadId: engine.liveAt("cos")?.threadId ?? null };
   });
 
-  startRoute(WRITES.interactionAnswer, interactionAnswerBody, async ({ threadId, interactionId, answers }) => {
+  startRoute(WRITES.interactionAnswer, interactionAnswerBody, async ({ threadId, interactionId, answers }, key) => {
+    if (key && !/^[0-9a-f]{32}$/.test(key)) throw new EngineError("invalid", "Invalid write key");
+    if (key) {
+      const prior = db.prepare("SELECT result FROM owner_write_receipts WHERE path = ? AND key = ?").get(WRITES.interactionAnswer, key) as { result: string } | undefined;
+      if (prior) {
+        reads.forget(threadId);
+        changed([BB]);
+        return JSON.parse(prior.result);
+      }
+    }
     if (!engine.agents().some((a) => a.threadId === threadId)) throw new EngineError("not_found", "That thread isn't one of the orchestrator's agents");
     let ix: RawInteraction;
     try {
@@ -3196,8 +4131,18 @@ export default async function plugin(bb: BbPluginApi) {
     if ((ix.kind ?? ix.payload?.kind) !== "user_question") throw new EngineError("bad_state", "Only questions can be answered here: open the thread");
     const checked = checkAnswers(toQuestions(ix.payload), answers);
     await bb.sdk.threads.interactions.resolve({ threadId, interactionId, resolution: { kind: "user_answer", answers: checked } });
-    reads.forget(threadId); // answered: the page's refetch must not find it still pending
-    return { threadId };
+    const result = { threadId };
+    if (key) {
+      db.prepare("INSERT OR IGNORE INTO owner_write_receipts(path, key, result, created_at) VALUES (?, ?, ?, ?)").run(
+        WRITES.interactionAnswer,
+        key,
+        JSON.stringify(result),
+        Date.now(),
+      );
+    }
+    reads.forget(threadId);
+    changed([BB]);
+    return result;
   });
 
   type Archived = { slug: string; threads: number; archived: string[]; already: string[]; kept: Kept[] };
@@ -3556,14 +4501,20 @@ export default async function plugin(bb: BbPluginApi) {
     const brief = old.role === "lead" ? leadBrief(leadStart("person"), old.project!, old.address, intro).prompt : loadBrief(BRIEF_DIR, "cos", { pokemon: intro, folder, owner });
     const configured = old.role === "lead" ? { provider: cfg.leadProvider, model: cfg.leadModel, reasoning: cfg.leadReasoning } : { provider: cfg.cosProvider, model: cfg.cosModel, reasoning: cfg.cosReasoning };
     const ran = await bb.sdk.threads.defaultExecutionOptions({ threadId: old.threadId }).catch((e: unknown) => (bb.log.warn(`move: ${old.address}'s model unread: ${errText(e)}`), null));
-    const conf = moveSelection(th.providerId, ran, configured);
+    let conf = moveSelection(th.providerId, ran, configured);
     const first = movePrompt(brief, handoff);
     const rec = engine.moveBegin(old.threadId, first);
     let spawned: { id: string; environmentId?: string | null } | null = null;
-    let newId = rec.to ?? (await orphanSuccessor(old.threadId, th.projectId));
-    if (!newId) {
-      const selection = await spawnSelection(bb.sdk.providers, { hostId: env.hostId, projectId: th.projectId }, conf, { defaults: START_DEFAULTS[old.role as "lead" | "cos"], warn: (m) => bb.log.warn(m) });
-      spawned = (await bb.sdk.threads.spawn({
+    const keyed = await keyedCore;
+    let newId = rec.to ?? (keyed ? null : await orphanSuccessor(old.threadId, th.projectId));
+    if (newId) {
+      const successor = (await threadInfo(newId)) as ThreadInfo & { providerId?: string };
+      const options = await bb.sdk.threads.defaultExecutionOptions({ threadId: newId }).catch(() => null);
+      conf = moveSelection(successor.providerId, options, successor.providerId === configured.provider ? configured : conf);
+    } else {
+      const selection = await successorSelection(bb.sdk, { hostId: env.hostId, projectId: th.projectId }, conf, configured, { defaults: START_DEFAULTS[old.role as "lead" | "cos"], warn: (m) => bb.log.warn(m), dropUnlistedReasoning: conf.carried });
+      conf = { provider: selection.providerId, model: selection.model ?? "", reasoning: selection.reasoningLevel ?? "" };
+      const body = {
         projectId: th.projectId,
         environment: { type: "host", hostId: env.hostId, workspace: { type: "unmanaged", path: folder } },
         prompt: first,
@@ -3571,8 +4522,16 @@ export default async function plugin(bb: BbPluginApi) {
         ...selection,
         ...(th.parentThreadId ? { parentThreadId: th.parentThreadId, ...(th.parentNotifications ? { parentNotifications: th.parentNotifications } : {}) } : {}),
         pluginMetadata: { role: old.role, project: old.project, successorOf: old.threadId },
-      } as Parameters<typeof bb.sdk.threads.spawn>[0])) as unknown as { id: string; environmentId?: string | null };
-      newId = spawned.id;
+      } as SpawnArgs;
+      if (keyed) {
+        const it = engine.intentBegin({ key: intentKey(old.address), kind: "move", body, address: old.address, slot: null, lead: null, context: { from: old.threadId } });
+        const r = await intents.run(it.key, true);
+        if (r.state !== "done") throw new EngineError("bad_state", r.state === "pending" ? `the new thread for ${old.address} is still starting: move it again once bb has confirmed it` : r.note);
+        newId = engine.intent(it.key)!.threadId!;
+      } else {
+        spawned = (await plainSpawn(body)) as unknown as { id: string; environmentId?: string | null };
+        newId = spawned.id;
+      }
     }
     if (!rec.to) engine.moveSpawned(old.threadId, newId, "sent");
     const discard = async (why: string): Promise<never> => {
@@ -3902,6 +4861,7 @@ export default async function plugin(bb: BbPluginApi) {
     "bb orchestrator role set <threadId> <cos|steward|lead|thread> [<project>]",
     "bb orchestrator role clear <threadId>",
     "bb orchestrator spawn <role> [<project>] --project-id <id> --title T --prompt-file F [--parent <threadId>] [--provider P] [--model M]",
+    "bb orchestrator intent abandon <address>",
     "bb orchestrator inbox [--thread <id>] [--hook]",
     "bb orchestrator stop <address> | start <address>",
     "bb orchestrator compact-cos [--force]",
@@ -4000,6 +4960,12 @@ export default async function plugin(bb: BbPluginApi) {
             await bb.sdk.threads.updatePluginMetadata({ threadId, set: { address: a.address, role: a.role } });
             return out(`${threadId} is ${a.address}`);
           }
+          case "intent": {
+            if (self) throw new EngineError("forbidden", "agents don't settle starts");
+            if (rest[0] !== "abandon" || !rest[1]) throw new EngineError("invalid", "intent abandon <address>");
+            if (await keyedCore) throw new EngineError("bad_state", `${rest[1]}'s start settles on its own on this bb; abandon only a start held on a bb without create idempotency`);
+            return out(engine.abandonHeldIntent(rest[1]));
+          }
           case "spawn": {
             if (self) throw new EngineError("forbidden", "agents don't spawn role threads");
             const flag = (n: string) => {
@@ -4015,20 +4981,37 @@ export default async function plugin(bb: BbPluginApi) {
             const prompt = readFileSync(promptFile, "utf8");
             const parent = flag("parent");
             const choice = { provider: flag("provider"), model: flag("model"), reasoning: flag("reasoning") };
+            const resolved = resolveSpawnProfile({ profile: flag("profile"), job: flag("job") });
             const workerStart = role === "thread" ? workerStartSettings(choice) : undefined;
-            const placement = workerStart?.permissionMode ? await cliWorkerPlacement(projectId, parent) : undefined;
-            const selection = workerStart
-              ? await selectThread(placement ? { hostId: placement.hostId, projectId } : { projectId }, choice, true, workerStart)
-              : await spawnSelection(bb.sdk.providers, { projectId }, choice, { defaults: {}, warn: (m) => bb.log.warn(m) });
-            const t = await bb.sdk.threads.spawn({
+            const needsPlacement = Boolean(workerStart?.permissionMode || resolved.profile?.permissionMode);
+            const placement = needsPlacement ? await cliWorkerPlacement(projectId, parent) : undefined;
+            const target = placement ? { hostId: placement.hostId, projectId } : { projectId };
+            const selection = resolved.profile
+              ? await selectThread(target, choice, true, workerStart, resolved.profile)
+              : workerStart
+                ? await selectThread(target, choice, true, workerStart)
+                : await spawnSelection(bb.sdk.providers, target, choice, { defaults: {}, warn: (m) => bb.log.warn(m) });
+            const body = {
               projectId,
               environment: placement?.environment ?? { type: "project-default" },
               prompt,
               title: flag("title") ?? `${role}${project ? ` ${project}` : ""}`,
               ...selection,
               ...(parent ? { parentThreadId: parent } : {}),
-              pluginMetadata: { role: role!, project },
-            } as Parameters<typeof bb.sdk.threads.spawn>[0]);
+              pluginMetadata: {
+                role: role!,
+                project,
+                ...spawnProfileMetadata(resolved),
+              },
+            } as SpawnArgs;
+            if (await keyedCore) {
+              const context = { role, project, projectId, parent: parent ?? null };
+              const it = role === "thread" && project
+                ? engine.intentForRole({ project }, { key: intentKey, kind: "cli", body, lead: null, context })
+                : engine.intentForRole({ address: addressFor(role as Role, project) }, { key: intentKey, kind: "cli", body, lead: null, context });
+              return out((await intentReply(await intents.run(it.key, true), it.address, "the CoS gets a message")).text);
+            }
+            const t = await plainSpawn(body);
             const a = engine.agentByThread(t.id) ?? engine.register(t.id, role as Role, project, parent ?? null);
             if (a.role === "lead") engine.ensureProject(a.project!, projectId);
             if (a.role === "thread") engine.recordManual(t.id);
@@ -4152,10 +5135,6 @@ export default async function plugin(bb: BbPluginApi) {
     },
   });
 
-  bb.onDispose(() => {
-    announcing = false;
-    if (changeTimer) clearTimeout(changeTimer);
-  });
 }
 
 /** A real prune never comes from an agent: it deletes the owner's record. */
@@ -4192,6 +5171,7 @@ export function privileged(cmd: string | undefined, rest: string[]): boolean {
     case "adopt":
     case "role":
     case "spawn":
+    case "intent":
     case "stop":
     case "start":
     case "compact-cos":
@@ -4306,12 +5286,6 @@ function zoneClock(zone: string) {
     return Math.max(first, second);
   };
   return { zone: wall.resolvedOptions().timeZone, at, hour: (now: number) => new Date(asZone(now)).getUTCHours() };
-}
-
-/** The starts of the last SHIPPED_DAYS days in `zone` (UTC when it isn't one), oldest first. */
-export function shippedDays(zone: string, now: number): number[] {
-  const c = zoneClock(zone);
-  return Array.from({ length: SHIPPED_DAYS }, (_, i) => c.at(now, i - SHIPPED_DAYS + 1, 0));
 }
 
 export function presets(zone: string, now: number): Preset[] {

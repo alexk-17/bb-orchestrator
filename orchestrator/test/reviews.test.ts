@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { shownTabs } from "../app/hidden-tabs.ts";
-import { SET_UP, navOf, placeOf } from "../app/nav.ts";
+import { addonRows } from "../app/addons.ts";
+import { navOf, placeOf } from "../app/nav.ts";
 import { toPath } from "../app/route.ts";
 
 const src = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
@@ -18,9 +19,10 @@ test("Reviews draws your PRs always, and Team boards and CodeRabbit only when sh
   assert.match(app, /const visible = shownTabs\(VIEWS, new Set\(config\.data\?\.hiddenTabs \?\? \[\]\), scopeWaiting, new Set\(panes\(layout\.root\)\.map\(\(p\) => p\.route\.view\)\), inUse, PLACES\);/);
 });
 
-test("an unused board's way in stays: Tools → Set up opens its own page, which is still a page", () => {
+test("an unused board's way in lives in Settings Add-ons and How it works, and its own page still opens", () => {
   const nav = navOf([{ id: "multiplayer", label: "Multiplayer" }, { id: "coderabbit", label: "CodeRabbit" }, { id: "open-prs", label: "Open PRs" }], new Set());
-  assert.deepEqual(nav.tools.filter((t) => t.id in SET_UP).map((t) => t.id), ["multiplayer", "coderabbit"]);
+  assert.equal(nav.sections["open-prs"], undefined);
+  assert.deepEqual(addonRows(new Set()).slice(0, 2).map((r) => [r.id, r.route.path[0]]), [["multiplayer", "set-up-multiplayer"], ["coderabbit", "set-up-coderabbit"]]);
   assert.match(app, /\{ id: "multiplayer", subPath: "multiplayer"/);
   assert.match(app, /\{ id: "coderabbit", subPath: "coderabbit"/);
   assert.match(app, /case "multiplayer": \{[\s\S]*?return <MultiplayerTab /);
@@ -29,7 +31,7 @@ test("an unused board's way in stays: Tools → Set up opens its own page, which
 });
 
 test("bb's title bar names the place: Reviews, not the old Open PRs tab", () => {
-  assert.match(app, /return \{ title: MAIN\.find\(\(m\) => m\.id === view\)\?\.label \?\? VIEWS\.find/);
+  assert.match(app, /function usePageTitle\([\s\S]*?MAIN\.find\(\(m\) => m\.id === view\)\?\.label \?\? WATCH\.find\(\(w\) => w\.id === view\)\?\.label/);
 });
 
 test("Team boards are cards, as in reviews-1440; each opens its board on the Multiplayer page (multiplayer/<id>)", () => {

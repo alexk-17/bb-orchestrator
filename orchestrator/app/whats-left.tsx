@@ -1,5 +1,6 @@
+import { useDetailQuery } from "./detail-query.ts";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { experimental_useRpcQuery, useRealtime } from "@get-bb/plugin-sdk/app";
+import { useRealtime } from "@get-bb/plugin-sdk/app";
 import { OPEN_PRS_CHANNEL } from "../open-prs/contract.ts";
 import { FOCUS_MAX, rpcContract, WHATS_LEFT_WAITS, WRITES, type Projects, type WhatsLeft, type WhatsLeftWait } from "../contract.ts";
 import { useFreshRead } from "./fresh-read.ts";
@@ -50,7 +51,7 @@ const css = /* css */ `
 `;
 
 function useWhatsLeft(projects: string[], enabled: boolean) {
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "whatsLeft", input: { projects }, enabled });
+  const q = useDetailQuery({ contract: rpcContract, method: "whatsLeft", input: { projects }, enabled });
   const notice = useFreshRead("whatsLeft", q, { on: enabled, key: JSON.stringify(projects), openIfIdle: true });
   useRealtime(OPEN_PRS_CHANNEL, notice);
   return { q, notice };
@@ -160,7 +161,7 @@ export function WhatsLeftView({ switcher, projects, onTask }: { switcher: ReactN
       {data && q.error ? (
         <div className="flex min-w-0 flex-wrap items-center gap-1 [overflow-wrap:anywhere]" role="status">
           <ReadState q={q} what="what's left" />
-          <Btn tone="ghost" size="sm" className="h-6 px-2 text-xs" onClick={() => void q.refetch()}>Retry</Btn>
+          <Btn tone="ghost" size="xs" onClick={() => void q.refetch()}>Retry</Btn>
         </div>
       ) : null}
     </div>

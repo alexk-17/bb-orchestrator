@@ -53,6 +53,11 @@ function requireRequester(db: Db, row: OwnerActionRow, actor: string) {
   throw new EngineError("forbidden", "Only the requester or the CoS handling its routed recheck can change this request.");
 }
 
+export function ownerActionRow(db: Db, id: string) {
+  const row = db.prepare(`SELECT ${actionColumns} FROM owner_actions WHERE id = ?`).get(id) as OwnerActionRow | undefined;
+  return row && readAction(row);
+}
+
 export function ownerActions(db: Db, project?: string) {
   const rows = db.prepare(`SELECT ${actionColumns} FROM owner_actions ` + (project === undefined ? "" : "WHERE project = ? ") + "ORDER BY updated DESC, id").all(...(project === undefined ? [] : [project])) as OwnerActionRow[];
   return rows.map(readAction);
@@ -133,7 +138,7 @@ export function sweepOwnerActions(db: Db, now: number, interval: number, wait: n
 
 function reviewPanel(subPath: string) {
   const route = fromPath(subPath, []);
-  return route.view === "home" && (route.params.filter === "delivered" || !!route.params.item?.startsWith("deliverable:"));
+  return route.view === "deliverables";
 }
 
 function reviewDestination(value: string) {

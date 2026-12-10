@@ -3,12 +3,16 @@
 // shows one view; a split lays its children side by side (row) or stacked (col) at their shares. Pure functions, so
 // every change is a new tree and the tests cover the rules. Saved per viewer in the browser, never shared.
 
-import { RENAMED_VIEWS, fromPath, rootOf, samePlace, type Route, type ViewPath } from "./route.ts";
+import { RENAMED_VIEWS, homeRoute, fromPath, rootOf, samePlace, type Route, type ViewPath } from "./route.ts";
 
 export { RENAMED_VIEWS };
 export type Pane = { kind: "pane"; id: string; route: Route };
 export type Split = { kind: "split"; id: string; dir: "row" | "col"; sizes: number[]; children: Node[] };
 export type Node = Pane | Split;
+/** Where the panes sit, without what they show: a route change moves no slot. */
+export function shapeKey(n: Node): string {
+  return n.kind === "pane" ? n.id : `${n.dir}:${n.id}[${n.sizes.join(",")}](${n.children.map(shapeKey).join(" ")})`;
+}
 /** v2 (split panes, 2026-11-20): each pane holds its route, not only its view. */
 export type Layout = { v: 2; root: Node; focus: string };
 
@@ -247,7 +251,6 @@ export function parse(raw: unknown, views: readonly ViewPath[]): Layout | null {
   const ids = new Set<string>();
   const known = (v: string) => views.some((x) => x.id === v);
   const routeOf = (o: Record<string, unknown>): Route | null => {
-    // v1: the view alone, read as that page's sub-path (an old needs-you pane opens Home on Needs you)
     if (typeof o.view === "string") {
       const r = known(o.view) ? rootOf(o.view) : fromPath(o.view, views);
       return known(r.view) && (known(o.view) || Object.hasOwn(RENAMED_VIEWS, o.view)) ? r : null;
@@ -255,9 +258,24 @@ export function parse(raw: unknown, views: readonly ViewPath[]): Layout | null {
     const r = o.route as Record<string, unknown> | undefined;
     if (!r || typeof r.view !== "string" || !Array.isArray(r.path) || !r.path.every((s) => typeof s === "string")) return null;
     if (!r.params || typeof r.params !== "object" || !Object.values(r.params).every((s) => typeof s === "string")) return null;
+    const params = r.params as Record<string,string>;
+    if (r.view === "outputs" || r.view === "needs-you") {
+      const route = fromPath(r.view, views);
+      if (params.item) route.params.item = route.view === "deliverables" ? params.item.replace(/^deliverable:/, "") : params.item;
+      return route;
+    }
+    if (r.view === "rules" || r.view === "wake-rules" || r.view === "profiles") return fromPath(r.view, views);
+    if (r.view === "home") {
+      const route = homeRoute(params.filter ?? "all", params.item);
+      if (params.files && route.view === "deliverables") route.params.files = params.files;
+      return known(route.view) ? route : null;
+    }
     const view = Object.hasOwn(RENAMED_VIEWS, r.view) ? RENAMED_VIEWS[r.view]! : r.view;
     if (!known(view)) return null;
-    return view === r.view ? { view, path: [...(r.path as string[])], params: { ...(r.params as Record<string, string>) } } : rootOf(view);
+    if (view !== r.view) return rootOf(view);
+    const kept = { ...(r.params as Record<string, string>) };
+    if (view === "deliverables" && kept.item) kept.item = kept.item.replace(/^deliverable:/, "");
+    return { view, path: [...(r.path as string[])], params: kept };
   };
   let bad = false;
   // null: dropped (a stale pane); `bad` marks a malformed tree, which drops the whole layout

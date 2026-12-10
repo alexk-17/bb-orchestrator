@@ -6,6 +6,8 @@ import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { Engine } from "../core/engine.ts";
 import { statusParams } from "../core/status.ts";
+import { gatherForTick, readBoard, settleColumns } from "../core/work-board.ts";
+import { staleTasks } from "../core/board-tidy.ts";
 
 const T0 = Date.parse("2026-11-23T10:00:00Z");
 
@@ -128,6 +130,17 @@ test("a change to the attached PR releases the hold: the card goes back where it
   assert.equal(t.hand?.holds, false);
   s.e.settleBoard();
   assert.deepEqual(s.moves().at(-1), { task: s.a, from_col: "shipped", to_col: "in_review", by: "engine", why: "PR #7 waits on CI" });
+});
+
+test("the minute tick's one gather, after its settle moved a card and released a hold, reads the board as a fresh gather does", () => {
+  const s = moving();
+  s.e.boardMove(s.a, "shipped");
+  s.clock.t += 60_000;
+  s.e.prSeen(s.e.agentByThread("T-th")!, "env-1", pr("open", 7, "pending", "review_required"));
+  const g = gatherForTick(s.db as never);
+  assert.equal(settleColumns(s.db as never, s.clock.t, { log: true }, g), 1, "the settle moved the card back to review");
+  assert.deepEqual(readBoard(s.db as never, s.clock.t, {}, g), readBoard(s.db as never, s.clock.t));
+  assert.deepEqual(staleTasks(s.db as never, s.clock.t, g), staleTasks(s.db as never, s.clock.t));
 });
 
 test("moving out of Waiting on you leaves the card open and waiting, and the notice names it", () => {

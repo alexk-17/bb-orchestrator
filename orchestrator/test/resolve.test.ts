@@ -5,7 +5,8 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import plugin from "../server.ts";
-import { Engine } from "../core/engine.ts";
+import { Engine, ORPHAN_SETTLE_MS } from "../core/engine.ts";
+import { prune } from "../core/retention.ts";
 
 type Thread = { id: string; projectId: string; environmentId: string | null; title: string; lastReadAt: number | null; latestAttentionAt: null; status: string; archivedAt: number | null };
 type Tool = { name: string; execute: (p: unknown, ctx: { threadId: string }) => Promise<{ content: { text: string }[]; isError?: boolean }> };
@@ -39,6 +40,7 @@ async function host() {
   pre.setEnvironment("T-w", "E1");
   pre.report(pre.agentByThread("T-w")!, "Done", "merged into main", null); // a local merge resolves once the thread reported
   const threads = new Map<string, Thread>();
+  const gone = new Set<string>(); // bb answers 404 for these; any other unknown id is a plain lookup failure
   const th = (id: string, environmentId: string | null) => threads.set(id, { id, projectId: "P1", environmentId, title: id, lastReadAt: null, latestAttentionAt: null, status: "idle", archivedAt: null });
   th("T-lead", "E0");
   th("T-w", "E1");
@@ -46,16 +48,19 @@ async function host() {
   const git = { E1: status([], 0) as unknown };
   const remotes: string[] = []; // none: a local-only repo
   const cap = { n: 1000 };
+  const env = { mergeBaseBranch: null as string | null, status: "ready" as string | undefined, path: worktree as string | null, hostId: "H1" as string | null, missing: false, error: null as unknown };
   const prs: Record<string, unknown> = {}; // no PR: this project merges locally
-  const rec = { archived: [] as string[], hidden: [] as string[], stopped: [] as string[], prompts: [] as string[], parented: [] as { threadId: string; parentThreadId: string; parentNotifications?: string }[] };
+  const rec = { archived: [] as string[], hidden: [] as string[], stopped: [] as string[], prompts: [] as string[], parented: [] as { threadId: string; parentThreadId: string; parentNotifications?: string }[], gitCalls: [] as string[] };
   const tools = new Map<string, Tool>();
   let cliRun: ((argv: string[], ctx: { threadId: string | null; cwd: string | null }) => Promise<{ exitCode: number; stdout: string; stderr?: string }>) | null = null;
   const noop: any = new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : noop), apply: () => noop });
   const sdk = {
+    system: { config: async () => ({ primaryHostId: "H1" }) },
     providers: { models: async () => ({ modelLoadError: null, providers: [{ id: "codex", available: true }], models: [{ id: "gpt-6-astra", model: "gpt-6-astra", isDefault: true }] }) },
     threads: {
       get: async ({ threadId }: { threadId: string }) => {
         const t = threads.get(threadId);
+        if (gone.has(threadId)) throw Object.assign(new Error("Thread not found"), { status: 404, code: "thread_not_found" });
         if (!t) throw new Error(`no thread ${threadId}`);
         return t;
       },
@@ -78,11 +83,18 @@ async function host() {
       },
       updatePluginMetadata: async () => ({}),
     },
-    environments: { get: async ({ environmentId }: { environmentId: string }) => ({ id: environmentId, path: worktree, mergeBaseBranch: null }) },
+    environments: {
+      get: async ({ environmentId }: { environmentId: string }) => {
+        if (environmentId === "E1" && env.error) throw env.error;
+        if (environmentId === "E1" && env.missing) throw Object.assign(new Error("HTTP 404: Environment not found"), { status: 404, code: "environment_not_found" });
+        return { id: environmentId, path: environmentId === "E1" ? env.path : worktree, hostId: environmentId === "E1" ? env.hostId : "H1", mergeBaseBranch: env.mergeBaseBranch, status: env.status };
+      },
+    },
     plugins: {
       callRpc: async ({ pluginId, method, input }: { pluginId: string; method: string; input: { environmentId?: string } }) => {
         if (pluginId === "bb--github-pr-status") return prs;
         if (pluginId !== "bb--git") throw new Error(`unexpected rpc ${pluginId}.${method}`);
+        rec.gitCalls.push(method);
         if (method === "refresh") return { ok: true };
         // like bb--git: at most `cap` rows unless a query names the branch
         if (method === "branches") return { branches: ["main", "feat"], remoteBranches: (input as { query?: string }).query ? remotes.filter((r) => r.includes((input as { query: string }).query)) : remotes.slice(0, cap.n) };
@@ -122,7 +134,7 @@ async function host() {
     const r = await cliRun!(argv, { threadId, cwd: null });
     return { stdout: r.stdout, stderr: r.stderr ?? "" };
   };
-  return { call, cli, rec, git, remotes, cap, prs, roleOf, worktree, threads, pre, db, root };
+  return { call, cli, rec, git, remotes, cap, env, prs, roleOf, worktree, threads, gone, pre, db, root };
 }
 
 test("a dirty worktree is refused with the reason, and nothing is archived", async () => {
@@ -325,6 +337,57 @@ test("the base's and the branch's remote copies are found past bb's page of remo
   assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /closed without merging and it has reported; worktree clean: its branch is pushed \(origin\/feat\)/);
 });
 
+const timedOut = () => {
+  throw new Error("git log --no-walk=unsorted --stdin -p --format=commit %H timed out after 15000ms");
+};
+const answeredUnavailable = () => ({ outcome: "unavailable", reason: "git_failed", message: "git log --no-walk=unsorted --stdin -p --format=commit %H timed out after 15000ms" });
+const far = (h: Awaited<ReturnType<typeof host>>, files: string[], aheadOfRemote: number, baseRead: () => unknown = timedOut) => {
+  h.env.mergeBaseBranch = "dev";
+  h.remotes.push("origin/main", "origin/dev", "origin/feat");
+  h.git.E1 = (input: { mergeBaseBranch?: string }) => {
+    if (input.mergeBaseBranch === undefined) return { ...status(files, 0), workspace: { ...status(files, 0).workspace, mergeBase: null } };
+    if (input.mergeBaseBranch === "origin/feat") return status(files, aheadOfRemote, "origin/feat");
+    return baseRead();
+  };
+};
+
+test("a clean branch 0 ahead of its remote copy resolves though the read against its first base times out", async () => {
+  const h = await host();
+  far(h, [], 0);
+  h.prs.E1 = { outcome: "available", pullRequest: { url: "https://github.com/o/r/pull/9", number: 9, state: "merged", attention: "none", checks: { state: "passing" } } };
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /Resolved thread:demo:1 \(its PR is merged; worktree clean: its branch is pushed \(origin\/feat\)/);
+  assert.deepEqual(h.rec.archived, ["T-w"]);
+});
+
+test("bb answering the timed-out base read as unavailable, not a throw, falls back the same way", async () => {
+  const h = await host();
+  far(h, [], 0, answeredUnavailable);
+  h.prs.E1 = { outcome: "available", pullRequest: { url: "https://github.com/o/r/pull/9", number: 9, state: "merged", attention: "none", checks: { state: "passing" } } };
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /Resolved thread:demo:1 \(its PR is merged; worktree clean: its branch is pushed \(origin\/feat\)/);
+  const h2 = await host();
+  far(h2, [], 2, answeredUnavailable);
+  assert.match(await h2.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: its branch couldn't be compared with its base \(.*timed out after 15000ms\) and origin\/feat is behind/);
+  assert.deepEqual(h2.rec.archived, []);
+});
+
+test("a timed-out base read never excuses uncommitted changes", async () => {
+  const h = await host();
+  far(h, ["src/a.ts"], 0);
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: uncommitted changes in 1 file\(s\): src\/a\.ts/);
+  assert.deepEqual(h.rec.archived, []);
+});
+
+test("a timed-out base read never excuses commits missing from the remote copy, or a branch with no remote copy", async () => {
+  const h = await host();
+  far(h, [], 2);
+  const out = await h.call("orch_resolve", { to: "thread:demo:1" });
+  assert.match(out, /isn't clean: its branch couldn't be compared with its base \(.*timed out after 15000ms\) and origin\/feat is behind/);
+  assert.deepEqual(h.rec.archived, []);
+  h.remotes.splice(h.remotes.indexOf("origin/feat"), 1);
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /timed out after 15000ms\) and feat isn't pushed/);
+  assert.deepEqual(h.rec.archived, []);
+});
+
 // 2026-11-17 (the owner, via a lead): "we should be allow to close threads with open prs we just need to track them". A
 // thread whose open PR someone else now owns resolves with handed_off; the PR is kept on the project page, not lost.
 test("an open PR handed off to someone else resolves, and the project lists it under Handed off", async () => {
@@ -358,4 +421,186 @@ test("handed_off never excuses a dirty worktree: the work would be lost with the
   assert.deepEqual(h.rec.archived, []);
   assert.equal(h.roleOf("T-w"), true);
   assert.equal(h.pre.handedOffPrs().size, 0);
+});
+
+/** An approved one-thread plan whose slot the never-reported thread:demo:2 (T-x) holds: the shape a failed start leaves. */
+function orphan(h: Awaited<ReturnType<typeof host>>, ageMs = ORPHAN_SETTLE_MS + 60_000) {
+  const cos = h.pre.register("T-cos", "cos", null);
+  const lead = h.pre.agentByThread("T-lead")!;
+  const d = h.pre.ask(lead, { title: "Plan?", question: "Start it?", options: [{ label: "Go" }, { label: "Not now" }], kind: "plan", threads: 1 });
+  h.pre.triageAskPerson(cos, d.id, { question: "demo wants a thread", options: [{ label: "x" }, { label: "y" }], allowText: true });
+  h.pre.personAnswer(d.id, h.pre.needsYou().cards[0]!.rev, "1", null, "desktop");
+  h.pre.confirmSpawn(h.pre.reserveSpawn(lead, d.id), "T-x");
+  h.pre.register("T-x", "thread", "demo", "T-lead");
+  h.db.prepare("UPDATE agents SET created_at = created_at - ? WHERE thread_id = 'T-x'").run(ageMs);
+  h.gone.add("T-x");
+  return { lead, plan: d.id };
+}
+
+// preview-env 6 and 7: bb answered 502 and rolled both starts back, but the roles stayed, and nothing could resolve them.
+test("a never-reported role whose bb thread is gone is retired, and its plan slot starts one new thread", async () => {
+  const h = await host();
+  const { lead, plan } = orphan(h);
+  assert.throws(() => h.pre.reserveSpawn(lead, plan), /all started/, "the orphan holds the plan's only slot");
+  const out = await h.call("orch_resolve", { to: "thread:demo:2" });
+  assert.match(out, /Resolved thread:demo:2 \(bb has no thread for it and it never reported\)\. Its role is retired and its plan slot is free\./);
+  assert.equal(h.roleOf("T-x"), false);
+  assert.deepEqual(h.rec.archived, [], "there is no bb thread to archive");
+  h.pre.reserveSpawn(lead, plan);
+  assert.throws(() => h.pre.reserveSpawn(lead, plan), /all started/, "exactly one new start");
+  assert.ok(h.db.prepare("SELECT 1 FROM board WHERE kind = 'resolved' AND ref = 'T-x'").get(), "the resolve is on the board with its reason");
+});
+
+test("a role younger than the settle window is refused with how long to wait: bb may still be rolling its start back", async () => {
+  const h = await host();
+  const { lead, plan } = orphan(h, ORPHAN_SETTLE_MS - 120_000);
+  const out = await h.call("orch_resolve", { to: "thread:demo:2" });
+  const wait = Number(out.match(/still settling, try again in (\d+) s/)?.[1]);
+  assert.ok(wait > 100 && wait <= 120, out);
+  assert.equal(h.roleOf("T-x"), true);
+  assert.throws(() => h.pre.reserveSpawn(lead, plan), /all started/, "the slot stays held");
+});
+
+test("a role the missing-thread clock already retired is resolved for good on a fresh 404, and frees its slot", async () => {
+  const h = await host();
+  const { lead, plan } = orphan(h);
+  h.pre.setStatus("T-x", "archived", true);
+  assert.equal((h.db.prepare("SELECT retirement_kind AS k FROM agents WHERE thread_id = 'T-x'").get() as { k: string }).k, "missing");
+  const out = await h.call("orch_resolve", { to: "thread:demo:2" });
+  assert.match(out, /Resolved thread:demo:2 \(bb has no thread for it and it never reported\)/);
+  assert.equal((h.db.prepare("SELECT retirement_kind AS k FROM agents WHERE thread_id = 'T-x'").get() as { k: string }).k, "explicit", "the clock can no longer bring it back");
+  h.pre.reserveSpawn(lead, plan);
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:2" }), /already resolved/);
+});
+
+test("a role that reported is never resolved as a failed start, even after retention prunes the board", async () => {
+  const h = await host();
+  const { lead, plan } = orphan(h);
+  h.pre.report(h.pre.agentByThread("T-x")!, "Done", "work", null);
+  h.db.prepare("UPDATE board SET at = at - ? WHERE from_address = 'thread:demo:2'").run(40 * 86_400_000);
+  h.pre.setStatus("T-x", "archived", true);
+  prune(h.db as never, Date.now(), { retentionDays: 30, activityRetentionDays: 30 });
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:2" }), /it has reported: it isn't resolved as a failed start/);
+  assert.throws(() => h.pre.reserveSpawn(lead, plan), /all started/, "its slot stays used");
+});
+
+test("a lookup that fails without bb's not-found retires nothing", async () => {
+  const h = await host();
+  const { lead, plan } = orphan(h);
+  h.gone.delete("T-x");
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:2" }), /no thread T-x/);
+  assert.equal(h.roleOf("T-x"), true);
+  assert.throws(() => h.pre.reserveSpawn(lead, plan), /all started/);
+});
+
+test("a worktree bb--git reports as path_not_found resolves once non-git gates pass, closing mail and retiring the role", async () => {
+  const h = await host();
+  rmSync(h.worktree, { recursive: true, force: true });
+  h.git.E1 = { outcome: "unavailable", failure: { code: "path_not_found", workspacePath: h.worktree, message: `Path does not exist: ${h.worktree}` } };
+  const mail = h.pre.send(h.pre.agentByThread("T-lead")!, "thread:demo:1", "Please wrap up", null);
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /hasn't read its last report/, "other resolve gates still hold");
+  assert.equal(h.roleOf("T-w"), true);
+  assert.deepEqual(h.rec.archived, []);
+  h.threads.get("T-w")!.lastReadAt = Date.now() + 1000;
+  const out = await h.call("orch_resolve", { to: "thread:demo:1" });
+  assert.match(out, /Resolved thread:demo:1 \(the owner has read its final report; worktree clean: its worktree no longer exists\)\. Archived T-w\./);
+  assert.equal(h.roleOf("T-w"), false);
+  assert.deepEqual(h.rec.archived, ["T-w"]);
+  const row = h.db.prepare("SELECT body FROM board WHERE kind = 'resolved' AND ref = 'T-w'").get() as { body: string };
+  assert.match(row.body, /its worktree no longer exists/);
+  const msg = h.db.prepare("SELECT outcome FROM items WHERE id = ?").get(mail.id) as { outcome: string | null };
+  assert.ok(msg.outcome !== null, "waiting mail to the retired thread is closed");
+});
+
+test("a destroyed environment refuses while its folder still exists, and resolves once the folder is deleted or has no path", async () => {
+  const h1 = await host();
+  h1.env.status = "destroyed";
+  h1.prs.E1 = { outcome: "available", pullRequest: { url: "https://github.com/o/r/pull/9", number: 9, state: "merged", attention: "none", checks: { state: "passing" } } };
+  assert.match(await h1.call("orch_resolve", { to: "thread:demo:1" }), new RegExp(`isn't clean: its environment is destroyed but its worktree is still at ${h1.worktree.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.equal(h1.roleOf("T-w"), true);
+  assert.deepEqual(h1.rec.archived, []);
+  assert.deepEqual(h1.rec.gitCalls, [], "destroyed local check runs before bb--git");
+
+  rmSync(h1.worktree, { recursive: true, force: true });
+  assert.match(await h1.call("orch_resolve", { to: "thread:demo:1" }), /Resolved thread:demo:1 \(its PR is merged; worktree clean: its worktree no longer exists\)\. Archived T-w\./);
+  assert.equal(h1.roleOf("T-w"), false);
+  assert.deepEqual(h1.rec.archived, ["T-w"]);
+  assert.deepEqual(h1.rec.gitCalls, [], "destroyed local worktree with folder deleted skips bb--git");
+
+  const hNoPath = await host();
+  hNoPath.env.status = "destroyed";
+  hNoPath.env.path = null;
+  hNoPath.threads.get("T-w")!.lastReadAt = Date.now() + 1000;
+  assert.match(await hNoPath.call("orch_resolve", { to: "thread:demo:1" }), /Resolved thread:demo:1 \(the owner has read its final report; worktree clean: its worktree no longer exists\)\. Archived T-w\./);
+  assert.equal(hNoPath.roleOf("T-w"), false);
+
+  const hRemote = await host();
+  hRemote.env.status = "destroyed";
+  hRemote.env.hostId = "H-remote";
+  hRemote.git.E1 = () => {
+    throw new Error("Workspace no longer exists.");
+  };
+  hRemote.threads.get("T-w")!.lastReadAt = Date.now() + 1000;
+  assert.match(await hRemote.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: its environment is destroyed but its worktree is still at /);
+  assert.equal(hRemote.roleOf("T-w"), true);
+});
+
+test("a deleted environment record resolves and notes on the board that nothing was kept; a bare 404 without bb's code still refuses", async () => {
+  const h1 = await host();
+  h1.env.error = Object.assign(new Error("Environment not found"), { status: 404 });
+  h1.threads.get("T-w")!.lastReadAt = Date.now() + 1000;
+  assert.match(await h1.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: its git status couldn't be read \(Environment not found\)/);
+  assert.equal(h1.roleOf("T-w"), true);
+  assert.deepEqual(h1.rec.archived, []);
+
+  const h2 = await host();
+  h2.env.missing = true;
+  h2.threads.get("T-w")!.lastReadAt = Date.now() + 1000;
+  assert.match(await h2.call("orch_resolve", { to: "thread:demo:1" }), /Resolved thread:demo:1 \(the owner has read its final report; worktree clean: its worktree no longer exists\)\. Archived T-w\./);
+  assert.equal(h2.roleOf("T-w"), false);
+  assert.deepEqual(h2.rec.archived, ["T-w"]);
+  const row = h2.db.prepare("SELECT body FROM board WHERE kind = 'archived' AND ref = 'T-w'").get() as { body: string };
+  assert.match(row.body, /kept nothing: bb has no record of its environment/);
+});
+
+test("path_not_found on this host is corroborated with existsSync and refuses on disagreement; on a remote host path_not_found alone resolves", async () => {
+  const hLocal = await host();
+  hLocal.threads.get("T-w")!.lastReadAt = Date.now() + 1000;
+  hLocal.git.E1 = { outcome: "unavailable", failure: { code: "path_not_found", workspacePath: hLocal.worktree, message: `Path does not exist: ${hLocal.worktree}` } };
+  assert.match(await hLocal.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: its git status reported its worktree missing, but .* still exists/);
+  assert.equal(hLocal.roleOf("T-w"), true);
+  assert.deepEqual(hLocal.rec.archived, []);
+
+  const hRemote = await host();
+  hRemote.env.hostId = "H-remote";
+  hRemote.threads.get("T-w")!.lastReadAt = Date.now() + 1000;
+  hRemote.git.E1 = { outcome: "unavailable", failure: { code: "path_not_found", workspacePath: "/remote/wt", message: "Path does not exist: /remote/wt" } };
+  assert.match(await hRemote.call("orch_resolve", { to: "thread:demo:1" }), /Resolved thread:demo:1 \(the owner has read its final report; worktree clean: its worktree no longer exists\)\. Archived T-w\./);
+  assert.equal(hRemote.roleOf("T-w"), false);
+  assert.deepEqual(hRemote.rec.archived, ["T-w"]);
+});
+
+test("an offline host, a timeout, a permission error and another unavailable reason still refuse with today's message", async () => {
+  const h = await host();
+  h.threads.get("T-w")!.lastReadAt = Date.now() + 1000;
+
+  h.git.E1 = () => {
+    throw Object.assign(new Error("Host is offline"), { code: "host_unavailable" });
+  };
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: its git status couldn't be read \(Host is offline\)/);
+
+  h.git.E1 = { outcome: "unavailable", failure: { code: "unknown", message: "git status timed out after 15000ms" } };
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: its git status is unavailable \(git status timed out after 15000ms\)/);
+
+  h.git.E1 = { outcome: "unavailable", failure: { code: "permission_denied", message: "EACCES: permission denied" } };
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: its git status is unavailable \(EACCES: permission denied\)/);
+
+  h.git.E1 = { outcome: "unavailable", failure: { code: "not_git_repo", message: "Path is not a git repository" } };
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: its git status is unavailable \(Path is not a git repository\)/);
+
+  h.env.error = Object.assign(new Error("HTTP 503: service unavailable"), { status: 503 });
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: its git status couldn't be read \(HTTP 503: service unavailable\)/);
+
+  assert.equal(h.roleOf("T-w"), true);
+  assert.deepEqual(h.rec.archived, []);
 });

@@ -7,6 +7,7 @@ import { Progress } from "./ui/progress";
 import { Separator } from "./ui/separator";
 
 import type { PoolAccount, PoolProvider, PoolSnapshot } from "../lib/pool";
+import type { AntigravityState } from "../lib/antigravity";
 import { accountState, providerState, routingAccount, rowWindows } from "../lib/pool-view";
 
 const PROVIDERS = [
@@ -159,6 +160,49 @@ function ProviderGroup({ provider, name, snapshot, loginWindows, now }: {
   );
 }
 
+function AntigravitySection({ antigravity, now }: { antigravity: AntigravityState; now: Date }): ReactNode {
+  if (antigravity.status === "off") return null;
+  const groups =
+    antigravity.status === "ok"
+      ? antigravity.groups
+      : antigravity.status === "unavailable"
+        ? antigravity.snapshot?.groups ?? null
+        : null;
+  const staleAt =
+    antigravity.status === "unavailable" && antigravity.snapshot
+      ? antigravity.snapshot.readAt
+      : null;
+  const staleAge = staleAt ? ageText(staleAt) : "";
+  return (
+    <section aria-label="Antigravity" className="flex min-w-0 flex-col gap-2">
+      <div className="sticky top-0 z-10 -mx-1.5 flex items-baseline justify-between gap-2 bg-[var(--popover,var(--background))] px-1.5 pb-0.5">
+        <span className={HEADING}>Antigravity</span>
+      </div>
+      {groups ? (
+        <>
+          {groups.map((group) => (
+            <div key={group.name} className="flex min-w-0 flex-col gap-1">
+              <div className="truncate text-xs font-medium" title={group.name}>
+                {group.name}
+              </div>
+              <Bars windows={group.windows} owner={`Antigravity · ${group.name}`} now={now} />
+            </div>
+          ))}
+          {staleAt ? (
+            <div className={SMALL} title={new Date(staleAt).toLocaleString()}>
+              {staleAge ? `${staleAge} · refresh failed` : "Refresh failed"}
+            </div>
+          ) : null}
+        </>
+      ) : (
+        <div className="text-xs text-muted-foreground">
+          {antigravity.status === "loading" ? "Loading…" : "Unavailable"}
+        </div>
+      )}
+    </section>
+  );
+}
+
 export function UsagePopover({
   state,
   detailsHref,
@@ -172,6 +216,8 @@ export function UsagePopover({
 }): ReactNode {
   const pool = state?.pool;
   const snapshot = pool && pool.status !== "off" ? pool.snapshot : null;
+  const antigravity = state?.antigravity;
+  const showAntigravity = !!antigravity && antigravity.status !== "off";
   const loginInPool = snapshot?.accounts.some((account) => account.current);
   const showLogin = !loginInPool;
   const loginHasLimits = !!state && (state.status === "ok" || hasFigures(state));
@@ -216,21 +262,27 @@ export function UsagePopover({
         ) : <Note line={statusLine(state)} />
       )}
       {loginHasLimits && state.status !== "ok" ? <Note line={staleLine(state)} /> : null}
-      {snapshot ? (
+      {snapshot || showAntigravity ? (
         <>
-          {showLogin && loginHasLimits ? <Separator decorative={false} className="my-0.5" /> : null}
+          {showLogin && (loginHasLimits || showAntigravity) ? <Separator decorative={false} className="my-0.5" /> : null}
           <div className="-mx-1.5 flex max-h-[50vh] flex-col gap-2.5 overflow-y-auto px-1.5">
-            {PROVIDERS.map(({ id, name }, index) => (
+            {snapshot ? PROVIDERS.map(({ id, name }, index) => (
               <div key={id} className="flex flex-col gap-2.5">
                 {index > 0 ? <Separator decorative={false} /> : null}
                 <ProviderGroup provider={id} name={name} snapshot={snapshot} loginWindows={loginWindows} now={now} />
               </div>
-            ))}
+            )) : null}
+            {showAntigravity ? (
+              <div className="flex flex-col gap-2.5">
+                {snapshot ? <Separator decorative={false} /> : null}
+                <AntigravitySection antigravity={antigravity} now={now} />
+              </div>
+            ) : null}
           </div>
         </>
       ) : null}
       {poolNote ? <Note line={poolNote} /> : null}
-      {state && (loginHasLimits || snapshot) ? (
+      {state && (loginHasLimits || snapshot || showAntigravity) ? (
         <a href={detailsHref} onClick={onDetails} className="w-fit text-xs text-primary no-underline hover:underline">
           More details →
         </a>

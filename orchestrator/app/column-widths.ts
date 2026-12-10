@@ -24,8 +24,8 @@
 // the first version's px are read once as shares of REF_BOX.
 import { useCallback, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 
-/** One column: its key, its header text (for the handle's label), its default width in px (null: fills), its minimum. */
-export type ColumnSpec = { id: string; label: string; width: number | null; min: number };
+/** One column: its key, its header text (for the handle's label), its default width in px (null: fills), its minimum and optional maximum. */
+export type ColumnSpec = { id: string; label: string; width: number | null; min: number; max?: number };
 /** The widths someone set, by column id; a missing column has its default. */
 export type Widths = Record<string, number>;
 /** The widths kept: each set column's share of the box it was set in (0.125: an eighth of the box). */
@@ -41,7 +41,7 @@ export const MAX_WIDTH = 1600;
 /** One arrow-key press on a focused handle. */
 export const KEY_STEP = 16;
 
-export const clampWidth = (c: ColumnSpec, w: number) => Math.round(Math.min(MAX_WIDTH, Math.max(c.min, w)));
+export const clampWidth = (c: ColumnSpec, w: number) => Math.round(Math.min(c.max ?? MAX_WIDTH, Math.max(c.min, w)));
 
 /** Stored widths for these columns: unknown ids, non-numbers and junk are dropped, the rest clamped. {} for anything malformed. */
 export function parseWidths(raw: string | null, cols: ColumnSpec[]): Widths {

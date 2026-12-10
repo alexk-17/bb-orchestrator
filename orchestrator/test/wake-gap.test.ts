@@ -47,13 +47,13 @@ function setup(gap = GAP) {
 
 test("a burst of 5 ACTION items in 30 s, soon after a wake, is one wake carrying all five", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "earlier work", null);
+  s.e.send(s.cos, s.lead.address, "earlier work", null, null, { severity: "ACTION" });
   await s.run(3000);
   assert.equal(s.wakesOf(s.lead).length, 1);
   s.handle(s.lead);
   const burst: Item[] = [];
   for (let n = 1; n <= 5; n++) {
-    burst.push(s.e.send(s.worker, s.lead.address, `question ${n}`, null));
+    burst.push(s.e.send(s.worker, s.lead.address, `question ${n}`, null, null, { severity: "ACTION" }));
     await s.run(7000); // 5 items over ~30 s, each acked digest would have been a turn before
   }
   await s.run(GAP);
@@ -64,11 +64,11 @@ test("a burst of 5 ACTION items in 30 s, soon after a wake, is one wake carrying
 
 test("without the gap the same burst is five wakes: the gap is what saves the turns", async () => {
   const s = setup(0);
-  s.e.send(s.cos, s.lead.address, "earlier work", null);
+  s.e.send(s.cos, s.lead.address, "earlier work", null, null, { severity: "ACTION" });
   await s.run(3000);
   s.handle(s.lead);
   for (let n = 1; n <= 5; n++) {
-    s.e.send(s.worker, s.lead.address, `question ${n}`, null);
+    s.e.send(s.worker, s.lead.address, `question ${n}`, null, null, { severity: "ACTION" });
     await s.run(7000);
     s.handle(s.lead);
   }
@@ -78,7 +78,7 @@ test("without the gap the same burst is five wakes: the gap is what saves the tu
 test("a burst with no wake before it: the first item wakes after the debounce, the other four ride one more wake", async () => {
   const s = setup();
   for (let n = 1; n <= 5; n++) {
-    s.e.send(s.worker, s.lead.address, `question ${n}`, null);
+    s.e.send(s.worker, s.lead.address, `question ${n}`, null, null, { severity: "ACTION" });
     await s.run(7000);
     if (n === 1) s.handle(s.lead); // the lead handles the wake it got
   }
@@ -91,7 +91,7 @@ test("a burst with no wake before it: the first item wakes after the debounce, t
 
 test("the owner's direct message inside the gap wakes the lead at once", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "earlier work", null);
+  s.e.send(s.cos, s.lead.address, "earlier work", null, null, { severity: "ACTION" });
   await s.run(3000);
   s.handle(s.lead);
   const first = s.wakesOf(s.lead)[0]!.at;
@@ -108,7 +108,7 @@ test("the owner's answer to a lead's card inside the gap wakes it at once", asyn
   const s = setup();
   const card = s.e.ask(s.lead, { title: "Go?", question: "Go ahead?", options: [{ label: "Yes" }, { label: "No" }] });
   s.e.triageAskPerson(s.cos, card.id, { question: "Go ahead?", options: [{ label: "Yes" }, { label: "No" }], allowText: true });
-  s.e.send(s.cos, s.lead.address, "earlier work", null);
+  s.e.send(s.cos, s.lead.address, "earlier work", null, null, { severity: "ACTION" });
   await s.run(3000);
   s.handle(s.lead);
   const n = s.wakesOf(s.lead).length;
@@ -121,7 +121,7 @@ test("the owner's answer to a lead's card inside the gap wakes it at once", asyn
 
 test("an item whose deadline passes inside the gap wakes the lead at its deadline", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "earlier work", null);
+  s.e.send(s.cos, s.lead.address, "earlier work", null, null, { severity: "ACTION" });
   await s.run(3000);
   s.handle(s.lead);
   const due = s.clock.t + 20_000;
@@ -135,27 +135,27 @@ test("an item whose deadline passes inside the gap wakes the lead at its deadlin
 
 test("a gap-held wake is written to its due time, so the wake timer fires for it", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "earlier work", null);
+  s.e.send(s.cos, s.lead.address, "earlier work", null, null, { severity: "ACTION" });
   await s.run(3000);
   s.handle(s.lead);
   const first = s.wakesOf(s.lead)[0]!.at;
-  s.e.send(s.worker, s.lead.address, "a report", null);
+  s.e.send(s.worker, s.lead.address, "a report", null, null, { severity: "ACTION" });
   await s.run(5000);
   const w = s.e.batch.wakes().find((x) => x.recipient === s.lead.address)!;
   assert.equal(w.state, "pending");
   assert.equal(w.due_at, first + GAP, "the timer arms for the earliest pending due_at in the future");
 });
 
-test("notices alone never wake a lead, even for hours, and ride with its next wake", async () => {
+test("notices alone wait during the low window and ride with the next wake, then fire once the window ends", async () => {
   const s = setup();
   s.e.notifySupervisor(s.worker, `finished a turn. Last words: "parser done"`);
-  s.e.ack(s.worker, s.e.send(s.lead, s.worker.address, "do the parser", null).id, "done", "parser done");
+  s.e.ack(s.worker, s.e.send(s.lead, s.worker.address, "do the parser", null, null, { severity: "ACTION" }).id, "done", "parser done");
   await s.run(5000);
   s.handle(s.worker);
-  s.clock.t += 3 * 3_600_000;
+  s.clock.t += 15 * 60_000;
   await s.run(5000);
-  assert.equal(s.wakesOf(s.lead).length, 0, "a turn end and an ack notice start no turn");
-  const real = s.e.send(s.cos, s.lead.address, "next task", null);
+  assert.equal(s.wakesOf(s.lead).length, 0, "a turn end and an ack notice wait inside the 30-minute low window");
+  const real = s.e.send(s.cos, s.lead.address, "next task", null, null, { severity: "ACTION" });
   await s.run(3000);
   const w = s.wakesOf(s.lead);
   assert.equal(w.length, 1);
@@ -176,14 +176,14 @@ test("a status nudge waits for a real turn after the publish, and never wakes th
   assert.equal(nudges().length, 0, "no wake since the publish: the lead can't have moved on, so no nudge");
   await s.run(GAP);
   assert.equal(s.wakesOf(s.lead).length, 0);
-  s.e.send(s.cos, s.lead.address, "real work", null);
+  s.e.send(s.cos, s.lead.address, "real work", null, null, { severity: "ACTION" });
   await s.run(3000);
   s.handle(s.lead);
   s.e.tick();
   assert.equal(nudges().length, 1, "after a real turn the stale status is nudged");
   await s.run(GAP * 3);
   assert.equal(s.wakesOf(s.lead).length, 1, "the nudge itself wakes no one");
-  s.e.send(s.cos, s.lead.address, "more work", null);
+  s.e.send(s.cos, s.lead.address, "more work", null, null, { severity: "ACTION" });
   await s.run(3000);
   assert.match(s.wakesOf(s.lead)[1]!.text, /Your status on the project page/, "it rides with the next real wake");
 });
@@ -194,7 +194,7 @@ test("no actionable item waits more than the gap plus the debounce for an idle l
   const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
   const items: Item[] = [];
   for (let sec = 0; sec < 30 * 60; sec++) {
-    if (rnd() < 0.03) items.push(s.e.send(s.worker, s.lead.address, `item at ${sec}`, null));
+    if (rnd() < 0.03) items.push(s.e.send(s.worker, s.lead.address, `item at ${sec}`, null, null, { severity: "ACTION" }));
     s.clock.t += 1000;
     await s.e.flush();
     if (s.wakesOf(s.lead).at(-1)?.at === s.clock.t) s.handle(s.lead);
@@ -220,7 +220,7 @@ test("the CoS, the Steward and threads keep their wakes: the gap is for leads on
     [s.worker, s.lead],
   ] as const) {
     for (let n = 1; n <= 3; n++) {
-      s.e.send(from, to.address, `note ${n}`, null);
+      s.e.send(from, to.address, `note ${n}`, null, null, { severity: "ACTION" });
       await s.run(5000);
       s.handle(to);
     }
@@ -236,7 +236,7 @@ test("the CoS, the Steward and threads keep their wakes: the gap is for leads on
 
 test("the owner's Resend inside the gap goes at once", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "work", null);
+  s.e.send(s.cos, s.lead.address, "work", null, null, { severity: "ACTION" });
   await s.run(3000);
   assert.equal(s.wakesOf(s.lead).length, 1);
   s.e.batch.rewake(s.lead.address); // unacked: the owner presses Resend
@@ -246,23 +246,23 @@ test("the owner's Resend inside the gap goes at once", async () => {
 
 test("a lead's successor after a handoff doesn't wait out its predecessor's gap", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "work", null);
+  s.e.send(s.cos, s.lead.address, "work", null, null, { severity: "ACTION" });
   await s.run(3000);
   s.handle(s.lead);
-  s.e.send(s.cos, s.lead.address, "more work", null);
+  s.e.send(s.cos, s.lead.address, "more work", null, null, { severity: "ACTION" });
   const succ = s.e.takeOver(s.lead.threadId, "T-lead-2", "test handoff", { from: null, to: "claude-code" });
   s.e.setStatus(succ.threadId, "idle");
   await s.run(4000);
   assert.equal(s.wakesOf(succ).length, 1);
 });
 
-test("many held notices: the wake still says what it couldn't show, and orch_inbox reaches the actionable item", async () => {
+test("many held items past the digest cap: the wake says what it couldn't show, and orch_inbox reaches the rest", async () => {
   const s = setup();
-  for (let n = 0; n < 60; n++) s.e.notifySupervisor(s.worker, `finished a turn. Last words: ${JSON.stringify(`step ${n} ${"x".repeat(380)}`)}`);
-  const real = s.e.send(s.cos, s.lead.address, "the real question", null);
+  for (let n = 0; n < 30; n++) s.e.send(s.worker, s.lead.address, `step ${n} ${"x".repeat(700)}`, null, null, { severity: "ACTION" });
+  const real = s.e.send(s.cos, s.lead.address, "the real question", null, null, { severity: "ACTION" });
   await s.run(3000);
   const w = s.wakesOf(s.lead)[0]!;
-  assert.ok(!w.text.includes(real.id), "the oldest notices fill the digest");
+  assert.ok(!w.text.includes(real.id), "the oldest items fill the digest");
   assert.match(w.text, /more unread, not shown here and not covered by this cursor: ack this cursor, then read them with orch_inbox\./);
   const all = s.e.batch.read(s.lead);
   assert.ok(all.text.includes(real.id), "orch_inbox shows everything, the actionable item included");
@@ -274,8 +274,8 @@ test("many held notices: the wake still says what it couldn't show, and orch_inb
 
 test("a lead that acks only a capped digest's cursor is woken again for the rest within the gap, not after the resend", async () => {
   const s = setup();
-  for (let n = 0; n < 60; n++) s.e.notifySupervisor(s.worker, `finished a turn. Last words: ${JSON.stringify(`step ${n} ${"x".repeat(380)}`)}`);
-  const real = s.e.send(s.cos, s.lead.address, "the real question", null);
+  for (let n = 0; n < 30; n++) s.e.send(s.worker, s.lead.address, `step ${n} ${"x".repeat(700)}`, null, null, { severity: "ACTION" });
+  const real = s.e.send(s.cos, s.lead.address, "the real question", null, null, { severity: "ACTION" });
   await s.run(3000);
   const first = s.wakesOf(s.lead)[0]!;
   const cursor = first.text.match(/orch_ack\(through="([0-9a-f]+)"\)/)![1]!;
@@ -287,24 +287,22 @@ test("a lead that acks only a capped digest's cursor is woken again for the rest
   assert.ok(w[1]!.text.includes(real.id));
 });
 
-test("the owner's approval of a deliverable wakes no one alone, but brings a gap-held wake forward", async () => {
+test("the owner's approval of a deliverable is always high: wakes at once and skips the gap", async () => {
   const s = setup();
   const proof = [{ kind: "link" as const, caption: "the run", url: "https://example.com/run/1" }];
   const d = s.e.deliver(s.lead, { title: "Export", summary: "Done.", proof }, { roots: [] });
-  s.e.send(s.cos, s.lead.address, "earlier work", null);
+  s.e.send(s.cos, s.lead.address, "earlier work", null, null, { severity: "ACTION" });
   await s.run(3000);
   s.handle(s.lead);
   s.e.personApprove(d.id, d.rev, "looks good");
-  await s.run(GAP + 5000);
-  assert.equal(s.wakesOf(s.lead).length, 1, "an approval with no next action is a notice: it starts no turn on its own");
-  s.e.send(s.worker, s.lead.address, "a question", null);
-  s.e.send(s.cos, s.lead.address, "earlier work again", null);
   await s.run(3000);
+  assert.equal(s.wakesOf(s.lead).length, 2, "a deliverable approval is always high and wakes at once");
+  assert.match(s.wakesOf(s.lead).at(-1)!.text, /approved/);
   s.handle(s.lead);
   const n = s.wakesOf(s.lead).length;
-  s.e.send(s.worker, s.lead.address, "inside the gap", null);
+  s.e.send(s.worker, s.lead.address, "inside the gap", null, null, { severity: "ACTION" });
   await s.run(5000);
-  assert.equal(s.wakesOf(s.lead).length, n, "mail inside the gap waits");
+  assert.equal(s.wakesOf(s.lead).length, n, "non-owner mail inside the gap waits");
   const d2 = s.e.deliver(s.lead, { title: "Import", summary: "Done.", proof }, { roots: [] });
   s.e.personApprove(d2.id, d2.rev, null);
   await s.run(3000);
@@ -314,8 +312,8 @@ test("the owner's approval of a deliverable wakes no one alone, but brings a gap
 
 test("the CoS's partial ack of its capped digest answers its wake: the rest wakes it at once, and the wake never dies of it", async () => {
   const s = setup();
-  for (let n = 0; n < 60; n++) s.e.notifySupervisor(s.lead, `finished a turn. Last words: ${JSON.stringify(`step ${n} ${"x".repeat(380)}`)}`);
-  s.e.send(s.lead, s.cos.address, "the real question", null);
+  for (let n = 0; n < 30; n++) s.e.send(s.lead, s.cos.address, `step ${n} ${"x".repeat(700)}`, null, null, { severity: "ACTION" });
+  s.e.send(s.lead, s.cos.address, "the real question", null, null, { severity: "ACTION" });
   await s.run(3000);
   for (let page = 0; page < 6 && s.e.batch.read(s.cos).count; page++) {
     const w = s.wakesOf(s.cos).at(-1)!;
@@ -331,10 +329,10 @@ test("the CoS's partial ack of its capped digest answers its wake: the rest wake
 // turns the gap off to get mail through now.
 async function heldWake() {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "earlier work", null);
+  s.e.send(s.cos, s.lead.address, "earlier work", null, null, { severity: "ACTION" });
   await s.run(3000);
   s.handle(s.lead);
-  s.e.send(s.worker, s.lead.address, "inside the gap", null);
+  s.e.send(s.worker, s.lead.address, "inside the gap", null, null, { severity: "ACTION" });
   await s.run(3000);
   assert.equal(s.wakesOf(s.lead).length, 1, "held by the gap");
   return s;
@@ -376,10 +374,10 @@ test("a wake that comes due while a flush waits on another delivery goes in the 
     if (threadId === s.cos.threadId) s.clock.t += 3000; // the CoS's delivery takes 3 s
     return fast(threadId, text, item);
   };
-  s.e.send(s.lead, s.cos.address, "for the CoS", null);
+  s.e.send(s.lead, s.cos.address, "for the CoS", null, null, { severity: "ACTION" });
   await s.e.flush(); // makes the CoS's wake, due at +2 s
   s.clock.t += 1500;
-  s.e.send(s.worker, s.lead.address, "for the lead", null); // the lead's wake: due at +3.5 s, during the CoS's delivery
+  s.e.send(s.worker, s.lead.address, "for the lead", null, null, { severity: "ACTION" }); // the lead's wake: due at +3.5 s, during the CoS's delivery
   await s.e.flush(); // makes the lead's wake
   s.clock.t += 500;
   await s.e.flush(); // the CoS's wake goes, and its delivery runs past the lead's due time

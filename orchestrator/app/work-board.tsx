@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { experimental_useRpcQuery, useRealtime } from "@get-bb/plugin-sdk/app";
+import { useRealtime } from "@get-bb/plugin-sdk/app";
+import { useDetailQuery } from "./detail-query.ts";
 import { BOARD_COLUMNS, BOARD_GROUPS, CHANGED_CHANNEL, WRITES, rpcContract, type BoardGroup, type boardMoveBody, type BoardColumn, type BoardTask, type Deliverables, type NeedsYou, type Projects, type Scope, type WorkBoard } from "../contract.ts";
 import { COLUMN_LABEL, whyText, chipsOf, columnAfterPick, firstColumn, laneTotals, lanesOf, movedByYou, stagesOf, unfiledCount, waitingOf, type BoardLens, type LensMove, type StageColumn, type WaitingRow } from "./work-board-model.ts";
+import { useBoardRefresh } from "./change-listener.ts";
 import { touches } from "../change-notice.ts";
 import { KIND_TONES, css, type Tone } from "./palette.ts";
 import { useElementWidth } from "./panes.tsx";
@@ -93,35 +95,14 @@ function useHeadHeight() {
 }
 
 export function useWorkBoard(since: number | null = null) {
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "workBoard", input: { since, project: null } });
+  const q = useDetailQuery({ contract: rpcContract, method: "workBoard", input: { since, project: null } });
   const last = useRef<WorkBoard | undefined>(undefined);
   if (q.data) last.current = q.data;
-  const refetch = useRef(q.refetch);
-  refetch.current = q.refetch;
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const missed = useRef(false);
-  const onNotice = useCallback((n: unknown) => {
+  const notice = useBoardRefresh(q.refetch, BOARD_DEBOUNCE_MS);
+  useRealtime(CHANGED_CHANNEL, useCallback((n: unknown) => {
     if (!touches(n, "workBoard")) return;
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") missed.current = true;
-      else void refetch.current();
-    }, BOARD_DEBOUNCE_MS);
-  }, []);
-  useRealtime(CHANGED_CHANNEL, onNotice);
-  useEffect(() => {
-    const back = () => {
-      if (document.visibilityState !== "visible" || !missed.current) return;
-      missed.current = false;
-      void refetch.current();
-    };
-    document.addEventListener("visibilitychange", back);
-    return () => {
-      document.removeEventListener("visibilitychange", back);
-      clearTimeout(timer.current);
-    };
-  }, []);
-  // the last board while another period's read is pending or failed: its Shipped is not the period picked
+    notice();
+  }, [notice]));
   return { ...q, data: q.data ?? last.current, stale: !q.data && !!last.current };
 }
 
@@ -222,7 +203,7 @@ function UnfiledTray({ p }: { p: WorkBoard["projects"][number] }) {
   const u = p.unfiled;
   return (
     <div className="wb-unfiled" data-unfiled={p.slug}>
-      <Btn tone="ghost" size="sm" className="-ml-2 h-7 self-start px-2 text-xs font-normal text-muted-foreground" aria-expanded={open} data-unfiled-toggle={p.slug} onClick={() => setOpen((o) => !o)}>
+      <Btn tone="ghost" size="sm" className="-ml-2 self-start font-normal text-muted-foreground" aria-expanded={open} data-unfiled-toggle={p.slug} onClick={() => setOpen((o) => !o)}>
         {p.slug} · Unfiled · {n}
         {open ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
       </Btn>
@@ -345,7 +326,7 @@ export function BoardView({ place, onPlace, switcher, since, movedChip, reads, o
       {board && q.error ? (
         <span className="flex items-center gap-1 text-xs text-muted-foreground" role="status" data-board-stale="">
           Couldn't load
-          <Btn tone="ghost" size="sm" className="h-6 px-2 text-xs" data-board-retry="" onClick={() => void q.refetch()}>
+          <Btn tone="ghost" size="xs" data-board-retry="" onClick={() => void q.refetch()}>
             Retry
           </Btn>
         </span>
@@ -353,7 +334,7 @@ export function BoardView({ place, onPlace, switcher, since, movedChip, reads, o
       {reads.needsFailed ? (
         <span className="flex items-center gap-1 text-xs text-muted-foreground" role="status" data-needs-failed="">
           Couldn't load Needs you
-          <Btn tone="ghost" size="sm" className="h-6 px-2 text-xs" onClick={reads.refetchAll}>
+          <Btn tone="ghost" size="xs" onClick={reads.refetchAll}>
             Retry
           </Btn>
         </span>

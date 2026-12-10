@@ -42,7 +42,7 @@ function setup() {
 test("a wake that fails until it dies is told to the CoS once, and that notice wakes the CoS", async () => {
   const s = setup();
   s.fail(new Set(["T-lead"]));
-  s.e.send(s.cos, s.lead.address, "please review", null);
+  s.e.send(s.cos, s.lead.address, "please review", null, null, { severity: "ACTION" });
   await s.run(6);
   assert.equal(s.e.batch.wakes().find((w) => w.recipient === "lead:demo")!.state, "dead");
   assert.equal(s.toCos().length, 1, "once, not on every flush");
@@ -54,7 +54,7 @@ test("a wake that fails until it dies is told to the CoS once, and that notice w
 test("a queued wake removed before it went is told to the CoS", async () => {
   const s = setup();
   s.queued();
-  s.e.send(s.cos, s.lead.address, "please review", null);
+  s.e.send(s.cos, s.lead.address, "please review", null, null, { severity: "ACTION" });
   await s.run(2);
   const wake = s.e.batch.wakes().find((w) => w.recipient === "lead:demo")!;
   assert.equal(wake.state, "queued");
@@ -66,7 +66,7 @@ test("a queued wake removed before it went is told to the CoS", async () => {
 test("a replacement holder never inherits the old holder's dead wake: its own mail wakes it", async () => {
   const s = setup();
   s.fail(new Set(["T-lead"]));
-  s.e.send(s.cos, s.lead.address, "please review", null);
+  s.e.send(s.cos, s.lead.address, "please review", null, null, { severity: "ACTION" });
   await s.run(6);
   assert.equal(s.e.batch.wakes().find((w) => w.recipient === "lead:demo")!.state, "dead");
   s.e.setStatus(s.lead.threadId, "archived");
@@ -81,7 +81,7 @@ test("a replacement holder never inherits the old holder's dead wake: its own ma
 test("mail to a worker observed archived leaves the unread inbox and stays recoverable", async () => {
   const s = setup();
   const worker = s.e.register("T-w", "thread", "demo", "T-lead");
-  const m = s.e.send(s.lead, worker.address, "do the thing", null);
+  const m = s.e.send(s.lead, worker.address, "do the thing", null, null, { severity: "ACTION" });
   s.e.setStatus(worker.threadId, "archived");
   assert.equal(s.e.deadLetters()[0]!.id, m.id);
   assert.equal(s.e.batch.wakes().some((wake) => wake.recipient === worker.address), false);
@@ -90,7 +90,7 @@ test("mail to a worker observed archived leaves the unread inbox and stays recov
 test("when the CoS's own wake dies, the owner's Needs you gets it", async () => {
   const s = setup();
   s.fail(new Set(["T-cos"]));
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   await s.run(6);
   assert.equal(s.e.batch.wakes().find((w) => w.recipient === "cos")!.state, "dead");
   assert.equal(s.toCos().length, 0, "not into the inbox that can't be woken");
@@ -103,7 +103,7 @@ test("a dead letter from before batching was switched on is not backfilled into 
   let e = new Engine(db as never, ports, { batchInbox: false });
   const cos = e.register("T-cos", "cos", null);
   const lead = e.register("T-lead", "lead", "demo");
-  const m = e.send(cos, lead.address, "please review", null);
+  const m = e.send(cos, lead.address, "please review", null, null, { severity: "ACTION" });
   e.retire(lead.threadId);
   assert.equal(e.items().find((i) => i.id === m.id)!.state, "dead");
   e = new Engine(db as never, ports, { batchInbox: true }); // the owner switches batching on: the backfill runs

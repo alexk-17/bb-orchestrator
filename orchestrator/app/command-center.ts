@@ -2,7 +2,8 @@
 // JSX, so node --test checks it. One state word, the most pressing first; wait lines in plain words, ending with their
 // source; at most two of them, the lead's own first, then the longest live one; the rest folded into "+N more waits".
 // Rows are ordered by attention: needs you, blocked, the longest wait, moving, the rest.
-import type { AgentPersona, Plans, Projects, SummaryWait } from "../contract.ts";
+import type { AgentPersona, Plans, Projects, StaleReplyWait, SummaryWait } from "../contract.ts";
+import { cosRef, stripMarkdown } from "../core/owner.ts";
 import { isStale, planOf, planWords, position } from "../core/status.ts";
 import { age, waitsOnOwner, type Lane } from "./lanes.ts";
 import { typeFamily } from "../mons.ts";
@@ -39,10 +40,15 @@ const prName = (w: { ref: string | null; who?: string | null }) => {
   const n = w.ref ? PR_NO.exec(w.ref)?.[1] : null;
   return n ? `PR #${n}` : "a PR";
 };
-const threadName = (ref: string | null) => {
-  const m = ref ? /^thread:[^:]+:(\d+)$/.exec(ref) : null;
-  return m ? `thread ${m[1]}` : (ref ?? "a thread");
-};
+/** Human-readable name for a wait participant ("the merge-manager lead", "thread 8", or CoS). */
+export function waitWhoName(who: string | null | undefined, cos: string): string {
+  if (!who) return "?";
+  if (who === "cos") return cosRef(cos);
+  if (who.startsWith("lead:")) return `the ${who.slice(5)} lead`;
+  const m = /^thread:[^:]+:(\d+)$/.exec(who);
+  if (m) return `thread ${m[1]}`;
+  return who;
+}
 const host = (ref: string | null) => {
   if (!ref) return null;
   try {
@@ -54,7 +60,7 @@ const host = (ref: string | null) => {
 
 /** A wait in plain words: who or what, then the detail. `cos`: the CoS's title on this page. */
 export function waitWords(w: SummaryWait, cos: string): [string, string] {
-  const l = w.label ?? "";
+  const l = w.label ? stripMarkdown(w.label) : "";
   switch (w.kind) {
     // the lead's own words
     case "owner":
@@ -62,13 +68,13 @@ export function waitWords(w: SummaryWait, cos: string): [string, string] {
     case "pr":
       return [prName(w), [l, w.who ? `from ${w.who}` : ""].filter(Boolean).join(" ")];
     case "thread":
-      return [threadName(w.ref), l];
+      return [w.ref ? waitWhoName(w.ref, cos) : "a thread", l];
     case "ci":
       return [w.source === "live" ? `CI on ${w.who ?? prName(w)}` : `CI on ${prName(w)}`, w.source === "live" ? "" : l];
     case "colleague":
       return [w.who ?? "a colleague", w.who ? l : ""];
     case "lead":
-      return [w.who ? `the ${w.who} lead` : "another lead", l];
+      return [w.who ? (w.who.startsWith("lead:") ? waitWhoName(w.who, cos) : `the ${w.who} lead`) : "another lead", l];
     case "deploy":
       return ["", l || "a deploy"];
     case "quota":
@@ -85,11 +91,11 @@ export function waitWords(w: SummaryWait, cos: string): [string, string] {
     case "deferred":
       return ["your answer", `${l} (you deferred it)`];
     case "cos-card":
-      return [`the ${cos}`, l];
+      return [cosRef(cos), l];
     case "reply":
-      return [`a reply from ${w.who === "cos" ? `the ${cos}` : (w.who ?? "?")}`, l];
+      return [`a reply from ${waitWhoName(w.who, cos)}`, l];
     case "dead":
-      return [`an undelivered message to ${w.who === "cos" ? `the ${cos}` : (w.who ?? "?")}`, ""];
+      return [`an undelivered message to ${waitWhoName(w.who, cos)}`, ""];
     case "pr-bound":
       return [prName(w), `an answer waits until it is ${l.replace(/^#\S+\s*/, "") || "ready"}`];
     case "review":
@@ -103,6 +109,48 @@ export function waitWords(w: SummaryWait, cos: string): [string, string] {
     default:
       return [w.who ?? w.kind, l];
   }
+}
+
+export interface FoldedStaleGroup {
+  who: string;
+  displayWho: string;
+  summary: string;
+  items: StaleReplyWait[];
+  newest: number;
+}
+
+/** Groups unanswered reply waits older than 24 h by recipient; >7 d-only recipients leave the main list. */
+export function foldStaleWaits(
+  staleWaits: readonly StaleReplyWait[] | undefined,
+  cos: string,
+): { visible: FoldedStaleGroup[]; expiredOnly: FoldedStaleGroup[] } {
+  if (!staleWaits?.length) return { visible: [], expiredOnly: [] };
+  const byWho = new Map<string, StaleReplyWait[]>();
+  for (const w of staleWaits) {
+    const clean = { ...w, label: stripMarkdown(w.label) };
+    const list = byWho.get(w.who);
+    if (list) list.push(clean);
+    else byWho.set(w.who, [clean]);
+  }
+  const visible: FoldedStaleGroup[] = [];
+  const expiredOnly: FoldedStaleGroup[] = [];
+  for (const [who, items] of byWho) {
+    items.sort((a, b) => b.since - a.since);
+    const displayWho = waitWhoName(who, cos);
+    const n = items.length;
+    const group: FoldedStaleGroup = {
+      who,
+      displayWho,
+      summary: `${n} older ${n === 1 ? "message" : "messages"} to ${displayWho}, no reply`,
+      items,
+      newest: items[0]!.since,
+    };
+    if (items.some((i) => !i.expired)) visible.push(group);
+    else expiredOnly.push(group);
+  }
+  visible.sort((a, b) => b.newest - a.newest);
+  expiredOnly.sort((a, b) => b.newest - a.newest);
+  return { visible, expiredOnly };
 }
 
 export interface WaitLine {
@@ -212,7 +260,7 @@ export function seenUpTo(d: Project["direct"]): number | null {
 
 /** A message's state in plain words: queued, delivered, acked (taken, not finished), or how it ended. */
 export function directState(m: DirectMessage, cos: string): { word: string; dead: boolean } {
-  if (m.state === "dead") return { word: `no ack · with the ${cos}`, dead: true };
+  if (m.state === "dead") return { word: `no ack · with ${cosRef(cos)}`, dead: true };
   if (m.state === "closed") return { word: m.outcome === "done" || m.outcome === "replied" ? "acked" : (m.outcome ?? "closed"), dead: false };
   return { word: m.state === "delivered" ? "delivered" : "queued", dead: false };
 }

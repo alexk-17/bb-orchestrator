@@ -1,5 +1,6 @@
+import { useDetailQuery } from "./detail-query.ts";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { experimental_useRpcQuery, useRealtime } from "@get-bb/plugin-sdk/app";
+import { useRealtime } from "@get-bb/plugin-sdk/app";
 import { FOCUS_CHANNEL, PROJECTS_VIEWS, WRITES, rpcContract, type BoardGroup, type BoardLanes, type ProjectsViewPick, type ViewPrefBody, type ViewPrefs } from "../contract.ts";
 import { storage } from "./column-widths.ts";
 import { keepPref, type Outcome } from "./store.ts";
@@ -110,7 +111,7 @@ export function lanesWord(prefs: ViewPrefs | undefined, own: ReadonlyMap<string,
 }
 
 export function useViewPrefs(afterShow?: () => void): { prefs: ViewPrefs | undefined; own: ReadonlyMap<string, ViewPrefBody>; fetching: boolean; keep: (b: ViewPrefBody) => void } {
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "viewPrefs", input: null });
+  const q = useDetailQuery({ contract: rpcContract, method: "viewPrefs", input: null });
   const notice = useFreshRead("viewPrefs", q, { on: !!afterShow, readOnShow: true, afterShow });
   useRealtime(FOCUS_CHANNEL, notice);
   const own = useSyncExternalStore(writes.subscribe, writes.own, writes.own);

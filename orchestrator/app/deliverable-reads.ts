@@ -20,8 +20,10 @@ let watching = false;
 function watchPage() {
   if (watching || typeof document === "undefined") return;
   watching = true;
-  page.shown = document.visibilityState !== "hidden";
-  document.addEventListener("visibilitychange", () => pageVisibility(document.visibilityState !== "hidden"));
+  const sync = () => pageVisibility(document.visibilityState !== "hidden");
+  sync();
+  document.addEventListener("visibilitychange", sync);
+  if (typeof window !== "undefined") window.addEventListener("focus", sync);
 }
 
 type Read = { from: number | null; fromHidden: number; at: number; failed: number; idle: number; idleHidden: number; want: number; owned: boolean };
@@ -37,13 +39,24 @@ export class NoticeClock {
     this.version++;
     for (const l of this.listeners) l();
   };
+  private onPage = () => {
+    if (page.shown) {
+      for (const r of this.reads.values()) {
+        if (r.from === null) {
+          r.idle = this.seq;
+          r.idleHidden = page.hidden;
+        }
+      }
+    }
+    this.emit();
+  };
   readonly subscribe = (l: () => void) => {
     watchPage();
-    if (this.listeners.size === 0) pageListeners.add(this.emit);
+    if (this.listeners.size === 0) pageListeners.add(this.onPage);
     this.listeners.add(l);
     return () => {
       this.listeners.delete(l);
-      if (this.listeners.size === 0) pageListeners.delete(this.emit);
+      if (this.listeners.size === 0) pageListeners.delete(this.onPage);
     };
   };
   readonly get = () => this.version;

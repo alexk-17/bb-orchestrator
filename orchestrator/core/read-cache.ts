@@ -1,17 +1,17 @@
-// bb reads the page's reads make, kept briefly and shared (lag fix, 2026-11-23). A 14.7 s project page fired 36 reads
-// and at least 384 bb SDK calls: the agents read asked bb for every live agent's thread and context (2 x 32 calls), and
-// needsYou listed every agent's prompts, on every change notice and from each screen that had it mounted.
-// - A thread's bb reads are kept ttlMs after they land, and forgotten at once when bb says that thread changed
-//   (server.ts: its status, a prompt, an archive, a read, the owner's answer). What bb doesn't announce (a title, the
-//   context's token count) is at most ttlMs old when a read starts.
-// - Concurrent reads of the same RPC with the same input wait on one computation, unless something changed since it
-//   started (a write to the database, a forgotten thread): a read that starts after a change always sees it.
+function isNotFound(err: unknown): boolean {
+  if (!err || typeof err !== "object") return typeof err === "string" && /not[_ ]found/i.test(err);
+  const e = err as { code?: unknown; status?: unknown; kind?: unknown; message?: unknown; body?: { code?: unknown; error?: { code?: unknown } } };
+  const code = typeof e.code === "string" ? e.code : typeof e.kind === "string" ? e.kind : typeof e.body?.code === "string" ? e.body.code : typeof e.body?.error?.code === "string" ? e.body.error.code : "";
+  if (e.status === 404 || /not[_ ]found/i.test(code)) return true;
+  return typeof e.message === "string" && /\bnot[_ ]found\b|not found/i.test(e.message);
+}
 
 type Kept = { value: Promise<unknown>; until: number | null };
 
 export class ReadCache {
   #gen = 0;
   readonly #kept = new Map<string, Kept>();
+  readonly #last = new Map<string, unknown>();
   readonly #flight = new Map<string, { gen: number; value: Promise<unknown> }>();
 
   readonly ttlMs: number;
@@ -32,11 +32,6 @@ export class ReadCache {
     this.#gen++;
   }
 
-  /**
-   * One bb read of one thread (`what`: "get", "context", "interactions"), kept ttlMs after it lands; callers meanwhile
-   * share it. `load` turns a failure into a value (a gone thread answers null, like any answer, and is kept as such); a
-   * load that throws anyway is not kept.
-   */
   thread<T>(threadId: string, what: string, load: () => Promise<T>): Promise<T> {
     const key = `${threadId}\u0000${what}`;
     const hit = this.#kept.get(key);
@@ -44,9 +39,11 @@ export class ReadCache {
     const entry: Kept = { value: load(), until: null };
     this.#kept.set(key, entry);
     entry.value.then(
-      () => {
-        // forgotten while it was on its way: what it read may be older than the change, so it is not kept
-        if (this.#kept.get(key) === entry) entry.until = this.now() + this.ttlMs;
+      (value) => {
+        if (this.#kept.get(key) === entry) {
+          entry.until = this.now() + this.ttlMs;
+          this.#last.set(key, value);
+        }
       },
       () => {
         if (this.#kept.get(key) === entry) this.#kept.delete(key);
@@ -55,10 +52,24 @@ export class ReadCache {
     return entry.value as Promise<T>;
   }
 
+  async lastKnown<T>(threadId: string, what: string, load: () => Promise<T>): Promise<T | undefined> {
+    const key = `${threadId}\u0000${what}`;
+    try {
+      return await this.thread(threadId, what, load);
+    } catch (err) {
+      if (isNotFound(err)) {
+        this.#last.delete(key);
+        return undefined;
+      }
+      return this.#last.get(key) as T | undefined;
+    }
+  }
+
   /** bb said this thread changed: its kept reads go, and no read started before now is joined. */
   forget(threadId: string): void {
     const prefix = `${threadId}\u0000`;
     for (const key of [...this.#kept.keys()]) if (key.startsWith(prefix)) this.#kept.delete(key);
+    for (const key of [...this.#last.keys()]) if (key.startsWith(prefix)) this.#last.delete(key);
     this.#gen++;
   }
 

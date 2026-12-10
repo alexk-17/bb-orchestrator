@@ -110,8 +110,9 @@ const changes = () => {
 const BOXES = [
   { name: "the box to a lead", file: "app/direct-line.tsx", s: () => fnOf("app/direct-line.tsx", "Composer"), field: "aria-label={`Message to lead:${project.slug}`}", send: "data-direct-send={project.slug}" },
   { name: "a card's Other", file: "app/answer-ui.tsx", s: () => fnOf("app/answer-ui.tsx", "OtherBox"), field: 'data-note=""', send: 'data-note-send=""' },
-  { name: "the feed's reply", file: "app/feed.tsx", s: () => fnOf("app/feed.tsx", "ReplyBox"), field: 'data-reply-text=""', send: "data-reply-send={p.key}" },
+  { name: "an alert's reply", file: "app/alerts.tsx", s: () => fnOf("app/alerts.tsx", "CosReplyBox"), field: 'data-reply-text=""', send: "data-reply-send={about}" },
   { name: "request changes", file: "app/deliverables.tsx", s: changes, field: "data-changes-text={d.id}", send: "data-changes-send={d.id}" },
+  { name: "a phone proof's request changes", file: "app/phone-steps.tsx", s: () => { const f = fnOf("app/phone-steps.tsx", "ProofStep"); return f.slice(f.indexOf("<CompactBar"), f.indexOf("data-review-row")); }, field: "data-changes-text={proof.id}", send: "data-changes-send={proof.id}" },
 ];
 
 const BOXED_2020 = parse(
@@ -181,7 +182,7 @@ test("the compact bar: the field and its actions on one row, the main action bes
   assert.deepEqual(dividers(b).map((e) => e.attrs.class), []);
   const send = by(b, "data-t", "send")[0]!;
   assert.equal(send.attrs["data-variant"], "default", "the primary");
-  for (const c of ["bg-primary", "disabled:opacity-50", "h-9"]) assert.ok(classes(send).includes(c), c);
+  for (const c of ["bg-primary", "disabled:opacity-50", "h-8"]) assert.ok(classes(send).includes(c), c);
   assert.ok(!classes(send).some((c) => /^(?:disabled:)?bg-(?:muted|secondary)/.test(c)), "dimmed primary, not a grey fill");
   assert.equal(notices(text(b)), 1, "the bar adds no notice of its own");
 });
@@ -220,7 +221,7 @@ test("every field is a boxed ReplyField, never a controlled textarea, and there 
   const users = appFiles().filter((f) => /from "\.\/ui\/textarea\.tsx"|<textarea\b/.test(code(src(f))));
   assert.deepEqual(users, ["app/reply-composer.tsx"]);
   const fields = Object.fromEntries(appFiles().map((f) => [f, code(src(f)).match(/<ReplyField\b/g)?.length ?? 0]).filter(([, n]) => n));
-  assert.deepEqual(fields, { "app/answer-ui.tsx": 1, "app/deliverables.tsx": 2, "app/direct-line.tsx": 1, "app/feed.tsx": 1, "app/owner-reply.tsx": 1, "app/scope.tsx": 2 });
+  assert.deepEqual(fields, { "app/alerts.tsx": 1, "app/answer-ui.tsx": 1, "app/deliverables.tsx": 2, "app/direct-line.tsx": 1, "app/owner-reply.tsx": 1, "app/phone-steps.tsx": 2, "app/scope.tsx": 2, "app/tell-lead.tsx": 1 });
   // a decision option's label is one line on the card it files: the box keeps no newline
   assert.match(code(src("app/scope.tsx")), /label: event\.target\.value\.replace\(\/\\s\*\\n\\s\*\/g, " "\)/);
 });
@@ -244,7 +245,7 @@ test("CompactBar users share one layout", () => {
   const grids = appFiles().filter((f) => /grid-cols-\[minmax\(0,1fr\)_auto\]|grid-template-columns: minmax\(0, 1fr\) auto/.test(code(src(f))));
   assert.deepEqual(grids, ["app/reply-composer.tsx"]);
   const users = Object.fromEntries(appFiles().map((f) => [f, code(src(f)).match(/<CompactBar\b/g)?.length ?? 0]).filter(([, n]) => n));
-  assert.deepEqual(users, { "app/answer-ui.tsx": 1, "app/deliverables.tsx": 1, "app/direct-line.tsx": 1, "app/feed.tsx": 1, "app/how-it-works.tsx": 1, "app/owner-reply.tsx": 1, "app/scope.tsx": 2 });
+  assert.deepEqual(users, { "app/alerts.tsx": 1, "app/answer-ui.tsx": 1, "app/deliverables.tsx": 1, "app/direct-line.tsx": 1, "app/how-it-works.tsx": 1, "app/owner-reply.tsx": 1, "app/phone-steps.tsx": 1, "app/scope.tsx": 2 });
   // Other is drawn by OtherBox only: the two Needs you cards and a question card use it
   assert.equal(code(src("app/needs-you.tsx")).match(/<OtherBox\b/g)?.length, 2);
   assert.equal(code(src("app/question-card.tsx")).match(/<OtherBox\b/g)?.length, 1);
@@ -307,25 +308,14 @@ test("a card's Other: the boxed field and Send beside it, ⌘/Ctrl+Enter sends; 
   assert.match(card, /<div ref=\{otherWrap\} data-other="">\s*<OtherBox /);
 });
 
-test("the feed's reply: the boxed field, attach and Reply beside it; under it one muted line: the rev, the hint, Cancel", () => {
-  const s = fnOf("app/feed.tsx", "ReplyBox");
-  assert.match(s, /<CompactBar\s+data-reply-box=\{p\.key\}\s+data-line=\{line\}\s+\{\.\.\.drop\}/, "its hooks and drop zone");
+test("an alert's CoS reply: the boxed field, attach and Reply beside it", () => {
+  const s = fnOf("app/alerts.tsx", "CosReplyBox");
+  assert.match(s, /<CompactBar\s+data-reply-box=\{about\}\s+data-line="cos"\s+\{\.\.\.drop\}/);
   const field = prop(s, "field");
-  for (const want of ["autoFocus={focus}", "placeholder={replyTo(line, cosTitle)}", 'data-reply-text=""', "onPaste=", "e.metaKey || e.ctrlKey"]) assert.ok(field.includes(want), want);
-  assert.match(prop(s, "actions"), /^\s*<>\s*<AttachButton [^\n]*"data-reply-attach": ""[^]*<Btn tone="primary" data-reply-send=\{p\.key\}[^\n]*>\s*\{staging \? "Sending…" : "Reply"\}\s*<\/Btn>\s*<\/>\s*$/, "attach, then Reply, and nothing else");
-  const rest = under(s);
-  const line = rest.slice(rest.indexOf("data-reply-meta"));
-  assert.match(rest, /<div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground" data-reply-meta="">/, "one muted line, always mounted");
-  assert.ok(line.indexOf("about rev {p.deliverable.rev}") < line.indexOf("<ReplyHint data-reply-hint") && line.indexOf("<ReplyHint") < line.indexOf("Cancel"), "the rev, the hint, then Cancel");
-  assert.match(line, /\{onDone \? \(\s*<Button type="button" variant="ghost" size="xs"[^>]*onClick=\{onDone\}>\s*Cancel/, "Cancel, a small ghost button, when the box can close");
-  assert.ok(rest.indexOf("<ImageThumbs") < rest.indexOf("data-reply-meta"), "the thumbnails above the line");
-  assert.equal(notices(s), 1, "the hint only; its detail doesn't repeat it");
-  // the box and the closed pill (a button that opens it) say who it goes to the same way
-  const feed = code(src("app/feed.tsx"));
-  assert.match(feed, /data-reply-open=\{p\.key\}[^\n]*\n\s*<span className="truncate">\{replyTo\(p\.line, cosTitle\)\}<\/span>/, "the closed bar says the same");
-  const pill = feed.slice(feed.lastIndexOf("<Button", feed.indexOf("data-reply-open={p.key}")), feed.indexOf("</Button>", feed.indexOf("data-reply-open={p.key}")));
-  assert.doesNotMatch(pill, /AgentFace|rounded-full/, "closed, it looks like the bar's field: no avatar, no pill");
-  assert.match(feed, /return `Reply to \$\{to\.name\}\$\{to\.sub \? ` · \$\{to\.sub\}` : ""\}…`;/, "the recipient by name and project");
+  for (const want of ["placeholder={label}", 'data-reply-text=""', "onPaste=", "e.metaKey || e.ctrlKey"]) assert.ok(field.includes(want), want);
+  assert.match(prop(s, "actions"), /^\s*<>\s*<AttachButton [^\n]*"data-reply-attach": ""[^]*<Btn tone="primary" data-reply-send=\{about\}[^\n]*>\s*Reply\s*<\/Btn>\s*<\/>\s*$/);
+  assert.match(under(s), /<ReplyHint data-reply-hint="" detail=\{CHIEF_REPLY_RULES\}>Tracked<\/ReplyHint>/);
+  assert.equal(notices(s), 0);
 });
 
 test("a deliverable's Request changes: one bar, the field focused, a 32 px X to cancel and Send back beside it, on a phone too", () => {

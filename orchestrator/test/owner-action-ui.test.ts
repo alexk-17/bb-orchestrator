@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { Engine } from "../core/engine.ts";
 import { ownerActions } from "../core/owner-actions.ts";
@@ -9,7 +10,7 @@ import { cleanTsx, importTsx, stubSdkApp } from "./tsx-render.ts";
 
 stubSdkApp("test/sdk-app-stub.ts");
 after(cleanTsx);
-const { OwnerActionList, OwnerActionCode, openAcceptedOwnerLink } = await importTsx<typeof import("../app/owner-actions.tsx")>("app/owner-actions.tsx");
+const { OwnerActionList, OwnerActionRow, OwnerActionCode, openAcceptedOwnerLink } = await importTsx<typeof import("../app/owner-actions.tsx")>("app/owner-actions.tsx");
 
 test("link navigation waits for acceptance and closes the blank tab on a conflict", async () => {
   const url = "https://example.com/preview";
@@ -61,17 +62,16 @@ test("malformed action details and dates survive a sweep and render as plain tex
   const actions = ownerActions(db);
   const html = renderToStaticMarkup(h(OwnerActionList, { actions, check: () => true, isArmed: () => true, refetch() {} }));
   assert.equal(html.match(/Action details unavailable/g)?.length, 2);
-  assert.match(html, /Deadline unavailable/);
+  const open = renderToStaticMarkup(h(OwnerActionRow, { step: true, row: actions.find(a => a.id === "broken")!, now: 1, moved() {}, check: () => true, isArmed: () => true, refetch() {} }));
+  assert.match(open, /Deadline unavailable/, "the due date shows once the action is open");
   assert.equal(html.match(/I’ll do it/g)?.length, 1);
   assert.match(html, /healthy/);
 });
 
 test("the action reply aligns with the content column and centers a single line at both target sizes", () => {
-  const html = renderToStaticMarkup(h(OwnerActionList, {
-    actions: [{ id: "a", project: "demo", key: "preview", title: "Preview", url: null, state: "requested", actor: "owner", note: "", rev: 1, updated: 1 }],
-    check: () => true, isArmed: () => true, refetch() {},
-  }));
-  assert.match(html, /<div data-compact-bar="" class="[^"]*\bpl-6\b/);
+  const row = { id: "a", project: "demo", key: "preview", title: "Preview", url: null, state: "requested", actor: "owner", note: "", rev: 1, updated: 1 } as const;
+  const html = renderToStaticMarkup(h(OwnerActionRow, { step: true, row, now: 1, moved() {}, check: () => true, isArmed: () => true, refetch() {} }));
+  assert.match(readFileSync(new URL("../app/owner-actions.tsx", import.meta.url), "utf8"), /<div className="pb-2 pl-6" onFocus=[^\n]*\n\s*<OwnerReply /, "an open row's reply sits in the content column");
   const field = html.match(/<textarea[^>]*class="([^"]+)"/)?.[1]?.split(" ") ?? [];
   for (const token of ["leading-[22px]", "min-h-8", "py-1", "placeholder-shown:h-auto", "[@media(pointer:coarse)]:min-h-11", "[@media(pointer:coarse)]:py-2.5"]) {
     assert.ok(field.includes(token), token);

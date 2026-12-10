@@ -85,7 +85,7 @@ test("a batched-inbox flush with nothing new names no table, so no screen refetc
   const cos = e.register("T-cos", "cos", null);
   const lead = e.register("T-lead", "lead", "kite");
   e.setStatus("T-lead", "idle");
-  e.send(cos, lead.address, "first", null);
+  e.send(cos, lead.address, "first", null, null, { severity: "ACTION" });
   await e.flush();
   t += 3000;
   await e.flush();
@@ -141,7 +141,7 @@ test("a lead's wake and its gap's log keep the notice to named tables, not every
   const lead = e.register("T-lead", "lead", "kite");
   e.setStatus("T-lead", "idle");
   seen.length = 0;
-  e.send(cos, lead.address, "first", null);
+  e.send(cos, lead.address, "first", null, null, { severity: "ACTION" });
   await e.flush();
   t += 3000;
   await e.flush(); // the wake goes and is logged

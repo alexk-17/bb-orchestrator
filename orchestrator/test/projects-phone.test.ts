@@ -46,7 +46,7 @@ test("a scoping card stays reachable: opening it lands on its entry's page in Pr
   const open = app.slice(app.indexOf("const openCard = "), app.indexOf("const render = "));
   assert.match(open, /params: \{ scope: scopeEntryOf\(scoping, /, "not the bare list, where no card is drawn");
   assert.match(open, /act\(lay\.current!\.focus, \{ view: "projects"/, "in the focused pane");
-  assert.match(app, /projects: scopeWaiting \|\| /, "what waits there is counted on Projects in the nav");
+  assert.match(app, /const badges = tabBadges\(phone, queue, reviews, needs\.data, reviewCount\)[\s\S]*projects: badges\.projects \|\| /, "scoping cards stay out of the Projects count");
 });
 
 test("on a phone a tapped project opens its own page with a Back row; in a narrow pane too, never expanded in the list", () => {
@@ -91,7 +91,7 @@ test("a phone's project row sits on the 16 px gutter: name and age over state, w
   // search behind a 44 px icon at its end, so the projects start higher
   assert.match(p, /<ScrollRow className="flex-1">\{filters\}<\/ScrollRow>/, "the filter row fits the screen by scrolling");
   assert.match(p, /data-phone=\{phone \|\| undefined\}/, "only bb's phone layout gets them");
-  assert.match(src("app/panes.tsx"), /"px-4 pt-4"/, "the pane's one gutter");
+  assert.match(src("app/panes.tsx"), /"px-4 pt-4 \[--orch-pane-pad:1rem\]"/, "the pane's one gutter");
 });
 
 // 2026-11-20: on a phone, a tap in the message box to the lead (its focus picks the project) routed to projects/@<slug>,

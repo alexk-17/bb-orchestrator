@@ -1,8 +1,8 @@
+import { useActionDraft } from "./action-draft.ts";
 // An agent's own question (Claude Code's AskUserQuestion, held by bb as a user_question interaction) drawn as a Needs
 // you card (2026-11-13), in the same parts as their orchestrator cards (answer-ui.tsx; a shadcn Card since 2026-11-17). One question with
 // one pick: an option answers at once. Several questions or multi-select: options toggle and "Send my answers" sends
 // them together. Where the question allows his own text, "Other" is an open box; ⌘/Ctrl+Enter in it sends.
-import { useState } from "react";
 import type { NeedsYou } from "../contract.ts";
 import type { Answers } from "../interactions.ts";
 import { KIND_TONES, css } from "./palette.ts";
@@ -26,12 +26,12 @@ export function complete(i: Interaction, picks: Answers): boolean {
 const REC = /\s*\(recommended\)\s*$/i;
 
 export function QuestionCard({ ix, isArmed, mon, onSend, onOpen }: { ix: Interaction; isArmed: boolean; mon: Face | null; onSend: (answers: Answers) => void; onOpen: () => void }) {
-  const [picks, setPicks] = useState<Answers>({});
+  const [picks, setPicks] = useActionDraft<Answers>(ixKey(ix), {});
   const key = ixKey(ix);
   const lock = gate.lock;
   const busy = lock !== null;
   const mine = lock && lock.cardId === key && lock.ok !== false;
-  const notice = busy ? null : gate.error?.where === key ? gate.error.message : null;
+  const notice = busy ? null : gate.error?.where === key && !gate.error.retry ? gate.error.message : null;
   // one question, one pick: the option is the answer
   const instant = ix.questions.length === 1 && !ix.questions[0]!.multiSelect;
   const ready = complete(ix, picks);
@@ -46,18 +46,18 @@ export function QuestionCard({ ix, isArmed, mon, onSend, onOpen }: { ix: Interac
 
   return (
     <Card role="article" data-card={key} data-rev={0} data-question-card={ix.id} data-thread={ix.threadId} data-state={mine ? "answered" : "open"} aria-busy={busy || undefined} className={cn("gap-0 p-4", mine && "opacity-80")}>
-          <header className="flex items-start gap-3">
+          <header className="flex flex-wrap items-start gap-3">
             <AgentFace face={mon} address={ix.address} size={28} />
-            <div className="min-w-0 flex-1">
+            <div className="min-w-0 flex-[1_1_12rem]">
               <h4 className="m-0 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">{ix.questions.length === 1 ? (ix.questions[0]!.shortLabel ?? ix.title) : ix.title}</h4>
               <p className={META}>
-                <span className="orch-mono">{ix.address}</span>
+                <span className="orch-mono max-w-full truncate" title={ix.address}>{ix.address}</span>
                 <span aria-hidden>·</span>
                 <span>asked in its chat</span>
                 {ix.questions.length > 1 ? <Tag>{`${ix.questions.length} questions`}</Tag> : null}
               </p>
             </div>
-            <span data-mark={mine ? "" : undefined} className={cn(WHEN, mine && "font-medium")} style={{ color: mine ? css(KIND_TONES.done) : undefined }}>
+            <span data-mark={mine ? "" : undefined} className={cn(WHEN, "ml-auto", mine && "font-medium")} style={{ color: mine ? css(KIND_TONES.done) : undefined }}>
               {mine ? "Answered ✓" : ix.since ? when(ix.since) : null}
             </span>
           </header>

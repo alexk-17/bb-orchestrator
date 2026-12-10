@@ -1,5 +1,5 @@
 // The orchestrator page's keyboard shortcuts, as pure functions (no React, no DOM), so the rules are tested in node.
-// Requested 2026-11-16 for a macropad that can only send key combos. The rules:
+// Made for a macropad that can only send key combos. The rules:
 // - single keys do nothing while a text box, textarea, menu or select has focus (⌘/Ctrl+Enter stays with the boxes);
 // - a key with ⌘, Ctrl or Alt held is never ours;
 // - a key held down (repeat) never acts, so a held A cannot approve;
@@ -26,7 +26,7 @@ export type KeyLike = { key: string; code?: string; shiftKey: boolean; metaKey: 
 export type TargetLike = { tagName?: string; type?: string; isContentEditable?: boolean; role?: string | null; insideRole?: string | null; leave?: boolean } | null;
 
 /** The shift+letter tab keys, by physical key so Caps Lock and layouts don't matter. */
-export const TAB_KEYS: Record<string, string> = { KeyN: "needs-you", KeyP: "projects", KeyD: "deliverables", KeyH: "chat" };
+export const TAB_KEYS: Record<string, string> = { KeyN: "projects", KeyP: "projects", KeyD: "deliverables", KeyH: "chat" };
 
 export type Where = "text" | "control" | "menu" | "other";
 
@@ -42,6 +42,9 @@ export function where(t: TargetLike): Where {
   if (tag === "BUTTON" || tag === "A" || tag === "SUMMARY" || role === "button" || role === "link") return "control";
   return "other";
 }
+
+/** A digit outside a text box. A menu or list takes it as typeahead, so it is no pick, yet Enter after it still waits until focus moves. */
+export const digitGates = (e: KeyLike, t: TargetLike): boolean => /^[0-9]$/.test(e.key) && !e.isComposing && !e.metaKey && !e.ctrlKey && !e.altKey && where(t) !== "text";
 
 /** The action for a key press, or null when it isn't ours. `helpOpen`: only Esc and ? work then. */
 export function decide(e: KeyLike, target: TargetLike, helpOpen = false): Action | null {
@@ -64,10 +67,16 @@ export function decide(e: KeyLike, target: TargetLike, helpOpen = false): Action
       return { t: "move", dir: 1 };
     case "k":
       return { t: "move", dir: -1 };
+    case "0":
     case "1":
     case "2":
     case "3":
     case "4":
+    case "5":
+    case "6":
+    case "7":
+    case "8":
+    case "9":
       return { t: "pick", n: Number(e.key) };
     case "enter":
       return at === "control" ? null : { t: "send" };
@@ -119,15 +128,55 @@ export function pressApprove(arm: Arm, id: string, now: number): { fire: boolean
   return { fire: false, arm: { id, at: now } };
 }
 
-/** The cheat sheet, also the source for KEYMAP.md. `view`: where it works. */
+/** An answer button as the key layer reads it from the page (answer-option.ts writes these attributes). */
+export type KeyOpt = { card: string; rev: string; option: string; number: number; enabled: boolean; armed: boolean };
+/** A row J/K select: the card it answers (`data-key-card`), the answer buttons in it, and whether a press opens them. */
+export type KeyRow = { id: string; card: string | null; options: KeyOpt[]; expand: boolean };
+export type Pick = { pane: string; row: string; card: string; rev: string; option: string };
+/** After a number key, until focus moves: Enter acts only on `pick`, never on the focused button. */
+export type Gate = { pane: string; pick: Pick | null } | null;
+
+/** While gated, Enter and Space are the layer's: the browser never presses the focused button with them. */
+export const gates = (gate: Gate, key: string): boolean => gate !== null && (key === "Enter" || key === " ");
+
+/** The page's reading of a key: gated Enter and Space go to the layer as a send, whatever has focus. */
+export function layerAction(gate: Gate, e: KeyLike, target: TargetLike, helpOpen = false): { gated: boolean; a: Action | null } {
+  const gated = gates(gate, e.key);
+  return { gated, a: gated && e.key === " " ? { t: "send" } : decide(e, gated ? null : target, helpOpen) };
+}
+
+/** Any digit in `pane` with `row` selected. It always gates Enter and drops an earlier pick; 1–4 pick only an answer on the card the row names. */
+export function pressNumber(pane: string, row: KeyRow | null, n: number): { gate: Gate; expand: boolean; say: string | null } {
+  const gate = { pane, pick: null };
+  if (n < 1 || n > 4) return { gate, expand: false, say: "Answers are picked with 1 – 4" };
+  if (!row) return { gate, expand: false, say: "Select a card first: J / K" };
+  if (!row.card) return { gate, expand: false, say: "This row has no numbered answers" };
+  const options = row.options.filter((o) => o.card === row.card);
+  if (!options.length && row.expand) return { gate, expand: true, say: null };
+  const o = options.find((x) => x.number === n);
+  if (!o) return { gate, expand: false, say: `This card has no answer ${n}` };
+  if (!o.enabled) return { gate, expand: false, say: "This card can't be answered now" };
+  return { gate: { pane, pick: { pane, row: row.id, card: o.card, rev: o.rev, option: o.option } }, expand: false, say: null };
+}
+
+/** Enter (or Space) while gated, in `pane` with `row` selected: the button to press, only the picked one, still drawn. */
+export function pressEnter(gate: Gate, pane: string, row: KeyRow | null): { press: KeyOpt | null; say: string | null } {
+  const p = gate?.pick;
+  if (!p || p.pane !== pane || !row || row.id !== p.row) return { press: null, say: null };
+  const o = row.options.find((x) => x.card === p.card && x.rev === p.rev && x.option === p.option);
+  if (!o || !o.enabled) return { press: null, say: "The card changed: pick again" };
+  if (!o.armed) return { press: null, say: "The card just changed: wait a moment" };
+  return { press: o, say: null };
+}
+
 export const KEYMAP: { keys: string; does: string; where: string }[] = [
-  { keys: "J / K", does: "Next / previous card", where: "Home: Needs you, Delivered" },
-  { keys: "1 – 4", does: "Pick answer N on the selected card (Enter sends it)", where: "Home: Needs you" },
-  { keys: "Enter", does: "Send the picked answer", where: "Home: Needs you" },
-  { keys: "O", does: "Open the selected card's asker thread", where: "Home: Needs you" },
-  { keys: "A  A", does: "Done, nothing more: press twice within 2 s", where: "Home: Delivered" },
-  { keys: "C", does: "Focus the Chief of Staff box", where: "anywhere" },
-  { keys: "Shift+N / P / D / H", does: "Needs you / Projects / Delivered / Chat", where: "anywhere" },
+  { keys: "J / K", does: "Next / previous card", where: "Projects, Delivered" },
+  { keys: "1 – 4", does: "Pick answer N on the selected card (Enter sends it)", where: "Projects" },
+  { keys: "Enter", does: "Send the picked answer; after a number key, nothing else until focus moves", where: "Projects" },
+  { keys: "O", does: "Open the selected card's asker thread", where: "Projects" },
+  { keys: "A  A", does: "Done, nothing more: press twice within 2 s", where: "Delivered" },
+  { keys: "C", does: "Open Chief of Staff chat", where: "anywhere" },
+  { keys: "Shift+N / P / D / H", does: "Projects / Projects / Delivered / Chat", where: "anywhere" },
   { keys: "[ / ]", does: "Previous / next pane", where: "two panes or more" },
   { keys: "\\ / -", does: "Split the pane right / down, then pick its view", where: "web" },
   { keys: "?", does: "This cheat sheet", where: "anywhere" },

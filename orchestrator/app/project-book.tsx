@@ -1,3 +1,4 @@
+import { useDetailQuery } from "./detail-query.ts";
 // One project as a source of truth (2026-11-16, layout B; the detail layout of 2026-11-17, proposal 5). Under the message
 // box: the Pinned strip, then the goal with its step meter, then what needs the owner and what blocks, side by side, so
 // the answer is in the first row; then Now (thread cards) and what else it waits on, beside the PRs in flight and the
@@ -7,11 +8,12 @@
 // refreshed on the same change signal as the list, so the two sides never disagree.
 import { Fragment, useCallback, useContext, useLayoutEffect, useRef, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import type { z } from "zod";
-import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { WRITES, rpcContract, type NeedsYou, type ProjectBook as Book, type Projects, type pinBody } from "../contract.ts";
 import { touches } from "../change-notice.ts";
 import { planOf, planWords } from "../core/status.ts";
 import { outOfDateLine, statusStale, waitLine } from "./command-center.ts";
+import { FoldedStaleWaits } from "./cc-lines.tsx";
 import { INLINE_LINK, RefText, RefsContext } from "./ref-text.tsx";
 import { openInBb, plainClick, type Openable } from "./open-proof.ts";
 import { panel } from "./refs.ts";
@@ -31,6 +33,8 @@ import { ThreadCards } from "./thread-card.tsx";
 import { PinStrip } from "./pins.tsx";
 import type { OpenCard } from "./projects.tsx";
 import { useChangeNotice } from "./change-listener.ts";
+import { FlatBlocks } from "./visual-blocks.tsx";
+import { FoldRow } from "./fold-row.tsx";
 
 type Project = Projects[number];
 
@@ -88,8 +92,24 @@ export function OpenRef({ open, children, title, data, className = "ref" }: { op
  * count, a quiet note, things on the right) over its rows. Needs and Blocked carry their count as a solid or
  * destructive badge; nothing else takes a colour. An empty card is its head alone.
  */
-function BookCard({ name, title, count, sub, tone, icon, right, empty, children }: { name: string; title: ReactNode; count?: number | null; sub?: string | null; tone?: "need" | "blocked"; icon?: IconName; right?: ReactNode; empty?: boolean; children?: ReactNode }) {
+function BookCard({ projectSlug, name, title, count, sub, tone, icon, right, empty, children }: { projectSlug?: string; name: string; title: ReactNode; count?: number | null; sub?: string | null; tone?: "need" | "blocked"; icon?: IconName; right?: ReactNode; empty?: boolean; children?: ReactNode }) {
   const n = count !== undefined && count !== null;
+  if (useContext(FlatBlocks))
+    return empty ? (
+      <div className="flex min-h-11 flex-wrap items-center gap-x-2 px-4 py-3 text-sm" data-book-section={name} data-empty="true">
+        <span className="font-medium">{title}</span>
+        {sub ? <span className="text-muted-foreground">{sub}</span> : null}
+      </div>
+    ) : (
+      <FoldRow label={title} count={n ? count : sub} projectSlug={projectSlug} sectionId={`book-${name}`} itemCount={n ? count : undefined} data-book-section={name}>
+        {() => (
+          <div className="flex min-w-0 flex-col px-2 pb-2">
+            {children}
+            {right ? <div className="flex justify-end px-2">{right}</div> : null}
+          </div>
+        )}
+      </FoldRow>
+    );
   return (
     <Card className="k-card min-w-0 gap-0 overflow-hidden py-0" data-card-section={name} data-book-section={name} data-tone={tone} data-empty={empty ? "true" : "false"}>
       <CardHeader className={cn("flex min-h-10 items-center gap-2 px-4 py-1.5 [.border-b]:pb-1.5", !empty && "border-b")}>
@@ -97,7 +117,7 @@ function BookCard({ name, title, count, sub, tone, icon, right, empty, children 
           {icon ? <Icon name={icon} /> : null}
           <span>{title}</span>
           {n && tone ? (
-            <Badge variant={tone === "blocked" ? "destructive" : "default"} className="h-5 min-w-5 rounded-full px-1.5 tabular-nums">
+            <Badge variant={tone === "blocked" ? "destructive" : "default"} className="tabular-nums">
               {count}
             </Badge>
           ) : n ? (
@@ -115,9 +135,9 @@ function BookCard({ name, title, count, sub, tone, icon, right, empty, children 
 /** "all 8 ›": the rest of a capped list. */
 function AllButton({ n, open, onClick, ...data }: { n: number; open: boolean; onClick: () => void; [d: `data-${string}`]: string | undefined }) {
   return (
-    <Btn tone="ghost" size="sm" className="h-7 gap-1 px-2 text-xs font-normal text-muted-foreground" aria-expanded={open} onClick={onClick} {...data}>
+    <Btn tone="ghost" size="sm" className="gap-1 font-normal text-muted-foreground" aria-expanded={open} onClick={onClick} {...data}>
       {open ? "fewer" : `all ${n}`}
-      <ChevronRight aria-hidden className={cn("size-3", open && "rotate-90")} />
+      <ChevronRight aria-hidden className={cn("size-3.5", open && "rotate-90")} />
     </Btn>
   );
 }
@@ -231,7 +251,7 @@ function Clamped({ text, lines = 2, ...data }: { text: string; lines?: number; [
         <MdText text={text} />
       </span>
       {over || open ? (
-        <Button variant="link" size="xs" className="h-6 px-0 text-xs text-muted-foreground" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+        <Button variant="link" size="xs" className="px-0 text-muted-foreground" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
           {open ? "less" : "more"}
         </Button>
       ) : null}
@@ -250,7 +270,7 @@ function LeadUpdate({ p, now }: { p: Project; now: number }) {
   if (!u) return null;
   const label = "m-0 text-xs font-semibold text-muted-foreground";
   return (
-    <BookCard name="lead-update" title="Lead status" sub={`updated ${age(u.updateAt, now)} ago`}>
+    <BookCard projectSlug={p.slug} name="lead-update" title="Lead status" sub={`updated ${age(u.updateAt, now)} ago`}>
       <div className="k-update" data-lead-update="">
         <Item size="sm" className="flex-col items-stretch gap-1 px-2 py-1" data-update-sec="working">
           <h4 className={label}>Working on</h4>
@@ -305,7 +325,7 @@ function NeedRow({ l, now, cos, openCard }: { l: NeedLine; now: number; cos: str
       <span className="k-t" title={l.text}>
         {l.text}
       </span>
-      <Btn tone="primary" size="sm" className="h-7" data-open-card={l.kind === "card" ? l.id : ""} onClick={() => openCard(sel)}>
+      <Btn tone="primary" size="sm" data-open-card={l.kind === "card" ? l.id : ""} onClick={() => openCard(sel)}>
         {l.kind === "card" ? "Answer" : "Open"}
       </Btn>
       <Age spec={ageSpec(l.since, now, "live", Infinity)} />
@@ -328,6 +348,7 @@ export function ProjectBook({
   setPinning,
   busy,
   refetchAll,
+  skip,
 }: {
   project: Project;
   lanes: Lane[] | undefined;
@@ -343,8 +364,9 @@ export function ProjectBook({
   busy: boolean;
   /** The page's reads, refetched after the thread cards' scoping switches (1.13.0); without it the cards draw no menu. */
   refetchAll?: () => void;
+  skip?: readonly (DetailSection | "handed")[];
 }) {
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "projectBook", input: { slug: p.slug, dayStart: dayStart(now) } });
+  const q = useDetailQuery({ contract: rpcContract, method: "projectBook", input: { slug: p.slug, dayStart: dayStart(now) } });
   const refetch = useRef(q.refetch);
   refetch.current = q.refetch;
   useChangeNotice(
@@ -352,6 +374,7 @@ export function ProjectBook({
   );
   const reload = () => void refetch.current();
   const shared = useContext(RefsContext);
+  const flat = useContext(FlatBlocks);
   const [allThreads, setAllThreads] = useState(false);
   const [allPrs, setAllPrs] = useState(false);
   const [allRecord, setAllRecord] = useState(false);
@@ -371,14 +394,14 @@ export function ProjectBook({
   };
 
   const needCard = needs.length ? (
-    <BookCard name="needs" title={`Needs ${ownerName}`} count={needs.length} tone="need" icon="you">
+    <BookCard projectSlug={p.slug} name="needs" title={`Needs ${ownerName}`} count={needs.length} tone="need" icon="you">
       {needs.map((l, i) => (
         <NeedRow key={`${l.kind}|${i}`} l={l} now={now} cos={cos} openCard={openCard} />
       ))}
     </BookCard>
   ) : null;
   const blockedCard = blockers.length ? (
-    <BookCard name="blocked" title="Blocked by" count={blockers.length} tone="blocked" icon="blocked">
+    <BookCard projectSlug={p.slug} name="blocked" title="Blocked by" count={blockers.length} tone="blocked" icon="blocked">
       {blockers.map((b, i) => (
         <Item size="sm" key={`b${i}`} className="k-row flex-nowrap" data-blocker="">
           <span className="k-t" title={`Blocked by ${b.text}`}>
@@ -398,8 +421,10 @@ export function ProjectBook({
 
   const nowCard = (
     <BookCard
+      projectSlug={p.slug}
       name="now"
       title="Now"
+      count={live.length || null}
       sub={live.length ? `${working} of ${live.length} working` : "no live lead or threads"}
       empty={!live.length}
       right={live.length > THREADS_SHOWN ? <AllButton n={live.length} open={allThreads} onClick={() => setAllThreads((x) => !x)} data-now-all={String(live.length)} /> : null}
@@ -407,8 +432,9 @@ export function ProjectBook({
       <ThreadCards lanes={lanes} now={now} owner={ownerName} openCard={openCard} all={allThreads} ctl={refetchAll && p.archivedAt === null ? { slug: p.slug, mode: p.mode, tasks: p.tasks ?? [], busy, refetchAll } : undefined} />
     </BookCard>
   );
-  const waitsCard = loose.length ? (
-    <BookCard name="waits" title="Waiting on" count={loose.length}>
+  const staleWaits = p.summary?.staleWaits ?? [];
+  const waitsCard = loose.length || staleWaits.length ? (
+    <BookCard projectSlug={p.slug} name="waits" title="Waiting on" count={loose.length + staleWaits.length}>
       {loose.map((w, i) => {
         const l = waitLine(w, now, cos);
         return (
@@ -424,11 +450,13 @@ export function ProjectBook({
           </Item>
         );
       })}
+      {staleWaits.length ? <FoldedStaleWaits staleWaits={staleWaits} now={now} cos={cos} phone={flat} projectSlug={p.slug} /> : null}
     </BookCard>
   ) : null;
   const prsShown = allPrs ? prs : prs.slice(0, ROWS_SHOWN);
   const prCard = (
     <BookCard
+      projectSlug={p.slug}
       name="prs"
       title="PRs in flight"
       count={prs.length || null}
@@ -456,7 +484,7 @@ export function ProjectBook({
   // open PRs whose threads were resolved because someone else owns them now (orch_resolve handed_off); hidden when none
   const handed = p.handedOff ?? [];
   const handedCard = handed.length ? (
-    <BookCard name="handed-off" title="Handed off" count={handed.length}>
+    <BookCard projectSlug={p.slug} name="handed-off" title="Handed off" count={handed.length}>
       {handed.map((h) => (
         <Item size="sm" key={`${h.pr}|${h.at}`} className="k-row flex-nowrap" data-handed-off={h.pr}>
           <span className="k-t" title={[h.pr, `${h.owner} has it`, h.note ?? "", `from ${h.thread}`].filter(Boolean).join("\n")}>
@@ -474,7 +502,7 @@ export function ProjectBook({
   const recordAll = recordRows(book?.done ?? [], book?.decided ?? []);
   const recordShown = allRecord ? recordAll : recordAll.slice(0, ROWS_SHOWN);
   const recordCard = (
-    <BookCard name="record" title="Record" count={book ? recordAll.length : null} right={recordAll.length > ROWS_SHOWN ? <AllButton n={recordAll.length} open={allRecord} onClick={() => setAllRecord((x) => !x)} /> : null}>
+    <BookCard projectSlug={p.slug} name="record" title="Record" count={book ? recordAll.length : null} right={recordAll.length > ROWS_SHOWN ? <AllButton n={recordAll.length} open={allRecord} onClick={() => setAllRecord((x) => !x)} /> : null}>
       {loading ??
         (recordShown.length
           ? recordShown.map((x, i) => {
@@ -522,7 +550,7 @@ export function ProjectBook({
                   </span>
                   {row.kind === "deliverable" && row.state === "review" ? <Chip spec={{ tone: "info", icon: "eye", word: "your review" }} /> : null}
                   {row.kind === "deliverable" && row.ref && !pinned.has(row.ref) ? (
-                    <Btn size="sm" className="h-7" data-pin-deliverable={row.ref} disabled={busy} title="Pin it under the message box" onClick={() => pinDeliverable(row.ref!)}>
+                    <Btn size="sm" data-pin-deliverable={row.ref} disabled={busy} title="Pin it under the message box" onClick={() => pinDeliverable(row.ref!)}>
                       <Icon name="pin" />
                       Pin
                     </Btn>
@@ -542,6 +570,19 @@ export function ProjectBook({
       </>
     ), record: recordCard };
   const place = (keys: readonly DetailSection[]) => keys.map((k) => <Fragment key={k}>{sections[k]}</Fragment>);
+  const skipped = new Set(skip ?? []);
+  if (flat)
+    return (
+      <div className="contents" data-book={p.slug}>
+        <PinStrip slug={p.slug} pins={pins} now={now} refetch={reload} busy={busy} adding={pinning} setAdding={setPinning} />
+        {skipped.has("blocked") ? null : blockedCard}
+        {skipped.has("now") ? null : nowCard}
+        {skipped.has("waits") ? null : waitsCard}
+        {skipped.has("prs") ? null : prCard}
+        {skipped.has("handed") ? null : handedCard}
+        {skipped.has("record") ? null : recordCard}
+      </div>
+    );
   return (
     <div className="k-detail" data-book={p.slug}>
       <PinStrip slug={p.slug} pins={pins} now={now} refetch={reload} busy={busy} adding={pinning} setAdding={setPinning} />

@@ -276,3 +276,21 @@ test("a newer resource triggers one status reread and the ready 79.9% account wi
   await read(older);
   assert.equal(older.statusReads(), 1);
 });
+
+test("a pool that never answers shows the last reading, or unavailable, once the read's time is up", async () => {
+  const previous = await read(mockPool());
+  assert.equal(previous.status, "on");
+  const silent = { callRpc: () => new Promise(() => {}), list: () => new Promise(() => {}) } as unknown as Parameters<typeof readPool>[0];
+  const capped = async (p: Promise<CachedPool>) => {
+    let t: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([p, new Promise<never>((_, reject) => { t = setTimeout(() => reject(new Error("the read stalled")), 1_000); })]);
+    } finally {
+      clearTimeout(t);
+    }
+  };
+  const started = Date.now();
+  assert.deepEqual(await capped(readPool(silent, previous, new AbortController().signal, () => at(14), 50)), { status: "unavailable", snapshot: previous.snapshot });
+  assert.deepEqual(await capped(readPool(silent, null, new AbortController().signal, () => at(14), 50)), { status: "unavailable", snapshot: null });
+  assert.ok(Date.now() - started < 500);
+});

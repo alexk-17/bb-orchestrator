@@ -1,7 +1,7 @@
 import { HOW_IT_WORKS } from "./guide.ts";
 
 export const UNTIL_USED: readonly string[] = ["multiplayer", "coderabbit", "gameboy", "cloud"];
-export const LINKED_ONLY: readonly string[] = [HOW_IT_WORKS.id];
+export const LINKED_ONLY: readonly string[] = [HOW_IT_WORKS.id, "more"];
 
 /** Which of UNTIL_USED are in use, from the server's state and the owner's two Tools settings (config read). */
 export function shownUntilUsed(u: { boards: number; queueSetUp: boolean; gameboy: boolean; cloud: boolean }): string[] {

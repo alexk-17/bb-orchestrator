@@ -5,7 +5,7 @@ const argv = process.argv.slice(2);
 const live = argv.includes("--live");
 const [given, out] = argv.filter((a) => a !== "--live");
 const base = checkBase(given, live);
-const PAGE = `${base}/plugins/orchestrator/home`;
+const PAGE = `${base}/plugins/orchestrator/home/alerts`;
 // Playwright loads only after the base passed the guard
 const { chromium } = await import("playwright-core");
 const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
@@ -96,7 +96,7 @@ const tag = (page, sel) => page.evaluate((s) => {
   return !!el;
 }, sel);
 const tagged = (page, sel) => page.evaluate((s) => document.querySelector(s)?.__mountTag === "kept", sel);
-const HOME_FEED = '[data-pane-view="home"] [data-feed]';
+const ALERTS_BODY = '[data-pane-view="alerts"] [data-alerts]';
 // \\ and - open the view picker; Enter picks the page split from, the copy a split used to make
 async function splitKey(page, key) {
   await page.keyboard.press(key);
@@ -106,7 +106,7 @@ async function splitKey(page, key) {
 // the drop target is the pane that gets re-parented, so its body is tagged too
 const PROJ_BODY = '[data-pane-view="projects"] input';
 const keptBoth = async (page) => {
-  must(await tagged(page, HOME_FEED), "Home remounted");
+  must(await tagged(page, ALERTS_BODY), "Alerts remounted");
   must(await tagged(page, PROJ_BODY), "Projects remounted");
 };
 
@@ -115,43 +115,43 @@ try {
   {
     const page = await open("desktop", { video: "dock" });
     await openBeside(page, "projects");
-    must((await tag(page, HOME_FEED)) && (await tag(page, PROJ_BODY)), "nothing to tag");
+    must((await tag(page, ALERTS_BODY)) && (await tag(page, PROJ_BODY)), "nothing to tag");
     const grip = (view) => paneBy(page, view).locator("[data-pane-grip]");
     const hint = () => page.evaluate(() => ({ text: document.querySelector("[data-drag-hint]")?.textContent ?? null, saved: localStorage.getItem("orchestrator.hint.drag.v1") }));
     const hint0 = await hint();
     await shot(page, "hint");
-    await check("Drag Home onto Projects' bottom edge: Home docks below it, with a preview while dragging, and is never remounted", async () => {
-      const preview = await drag(page, grip("home"), paneBy(page, "projects"), 0.5, 0.92, { shotAs: "dock-preview-bottom" });
+    await check("Drag Alerts onto Projects' bottom edge: Alerts docks below it, with a preview while dragging, and is never remounted", async () => {
+      const preview = await drag(page, grip("alerts"), paneBy(page, "projects"), 0.5, 0.92, { shotAs: "dock-preview-bottom" });
       const ps = await panes(page);
-      const [p, h] = [ps.find((x) => x.view === "projects"), ps.find((x) => x.view === "home")];
+      const [p, h] = [ps.find((x) => x.view === "projects"), ps.find((x) => x.view === "alerts")];
       must(preview?.endsWith(":bottom"), `preview ${preview}`);
       must(h.y > p.y && Math.abs(h.x - p.x) <= 2 && h.focused, say(ps));
       await keptBoth(page);
       return say(ps);
     });
     await shot(page, "dock-bottom");
-    await check("…then onto Projects' top edge: Home goes above it", async () => {
-      const preview = await drag(page, grip("home"), paneBy(page, "projects"), 0.5, 0.15);
+    await check("…then onto Projects' top edge: Alerts goes above it", async () => {
+      const preview = await drag(page, grip("alerts"), paneBy(page, "projects"), 0.5, 0.15);
       const ps = await panes(page);
-      const [p, h] = [ps.find((x) => x.view === "projects"), ps.find((x) => x.view === "home")];
+      const [p, h] = [ps.find((x) => x.view === "projects"), ps.find((x) => x.view === "alerts")];
       must(preview?.endsWith(":top"), `preview ${preview}`);
       must(h.y < p.y && Math.abs(h.x - p.x) <= 2, say(ps));
       await keptBoth(page);
       return say(ps);
     });
-    await check("…then onto its right edge: Home sits to the right", async () => {
-      const preview = await drag(page, grip("home"), paneBy(page, "projects"), 0.92, 0.5);
+    await check("…then onto its right edge: Alerts sits to the right", async () => {
+      const preview = await drag(page, grip("alerts"), paneBy(page, "projects"), 0.92, 0.5);
       const ps = await panes(page);
-      const [p, h] = [ps.find((x) => x.view === "projects"), ps.find((x) => x.view === "home")];
+      const [p, h] = [ps.find((x) => x.view === "projects"), ps.find((x) => x.view === "alerts")];
       must(preview?.endsWith(":right"), `preview ${preview}`);
       must(h.x > p.x && Math.abs(h.y - p.y) <= 2, say(ps));
       await keptBoth(page);
       return say(ps);
     });
-    await check("…then onto its left edge: Home is back on the left", async () => {
-      const preview = await drag(page, grip("home"), paneBy(page, "projects"), 0.08, 0.5);
+    await check("…then onto its left edge: Alerts is back on the left", async () => {
+      const preview = await drag(page, grip("alerts"), paneBy(page, "projects"), 0.08, 0.5);
       const ps = await panes(page);
-      const [p, h] = [ps.find((x) => x.view === "projects"), ps.find((x) => x.view === "home")];
+      const [p, h] = [ps.find((x) => x.view === "projects"), ps.find((x) => x.view === "alerts")];
       must(preview?.endsWith(":left"), `preview ${preview}`);
       must(h.x < p.x && Math.abs(h.y - p.y) <= 2, say(ps));
       await keptBoth(page);
@@ -159,16 +159,16 @@ try {
     });
     await check("The centre swaps the two panes", async () => {
       const before = await panes(page);
-      const preview = await drag(page, grip("home"), paneBy(page, "projects"), 0.5, 0.5);
+      const preview = await drag(page, grip("alerts"), paneBy(page, "projects"), 0.5, 0.5);
       const after = await panes(page);
       must(preview?.endsWith(":center"), `preview ${preview}`);
-      must(before[0].view === "home" && after[0].view === "projects" && after[1].view === "home", `${say(before)} → ${say(after)}`);
+      must(before[0].view === "alerts" && after[0].view === "projects" && after[1].view === "alerts", `${say(before)} → ${say(after)}`);
       await keptBoth(page);
       return `${say(before)} → ${say(after)}`;
     });
     await check("Esc during a drag drops nothing", async () => {
       const before = say(await panes(page));
-      const preview = await drag(page, grip("home"), paneBy(page, "projects"), 0.08, 0.5, { esc: true });
+      const preview = await drag(page, grip("alerts"), paneBy(page, "projects"), 0.08, 0.5, { esc: true });
       const after = say(await panes(page));
       must(preview?.endsWith(":left") && after === before, `preview ${preview}: ${before} → ${after}`);
       must(!(await page.locator("[data-dock-preview]").count()), "the preview stayed");
@@ -196,25 +196,25 @@ try {
   // a Sidebar item dropped on a pane: an edge makes a new pane there, the centre changes that pane's page
   {
     const page = await open("desktop", { video: "sidebar-drop" });
-    await check("Drag Chat from the Sidebar onto Home's right edge: a new Chat pane there", async () => {
-      await drag(page, page.locator('[data-page-sidebar] [data-nav="chat"]').first(), paneBy(page, "home"), 0.9, 0.5, { shotAs: "sidebar-drag-preview" });
+    await check("Drag Chat from the Sidebar onto Alerts' right edge: a new Chat pane there", async () => {
+      await drag(page, page.locator('[data-page-sidebar] [data-nav="chat"]').first(), paneBy(page, "alerts"), 0.9, 0.5, { shotAs: "sidebar-drag-preview" });
       const ps = await panes(page);
-      must(ps.length === 2 && ps[0].view === "home" && ps[1].view === "chat" && ps[1].focused, say(ps));
+      must(ps.length === 2 && ps[0].view === "alerts" && ps[1].view === "chat" && ps[1].focused, say(ps));
       return say(ps);
     });
     await check("Drag Projects onto the Chat pane's centre: that pane goes to Projects", async () => {
       await drag(page, page.locator('[data-page-sidebar] [data-nav="projects"]').first(), paneBy(page, "chat"), 0.5, 0.5);
       const ps = await panes(page);
-      must(ps.length === 2 && ps[1].view === "projects" && ps[1].focused && ps[0].view === "home", say(ps));
+      must(ps.length === 2 && ps[1].view === "projects" && ps[1].focused && ps[0].view === "alerts", say(ps));
       return say(ps);
     });
-    await check("Drag Home's Needs you filter onto the Projects pane's bottom edge: a new Home pane there, on that filter", async () => {
-      await drag(page, page.locator('[data-page-sidebar] [data-feed-filter="needs"]').first(), paneBy(page, "projects"), 0.5, 0.9);
+    await check("Drag Delivered onto the Projects pane's bottom edge: a new Delivered pane there", async () => {
+      await drag(page, page.locator('[data-page-sidebar] [data-nav="deliverables"]').first(), paneBy(page, "projects"), 0.5, 0.9);
       const ps = await panes(page);
-      const [p, h] = [ps.find((x) => x.view === "projects"), ps.find((x) => x.view === "home" && x.focused)];
+      const [p, d] = [ps.find((x) => x.view === "projects"), ps.find((x) => x.view === "deliverables" && x.focused)];
       const url = decodeURIComponent(decodeURIComponent(page.url()));
-      must(ps.length === 3 && p && h && h.y > p.y && Math.abs(h.x - p.x) <= 2, say(ps));
-      must(/home\/needs/.test(url), `url ${url}`);
+      must(ps.length === 3 && p && d && d.y > p.y && Math.abs(d.x - p.x) <= 2, say(ps));
+      must(/deliverables/.test(url), `url ${url}`);
       return say(ps);
     });
     // a press on a Sidebar item: release after `px` pixels, pressing Escape first when `esc`
@@ -277,8 +277,8 @@ try {
   {
     const page = await open("tablet", { video: "touch" });
     await railBeside(page, "projects");
-    await check("1180 touch: a finger drags Home's grip onto Projects' bottom edge", async () => {
-      const a = await paneBy(page, "home").locator("[data-pane-grip]").boundingBox();
+    await check("1180 touch: a finger drags Alerts' grip onto Projects' bottom edge", async () => {
+      const a = await paneBy(page, "alerts").locator("[data-pane-grip]").boundingBox();
       const t = await paneBy(page, "projects").boundingBox();
       const cdp = await page.context().newCDPSession(page);
       const touch = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
@@ -289,7 +289,7 @@ try {
       await touch("touchEnd");
       await page.waitForTimeout(900);
       const ps = await panes(page);
-      const [p, h] = [ps.find((x) => x.view === "projects"), ps.find((x) => x.view === "home")];
+      const [p, h] = [ps.find((x) => x.view === "projects"), ps.find((x) => x.view === "alerts")];
       must(h && p && h.y > p.y && Math.abs(h.x - p.x) <= 2, say(ps));
       return say(ps);
     });
@@ -304,7 +304,7 @@ try {
       await page.locator('[data-page-sidebar] [data-nav="projects"]').first().click({ modifiers: ["ControlOrMeta"] });
       await page.waitForTimeout(1200);
       const ps = await panes(page);
-      must(ps.length === 2 && ps[0].view === "home" && ps[1].view === "projects" && ps[1].focused, say(ps));
+      must(ps.length === 2 && ps[0].view === "alerts" && ps[1].view === "projects" && ps[1].focused, say(ps));
       return say(ps);
     });
     await check("Ctrl+click on a project in the left pane opens it in the pane to its right", async () => {
@@ -327,11 +327,11 @@ try {
   {
     const page = await open();
     await openBeside(page, "projects");
-    await check("Ctrl+click on a card in Home opens it in the pane to its right, in the same tab", async () => {
-      const home = paneBy(page, "home");
-      await home.click({ position: { x: 5, y: 80 } });
-      const key = await home.locator("[data-open-post]").first().getAttribute("data-open-post");
-      await home.locator("[data-open-post]").first().click({ modifiers: ["ControlOrMeta"] });
+    await check("Ctrl+click on an alert opens it in the pane to its right, in the same tab", async () => {
+      const alerts = paneBy(page, "alerts");
+      await alerts.click({ position: { x: 5, y: 80 } });
+      const key = await alerts.locator("[data-open-alert]").first().getAttribute("data-open-alert");
+      await alerts.locator("[data-open-alert]").first().click({ modifiers: ["ControlOrMeta"] });
       await page.waitForTimeout(1200);
       const ps = await panes(page);
       const right = await page.locator("[data-pane]").nth(1).locator("[data-item]").getAttribute("data-item").catch(() => null);
@@ -390,7 +390,7 @@ try {
     const page = await open("desktop", { video: "smooth" });
     await openBeside(page, "projects");
     smooth.idle = await F.idle(page);
-    const grip = paneBy(page, "home").locator("[data-pane-grip]");
+    const grip = paneBy(page, "alerts").locator("[data-pane-grip]");
     const gb = await grip.boundingBox();
     const pb = await paneBy(page, "projects").boundingBox();
     const at = (fx, fy) => [pb.x + pb.width * fx, pb.y + pb.height * fy];
@@ -448,13 +448,13 @@ try {
     });
     await check("A6 The drag explains itself: the frame after it starts shows a ghost, the source at 50% and the grabbing cursor; over a pane the preview has a label naming the result", async () => {
       const f = rec.frames[startF];
-      const src = f?.panes.find((p) => p.view === "home");
+      const src = f?.panes.find((p) => p.view === "alerts");
       const labelled = during.find((x) => x.preview);
       const r = { afterMs: go && f ? Math.round(f.t - go.t) : null, ghost: f?.ghost ? Number(f.ghost.opacity) : 0, ghostText: f?.ghost?.text ?? null, ghostAt: f?.ghost?.rect ?? null, source: src ? Number(src.opacity) : null, cursor: f?.cursor ?? null, label: labelled?.preview?.label ?? "", labelAfterMs: labelled && go ? Math.round(labelled.t - go.t) : null };
       // over the dragged pane itself (no target yet) the cursor is not-allowed; grabbing once over a target
       const overTarget = during.find((x) => x.preview);
       r.cursorOverTarget = overTarget?.cursor ?? null;
-      must(r.ghost > 0 && /Home/.test(r.ghostText ?? "") && r.source === 0.5 && /grabbing|not-allowed/.test(r.cursor ?? "") && r.cursorOverTarget === "grabbing" && /Move here|Swap with/.test(r.label), JSON.stringify(r));
+      must(r.ghost > 0 && /Alerts/.test(r.ghostText ?? "") && r.source === 0.5 && /grabbing|not-allowed/.test(r.cursor ?? "") && r.cursorOverTarget === "grabbing" && /Move here|Swap with/.test(r.label), JSON.stringify(r));
       return r;
     });
     const after = rec.frames.filter((f) => f.t > up);
@@ -482,7 +482,7 @@ try {
     // a trace file of one drag, for the grade (tracing adds its own cost, so it is a separate drag)
     if (out) {
       const g = await paneBy(page, "projects").locator("[data-pane-grip]").boundingBox();
-      const hb = await paneBy(page, "home").boundingBox();
+      const hb = await paneBy(page, "alerts").boundingBox();
       await browser.startTracing(page, { path: `${out}/trace-dock.json`, screenshots: false });
       await page.mouse.move(g.x + 12, g.y + 12);
       await page.mouse.down();
@@ -500,7 +500,7 @@ try {
       await check("S9 Esc mid-drag from an unfocused pane: the saved layout, every rect and the focus are unchanged; ghost and preview gone within 200 ms", async () => {
         const s0 = await page.evaluate(() => ({ layout: localStorage.getItem("orchestrator.layout.v2"), href: location.href, focus: document.querySelector("[data-pane][data-focused]")?.getAttribute("data-pane"), active: document.activeElement?.tagName }));
         const r0 = await panes(page);
-        const g = await paneBy(page, "home").locator("[data-pane-grip]").boundingBox();
+        const g = await paneBy(page, "alerts").locator("[data-pane-grip]").boundingBox();
         const pb = await paneBy(page, "projects").boundingBox();
         await page.mouse.move(g.x + 12, g.y + 12);
         await page.mouse.down();
@@ -519,7 +519,7 @@ try {
       });
       await check("A right click mid-drag cancels it as Esc does: the ghost goes back, nothing changes at the release", async () => {
         const s0 = await page.evaluate(() => localStorage.getItem("orchestrator.layout.v2"));
-        const g = await paneBy(page, "home").locator("[data-pane-grip]").boundingBox();
+        const g = await paneBy(page, "alerts").locator("[data-pane-grip]").boundingBox();
         const pb = await paneBy(page, "projects").boundingBox();
         await page.mouse.move(g.x + 12, g.y + 12);
         await page.mouse.down();
@@ -536,7 +536,7 @@ try {
         return { shown, gone };
       });
       await check("S8 A drag released on no target selects no text and changes nothing", async () => {
-        const g = await paneBy(page, "home").locator("[data-pane-grip]").boundingBox();
+        const g = await paneBy(page, "alerts").locator("[data-pane-grip]").boundingBox();
         const s0 = await page.evaluate(() => localStorage.getItem("orchestrator.layout.v2"));
         await page.mouse.move(g.x + 12, g.y + 12);
         await page.mouse.down();
@@ -547,12 +547,12 @@ try {
         must(!r.sel && r.layout === s0, JSON.stringify({ sel: r.sel, changed: r.layout !== s0 }));
       });
       await check("S8 A drag from the header's free space, landed and released on no target, selects no text", async () => {
-        const hb = await paneBy(page, "home").locator("[data-pane-header]").boundingBox();
+        const hb = await paneBy(page, "alerts").locator("[data-pane-header]").boundingBox();
         const pb = await paneBy(page, "projects").boundingBox();
         const [x, y] = [hb.x + hb.width * 0.55, hb.y + hb.height / 2];
         const sels = [];
         for (const to of [[pb.x + pb.width * 0.5, pb.y + pb.height * 0.5], [200, 500]]) {
-          const h = await paneBy(page, "home").locator("[data-pane-header]").boundingBox();
+          const h = await paneBy(page, "alerts").locator("[data-pane-header]").boundingBox();
           const from = [h.x + h.width * 0.55, h.y + h.height / 2];
           await page.mouse.move(...from);
           await page.mouse.down();
@@ -630,7 +630,7 @@ try {
       await page.waitForTimeout(3000);
       await openBeside(page, "projects");
       await check("S7 With prefers-reduced-motion nothing animates: no slide, no fade, no ghost return", async () => {
-        const g = await paneBy(page, "home").locator("[data-pane-grip]").boundingBox();
+        const g = await paneBy(page, "alerts").locator("[data-pane-grip]").boundingBox();
         const pb = await paneBy(page, "projects").boundingBox();
         await F.start(page);
         await page.mouse.move(g.x + 12, g.y + 12);
@@ -705,7 +705,7 @@ try {
       });
       await shot(page, `sidebar-hover${dark ? "-dark" : ""}`);
       await check(`A6 and S3 in a drag: a ghost naming the page, a labelled preview on the zone it names, in every frame${tag}`, async () => {
-        const g = await paneBy(page, "home").locator("[data-pane-grip]").boundingBox();
+        const g = await paneBy(page, "alerts").locator("[data-pane-grip]").boundingBox();
         const pb = await paneBy(page, "projects").boundingBox();
         await F.start(page);
         await page.mouse.move(g.x + 12, g.y + 12);
@@ -727,12 +727,12 @@ try {
         });
         const labels = [...new Set(shown.map((f) => f.preview.label))];
         const ghost = rec.frames.find((f) => f.ghost)?.ghost;
-        must(ghost && /Home/.test(ghost.text) && shown.length && !bad.length && labels.includes("Move here") && labels.some((l) => /^Swap with /.test(l)), JSON.stringify({ ghost, labels, bad: bad.length }));
+        must(ghost && /Alerts/.test(ghost.text) && shown.length && !bad.length && labels.includes("Move here") && labels.some((l) => /^Swap with /.test(l)), JSON.stringify({ ghost, labels, bad: bad.length }));
         return { ghost: ghost.text, labels, frames: shown.length };
       });
       // a drag from Home's grip that holds over Projects' right part, for the drag layer's checks
       const holdDrag = async (then) => {
-        const g = await paneBy(page, "home").locator("[data-pane-grip]").boundingBox();
+        const g = await paneBy(page, "alerts").locator("[data-pane-grip]").boundingBox();
         const pb = await paneBy(page, "projects").boundingBox();
         await page.mouse.move(g.x + 8, g.y + 8);
         await page.mouse.down();

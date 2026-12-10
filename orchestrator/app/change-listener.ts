@@ -56,3 +56,27 @@ function useResume(resume: () => void, enabled: boolean) {
     };
   }, [resume, enabled]);
 }
+
+export function boardRefresh(refresh: () => void, isHidden: () => boolean, delay: number) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const stop = () => clearTimeout(timer);
+  const delivery = noticeDelivery(() => { stop(); refresh(); }, isHidden, false, true);
+  const now = () => delivery.receive(null);
+  return {
+    now, stop, visibility: delivery.visibility,
+    notice() {
+      stop();
+      if (isHidden()) now();
+      else timer = setTimeout(now, delay);
+    },
+  };
+}
+
+export function useBoardRefresh(read: () => void, delay: number) {
+  const latest = useRef(read);
+  latest.current = read;
+  const schedule = useMemo(() => boardRefresh(() => latest.current(), hidden, delay), [delay]);
+  useResume(schedule.visibility, true);
+  useEffect(() => schedule.stop, [schedule]);
+  return schedule.notice;
+}

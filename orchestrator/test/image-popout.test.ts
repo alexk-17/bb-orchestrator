@@ -93,17 +93,6 @@ test("every card that draws a proof image inline pops it out instead of opening 
   assert.match(d, /p\.kind === "image"\)[\s\S]{0,300}<ImagePopout src=\{proofSrc\(p\.id\)\} caption=\{p\.caption\} sidePanel=\{\(\) => openInBb\(navigate, p\)\}/, "deliverable card, its side panel through bb's pane");
   const f = src("app/files.tsx");
   assert.match(f, /export function FileFull[\s\S]{0,500}<ImagePopout[\s\S]{0,200}sidePanel=\{\(\) => openInBb\(navigate, openable\(f, host\)\)\}/, "a past deliverable's images");
-  const feed = src("app/feed.tsx");
-  const thumb = feed.slice(feed.indexOf("p.deliverable?.thumb && !phone ?"), feed.indexOf("p.card && p.card.options.length"));
-  assert.match(thumb, /<ImagePopout src=\{proofSrc\(p\.deliverable\.thumb\)\}[^>]*sidePanel=\{p\.deliverable\.thumbFile \? \(\) => openInBb\(navigate, p\.deliverable!\.thumbFile!\)/, "the Home feed's screenshot, its side panel by the file's host and path");
-  assert.match(thumb, /onClick=\{onOpen\} data-thumb-open=""[\s\S]*screenshot/, "the '1 of N screenshots' line still opens the post");
-  assert.doesNotMatch(thumb.slice(0, thumb.indexOf("</ImagePopout>")), /onOpen/, "the picture itself doesn't open the post");
-  // the phone's 56 px shot beside the title (1.40.13) pops out too: on a phone it is the only picture a post shows
-  const phone = feed.slice(feed.indexOf('data-post-body=""'), feed.indexOf("p.deliverable?.thumb && !phone ?"));
-  assert.match(phone, /<div className="k-thumb h-14 shrink-0" data-thumb=\{p\.deliverable\.thumb\}>\s*<ImagePopout src=\{proofSrc\(p\.deliverable\.thumb\)\}/, "the phone feed's shot");
-  assert.doesNotMatch(phone.slice(phone.indexOf("k-thumb"), phone.indexOf("</ImagePopout>")), /onOpen/, "the shot itself doesn't open the post");
-  // Delivered's closed card on a phone keeps its own rule (1.40.13): a tap anywhere on it, its shot included, opens the
-  // whole card, whose pictures then pop out
   const c = d.slice(d.indexOf("function CompactCard("), d.indexOf("\n}\n", d.indexOf("function CompactCard(")));
   assert.match(c, /aria-label=\{`Open: \$\{shot\.caption\}`\} onClick=\{onOpen\} data-thumb=\{shot\.id\}/, "the closed card's shot opens the card");
   assert.doesNotMatch(c, /ImagePopout/);

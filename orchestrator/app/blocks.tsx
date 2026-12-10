@@ -1,13 +1,16 @@
+import { useActionDraft } from "./action-draft.ts";
 // Generative UI: draws an agent's typed blocks (blocks.ts) as components, on Needs you cards (and deliverables).
 // Requested 2026-11-13: "different cards for like login codes and flows and also better generative ui components".
 // On shadcn/ui since 2026-11-17: the sign-in is a muted Card, its code field an Input, a list's ticks Checkboxes, and
 // every colour one of bb's tokens.
-import { useEffect, useState } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
 import { UrlLink, experimental_SourceCode as SourceCode } from "@get-bb/plugin-sdk/app";
 import type { Block } from "../blocks.ts";
 import type { Card } from "../contract.ts";
+import { prKey } from "../core/merge-size.ts";
 import { PrChip } from "./agent-bits.tsx";
-import { Changes, Checks, Decisions, Diagram, Facts, Rca, Verdicts } from "./visual-blocks.tsx";
+import { KIND_TONES, css } from "./palette.ts";
+import { Changes, Checks, Decisions, Diagram, Facts, FlatBlocks, Rca, Verdicts } from "./visual-blocks.tsx";
 import { buttonVariants } from "./ui/button.tsx";
 import { Card as Frame } from "./ui/card.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
@@ -16,6 +19,7 @@ import { cn } from "./ui/utils.ts";
 import { Btn, Tag } from "./ui.tsx";
 
 type Pr = Card["prs"][number];
+type PrSize = NonNullable<Card["prSize"]>;
 
 /** The selectable lists' unticked items, by block index: the card names them in the answer. */
 export type Unticked = ReadonlyMap<number, ReadonlySet<number>>;
@@ -53,10 +57,10 @@ function Copy({ text, label = "Copy" }: { text: string; label?: string }) {
   );
 }
 
-function Login({ b, onPaste, busy }: { b: Extract<Block, { kind: "login" }>; onPaste: ((value: string) => void) | null; busy: boolean }) {
+function Login({ b, onPaste, busy, draftKey }: { b: Extract<Block, { kind: "login" }>; onPaste: ((value: string) => void) | null; busy: boolean; draftKey: string }) {
   const left = useLeft(b.expires_at);
   const expired = left === 0;
-  const [value, setValue] = useState("");
+  const [value, setValue] = useActionDraft(draftKey, "");
   const clock = left === null ? null : expired ? "Expired" : `${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} left`;
   return (
     <Frame data-block="login" data-expired={expired || undefined} className={cn("gap-3 bg-muted/50 p-3 shadow-none", expired && "opacity-70")}>
@@ -99,7 +103,6 @@ function Login({ b, onPaste, busy }: { b: Extract<Block, { kind: "login" }>; onP
           onSubmit={(e) => {
             e.preventDefault();
             if (value.trim()) onPaste(value);
-            setValue("");
           }}
         >
           <Input
@@ -144,18 +147,30 @@ function Steps({ b }: { b: Extract<Block, { kind: "steps" }> }) {
   );
 }
 
-function PrBlock({ b, pr }: { b: Extract<Block, { kind: "pr" }>; pr: Pr | null }) {
+function PrBlock({ b, pr, size }: { b: Extract<Block, { kind: "pr" }>; pr: Pr | null; size: PrSize | null }) {
   const n = /\/pull\/(\d+)/.exec(b.url)?.[1];
   return (
-    <div data-block="pr" className="flex flex-wrap items-center gap-2">
-      {pr ? (
-        <PrChip pr={pr} />
-      ) : (
-        <UrlLink href={b.url} className="no-underline hover:underline">
-          <Tag>PR {n ? `#${n}` : "link"}</Tag>
-        </UrlLink>
-      )}
-      {b.note ? <span className="text-xs text-muted-foreground">{b.note}</span> : null}
+    <div data-block="pr" className="grid min-w-0 gap-1">
+      <div className="flex flex-wrap items-center gap-2">
+        {pr ? (
+          <PrChip pr={pr} />
+        ) : (
+          <UrlLink href={b.url} className="no-underline hover:underline">
+            <Tag>PR {n ? `#${n}` : "link"}</Tag>
+          </UrlLink>
+        )}
+        {b.note ? <span className="text-xs text-muted-foreground">{b.note}</span> : null}
+      </div>
+      {size ? (
+        <div data-pr-size="" className="text-xs tabular-nums text-muted-foreground">
+          {size.line}
+        </div>
+      ) : null}
+      {size?.changed ? (
+        <div data-pr-changed="" className="text-xs font-medium tabular-nums" style={{ color: css(KIND_TONES.deferred) }}>
+          {size.changed}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -202,27 +217,29 @@ function Command({ b }: { b: Extract<Block, { kind: "command" }> }) {
  * and `onToggle` hold a selectable list's choices for the card's answer. `only` draws just those indices (a list's
  * choices stay keyed by its index in `blocks`).
  */
-export function Blocks({ blocks, prs, onPaste = null, busy = false, unticked = new Map(), onToggle = null, only = null }: { blocks: readonly Block[]; prs?: readonly Pr[]; onPaste?: ((value: string) => void) | null; busy?: boolean; unticked?: Unticked; onToggle?: ((block: number, item: number) => void) | null; only?: readonly number[] | null }) {
+export function Blocks({ blocks, draftKey, prs, prSize = null, onPaste = null, busy = false, unticked = new Map(), onToggle = null, only = null }: { blocks: readonly Block[]; draftKey?: string; prs?: readonly Pr[]; prSize?: PrSize | null; onPaste?: ((value: string) => void) | null; busy?: boolean; unticked?: Unticked; onToggle?: ((block: number, item: number) => void) | null; only?: readonly number[] | null }) {
   const shown = only ? blocks.map((_, i) => i).filter((i) => only.includes(i)) : blocks.map((_, i) => i);
+  const flat = useContext(FlatBlocks);
   if (shown.length === 0) return null;
   const none = new Set<number>();
+  const pad = (key: number, el: ReactNode) => (flat ? <div key={key} className="px-4 pt-3">{el}</div> : el);
   return (
-    <div data-blocks="" className="mt-3 grid min-w-0 gap-3">
+    <div data-blocks="" className={flat ? "grid min-w-0" : "mt-3 grid min-w-0 gap-3"}>
       {shown.map((i) => {
         const b = blocks[i]!;
         switch (b.kind) {
           case "login":
-            return <Login key={i} b={b} onPaste={onPaste} busy={busy} />;
+            return pad(i, <Login key={i} draftKey={`${draftKey}:login:${i}`} b={b} onPaste={onPaste} busy={busy} />);
           case "steps":
-            return <Steps key={i} b={b} />;
+            return pad(i, <Steps key={i} b={b} />);
           case "pr":
-            return <PrBlock key={i} b={b} pr={prs?.find((p) => p.url === b.url) ?? null} />;
+            return pad(i, <PrBlock key={i} b={b} pr={prs?.find((p) => p.url === b.url) ?? null} size={prSize && prKey(prSize.url) === prKey(b.url) ? prSize : null} />);
           case "list":
-            return <List key={i} b={b} off={unticked.get(i) ?? none} toggle={onToggle ? (j) => onToggle(i, j) : null} />;
+            return pad(i, <List key={i} b={b} off={unticked.get(i) ?? none} toggle={onToggle ? (j) => onToggle(i, j) : null} />);
           case "facts":
             return <Facts key={i} b={b} />;
           case "command":
-            return <Command key={i} b={b} />;
+            return pad(i, <Command key={i} b={b} />);
           case "checks":
             return <Checks key={i} b={b} />;
           case "diagram":

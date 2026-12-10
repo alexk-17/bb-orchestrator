@@ -94,16 +94,16 @@ export const tint = (t: Tone): string => `color-mix(in srgb, ${css(t)} ${TINT * 
 
 export const PROJECT_HUES: readonly Tone[] = [
   { light: "#1d4ed8", dark: "#93c5fd" },
-  { light: "#0f766e", dark: "#5eead4" },
-  { light: "#b45309", dark: "#fcd34d" },
-  { light: "#be123c", dark: "#fda4af" },
-  { light: "#15803d", dark: "#86efac" },
-  { light: "#c2410c", dark: "#fdba74" },
+  { light: "#0d5f59", dark: "#5eead4" },
+  { light: "#92400e", dark: "#fcd34d" },
+  { light: "#9f1239", dark: "#fda4af" },
+  { light: "#166534", dark: "#86efac" },
+  { light: "#9a3412", dark: "#fdba74" },
   { light: "#4338ca", dark: "#a5b4fc" },
-  { light: "#0e7490", dark: "#67e8f9" },
+  { light: "#0c5f76", dark: "#67e8f9" },
   { light: "#a21caf", dark: "#f0abfc" },
-  { light: "#4d7c0f", dark: "#bef264" },
-  { light: "#be185d", dark: "#f9a8d4" },
+  { light: "#3f6212", dark: "#bef264" },
+  { light: "#9d174d", dark: "#f9a8d4" },
 ];
 export function projectTone(slug: string | null): Tone {
   if (!slug) return ROLE_TONES.cos;

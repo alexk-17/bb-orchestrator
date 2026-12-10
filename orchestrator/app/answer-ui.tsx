@@ -1,14 +1,5 @@
-// The answer parts of a Needs you card, on shadcn/ui (app/ui, 2026-11-17; before that affectUI's decision inbox).
-// Short answers are buttons in a row, the recommended one the primary button. Answers that explain themselves are tiles:
-// one outline button per answer, its words, a quiet line under them and a Recommended badge. Context waits behind a
-// quiet "More". "Other" is a text box that is always open; ⌘/Ctrl+Enter in it sends (2026-11-13). Since 2026-11-21 it is
-// the compact bar the box to a lead draws (reply-composer.tsx CompactBar).
-//
-// The double-tap guard (2026-11-17): every answer is the shared Btn, whose disabled state still takes the pointer, and no
-// state changes an answer's size. A primary and an outline button both carry a 1px border, a tile keeps its badge row
-// while any answer is recommended, its Picked badge always laid out, and the Other box is a fixed height, so pressing, arming or picking moves nothing.
-import { useState, type ReactNode } from "react";
-import { ChevronRight } from "lucide-react";
+import { useContext, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, LoaderCircle } from "lucide-react";
 import { Markdown } from "@get-bb/plugin-sdk/app";
 import { Badge } from "./ui/badge.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
@@ -16,6 +7,8 @@ import { CompactBar, ReplyField } from "./reply-composer.tsx";
 import { cn } from "./ui/utils.ts";
 import { Btn } from "./ui.tsx";
 import { pickedClass, reservesBadgeRow } from "./option-tiles.ts";
+import { optionData } from "./answer-option.ts";
+import { FlatBlocks } from "./visual-blocks.tsx";
 
 /** A card's quiet line under its title, and the fixed slot on its right where the time and the mark take turns. */
 export const META = "m-0 mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground [overflow-wrap:anywhere]";
@@ -30,21 +23,49 @@ export type Opt = {
   pressed?: boolean;
   /** data-* attributes for the button (the tests and the arming read them) */
   data: Record<string, string | undefined>;
+  /** A card's answer: numbered for the 1–4 keys in the order drawn */
+  answer?: { option: string; armed: boolean };
+  busy?: boolean;
   onPick: () => void;
 };
 
-/** Tiles when any answer explains itself or is long; buttons otherwise. Recommended first. */
-/** `tall` (a phone): 44 px answers; `extra`: controls at the end of the row (a phone's Other and Defer). */
-export function Options({ options, disabled, label = "Options", tall = false, extra }: { options: Opt[]; disabled: boolean; label?: string; tall?: boolean; extra?: ReactNode }) {
-  const sorted = [...options].sort((a, b) => Number(Boolean(b.recommended)) - Number(Boolean(a.recommended)));
+export function recommendedFirst<T extends { recommended?: boolean }>(options: readonly T[]) {
+  return [...options].sort((a, b) => Number(!!b.recommended) - Number(!!a.recommended));
+}
+
+export function Options({ options, disabled, label = "Options", tall = false, extra, flat = false }: { options: Opt[]; disabled: boolean; label?: string; tall?: boolean; extra?: ReactNode; flat?: boolean }) {
+  const sorted = recommendedFirst(options);
+  if (flat)
+    return (
+      <div role="group" aria-label={label} data-options="" className="mx-4 mt-3 divide-y divide-input overflow-hidden rounded-lg border border-input bg-input/30">
+        {sorted.map((o, i) => (
+          <Btn
+            key={o.key}
+            tone="ghost"
+            className="h-auto min-h-11 w-full flex-col items-stretch justify-start gap-1 rounded-none p-3 text-start font-normal whitespace-normal"
+            aria-pressed={o.pressed}
+            disabled={disabled}
+            onClick={o.onPick}
+            {...o.data}
+            {...(o.answer && optionData(o.answer.option, i + 1, o.answer.armed, o.label))}
+          >
+            <span className="flex w-full flex-wrap items-center justify-between gap-2">
+              <span className="min-w-0 text-[15px] leading-[22px] font-medium [overflow-wrap:anywhere]">{o.label}</span>
+              {o.busy ? <LoaderCircle className="size-4 animate-spin text-muted-foreground" aria-label="Sending" /> : o.recommended || o.pressed ? <Badge variant="secondary">{o.pressed ? "Picked" : "Recommended"}</Badge> : null}
+            </span>
+            {o.detail && <span className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{o.detail}</span>}
+          </Btn>
+        ))}
+      </div>
+    );
   const tiles = sorted.some((o) => (o.detail && o.detail.trim() !== "") || o.label.length > 32);
   if (!tiles) {
     return (
       <div role="group" aria-label={label} className="mt-3 flex flex-wrap gap-2">
-        {sorted.map((o) => {
+        {sorted.map((o, i) => {
           const primary = o.pressed ?? o.recommended;
           return (
-            <Btn key={o.key} tone={primary ? "primary" : "outline"} className={cn("h-auto min-h-9 max-w-full border text-start whitespace-normal [overflow-wrap:anywhere]", primary && "border-transparent", tall && "min-h-11 px-3")} aria-pressed={o.pressed} disabled={disabled} onClick={o.onPick} {...o.data}>
+            <Btn key={o.key} tone={primary ? "primary" : "outline"} className={cn("h-auto min-h-8 max-w-full border text-start whitespace-normal [overflow-wrap:anywhere]", primary && "border-transparent", tall && "min-h-11 px-3")} aria-pressed={o.pressed} disabled={disabled} onClick={o.onPick} {...o.data} {...(o.answer && optionData(o.answer.option, i + 1, o.answer.armed, o.label))}>
               {o.label}
             </Btn>
           );
@@ -57,7 +78,7 @@ export function Options({ options, disabled, label = "Options", tall = false, ex
   const badges = reservesBadgeRow(sorted);
   return (
     <div role="group" aria-label={label} className="mt-3 grid grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))] gap-2" data-tiles="">
-      {sorted.map((o) => (
+      {sorted.map((o, i) => (
         <Btn
           key={o.key}
           tone="outline"
@@ -66,6 +87,7 @@ export function Options({ options, disabled, label = "Options", tall = false, ex
           disabled={disabled}
           onClick={o.onPick}
           {...o.data}
+          {...(o.answer && optionData(o.answer.option, i + 1, o.answer.armed, o.label))}
         >
           {/* Picked is in the title row, always laid out and only shown by a pick, so a pick moves nothing */}
           <span className="flex w-full items-start justify-between gap-2" data-tile-title="">
@@ -103,7 +125,7 @@ export function Details({ markdown, children }: { markdown: string; children?: R
   const [open, setOpen] = useState(false);
   return (
     <div className="mt-2" data-context="" data-open={open ? "" : undefined}>
-      <Btn tone="ghost" size="sm" className="-ml-2 h-7 gap-1 px-2 text-xs text-muted-foreground" data-more="" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      <Btn tone="ghost" size="sm" className="-ml-2 gap-1 text-muted-foreground" data-more="" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden />
         {open ? "Less" : "More"}
       </Btn>
@@ -118,11 +140,25 @@ export function Details({ markdown, children }: { markdown: string; children?: R
  */
 export function Fold({ label, className, children, ...data }: { label: ReactNode; className?: string; children: ReactNode; [data: `data-${string}`]: string | undefined }) {
   const [open, setOpen] = useState(false);
+  if (useContext(FlatBlocks))
+    return (
+      <Collapsible open={open} onOpenChange={setOpen} className="mt-3.5" {...data}>
+        <CollapsibleTrigger asChild>
+          <Btn tone="ghost" className="h-auto min-h-11 w-full max-w-full justify-start gap-2 rounded-none border-y px-4 py-3 text-start font-medium whitespace-normal" data-fold-toggle="">
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{label}</span>
+            <ChevronDown className={cn("size-4 text-muted-foreground transition-transform", open && "rotate-180")} aria-hidden />
+          </Btn>
+        </CollapsibleTrigger>
+        <CollapsibleContent forceMount className="data-[state=closed]:hidden">
+          {children}
+        </CollapsibleContent>
+      </Collapsible>
+    );
   return (
     <Collapsible open={open} onOpenChange={setOpen} className={className} {...data}>
       <CollapsibleTrigger asChild>
         {/* the label wraps (2026-11-21): one long "Details: …" line pushed the phone's whole page sideways */}
-        <Btn tone="ghost" size="sm" className="-ml-2 h-auto min-h-7 max-w-full items-start justify-start gap-1 px-2 py-1.5 text-start text-xs font-normal whitespace-normal text-muted-foreground" data-fold-toggle="">
+        <Btn tone="ghost" size="sm" className="-ml-2 h-auto min-h-7 max-w-full items-start justify-start gap-1 py-1.5 text-start font-normal whitespace-normal text-muted-foreground" data-fold-toggle="">
           <ChevronRight className={cn("mt-px size-3.5 transition-transform", open && "rotate-90")} aria-hidden />
           <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
         </Btn>

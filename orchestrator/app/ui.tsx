@@ -2,6 +2,7 @@
 // card sections, empty, error and loading states, and time formatting. Their props are unchanged, so no call site moved.
 // Colours for roles and kinds come from palette.ts; everything else is bb's own tokens.
 import { styleHref } from "./style-href.ts";
+import { motionCss } from "./motion.ts";
 import type { ButtonHTMLAttributes, ComponentProps, CSSProperties, ReactNode } from "react";
 import { FileText } from "lucide-react";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
@@ -12,7 +13,7 @@ import { Card, CardAction, CardContent, CardHeader, CardTitle } from "./ui/card.
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "./ui/empty.tsx";
 import { Skeleton } from "./ui/skeleton.tsx";
 import { cn } from "./ui/utils.ts";
-import { gate } from "./store.ts";
+import { gate, useGate } from "./store.ts";
 import { KIND_TONES, ROLE_TONES, css, kindOf, roleOf, tint, type KindKey } from "./palette.ts";
 import { ownerOnScreen } from "../core/owner.ts";
 import { useIdentity } from "./identity.ts";
@@ -64,25 +65,28 @@ const LOOK = `
   :where([data-bb-plugin="orchestrator"] :is(button, a[data-slot="button"], [role="button"], [role="checkbox"], [role="switch"], [role="radio"], [role="tab"], summary):not([role^="menuitem"], [role="option"], [data-key], [class*="after:"], label *, [class*="-reverse"] *, [class*="overflow-x-auto"]:not([data-scroll-row]) *))::after { content: ""; position: absolute; top: 0; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translateX(-50%); }
   :where([data-bb-plugin="orchestrator"] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]) > :is(button, a[href], [role="button"])) { min-height: 44px; }
   :where([data-bb-plugin="orchestrator"] :is([role^="menuitem"], [role="option"])) { min-height: 44px; }
+  :where([data-bb-plugin="orchestrator"] :is([data-next-text], [data-changes-text])) { min-height: 44px; padding-block: 10px; }
+  :where([data-bb-plugin="orchestrator"] [data-proof] a[data-open-in-bb]) { display: inline-flex; min-height: 44px; min-width: 44px; align-items: center; }
   [data-bb-plugin="orchestrator"] :is(input:not([type="checkbox"], [type="radio"], [type="hidden"], [readonly]), textarea:not([readonly]), [contenteditable="true"]) { font-size: 16px !important; }
 }
 `;
 export function Look() {
+  const cssText = LOOK + motionCss;
   return (
-    <style href={styleHref("orch-look", LOOK)} precedence="default">
-      {LOOK}
+    <style href={styleHref("orch-look", cssText)} precedence="default">
+      {cssText}
     </style>
   );
 }
 
 const VARIANT = { primary: "default", outline: "outline", ghost: "ghost", danger: "destructive" } as const;
-const SIZE = { sm: "sm", md: "default", lg: "lg" } as const;
-const ICON_SIZE = { sm: "icon-sm", md: "icon", lg: "icon-lg" } as const;
+const SIZE = { xs: "xs", sm: "sm", md: "default" } as const;
+const ICON_SIZE = { xs: "icon-xs", sm: "icon-sm", md: "icon" } as const;
 /**
  * shadcn's Button. Disabled stays a real `disabled` that still takes the pointer (shadcn's pointer-events-none would let
  * a click on it fall through to the card or row below it). An icon with no words is a square icon button.
  */
-export function Btn({ tone = "outline", size = "md", icon, children, className, type = "button", ...p }: ButtonHTMLAttributes<HTMLButtonElement> & { tone?: keyof typeof VARIANT; size?: "sm" | "md" | "lg"; icon?: ReactNode; ref?: ComponentProps<"button">["ref"]; [data: `data-${string}`]: string | undefined }) {
+export function Btn({ tone = "outline", size = "md", icon, children, className, type = "button", ...p }: ButtonHTMLAttributes<HTMLButtonElement> & { tone?: keyof typeof VARIANT; size?: "xs" | "sm" | "md"; icon?: ReactNode; ref?: ComponentProps<"button">["ref"]; [data: `data-${string}`]: string | undefined }) {
   const iconOnly = icon != null && (children == null || children === false || children === "");
   return (
     <Button type={type} variant={VARIANT[tone]} size={iconOnly ? ICON_SIZE[size] : SIZE[size]} className={cn("disabled:pointer-events-auto disabled:cursor-default", className)} {...p}>
@@ -175,8 +179,9 @@ export function EmptyState({ title, text, action, icon = <FileText />, bare, tal
 }
 
 /** The last failed write's message, where it belongs ("board", "rules", "projects"). Callers re-render on useGate(). */
-export function PageError({ where }: { where: string }) {
-  return gate.error?.where === where ? (
+export function PageError({ where, rev }: { where: string; rev?: number }) {
+  useGate();
+  return gate.error?.where === where && (rev === undefined || gate.error.rev === undefined || gate.error.rev === rev) ? (
     <Alert variant="destructive" className="mt-2">
       <AlertDescription>{gate.error.message}</AlertDescription>
     </Alert>

@@ -1,3 +1,4 @@
+import { useDetailQuery, usePageVisible } from "./detail-query.ts";
 // A past card opened by a click was drawn loading for one `deliverable` read (2026-11-24, lag 2: 39-309 ms; main drew
 // it at once, from its whole list). Each control that opens one names it (`data-prefetch-deliverable`), and the read
 // starts as the owner presses it rather than once the card mounts: on pointer-down for a mouse or pen, on lifting a
@@ -5,7 +6,6 @@
 // pointer passing over rows, or a phone scrolling past them, costs nothing. The read has one owner at the root, the same
 // one the card that mounts from the press uses (useCardRead), so the card takes the read under way, or its answer,
 // instead of starting another; after a change notice the owner alone reads again (deliverable-reads.ts).
-import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { rpcContract, type DeliverableIndex, type Deliverables } from "../contract.ts";
 import { touches } from "../change-notice.ts";
@@ -41,6 +41,7 @@ export function DeliverablePrefetch() {
     useCallback((n: unknown) => {
       if (touches(n, "deliverable")) cardClock.notice();
     }, []),
+    { whileHidden: true },
   );
   useEffect(() => {
     for (const t of ["pointerdown", "pointerup", "keydown"] as const) document.addEventListener(t, onPress, true);
@@ -58,7 +59,7 @@ export function DeliverablePrefetch() {
 }
 
 function CardOwner({ id }: { id: string }) {
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "deliverable", input: { id }, enabled: true });
+  const q = useDetailQuery({ contract: rpcContract, method: "deliverable", input: { id }, enabled: true });
   useOwnedRead(cardClock, id, q, true);
   return null;
 }
@@ -69,26 +70,35 @@ function CardOwner({ id }: { id: string }) {
  * joins one under way.
  */
 export function useCardRead(id: string, need: boolean): Deliverables[number] | undefined {
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "deliverable", input: { id }, enabled: false });
+  const q = useDetailQuery({ contract: rpcContract, method: "deliverable", input: { id }, enabled: false });
   useLayoutEffect(() => (need ? showCard(id) : undefined), [need, id]);
   return q.data ?? undefined;
 }
 
 /** The owner's side of NoticeClock: on each render it decides, from that render, whether to read; nothing else does. */
 function useOwnedRead(clock: NoticeClock, key: string, q: { isFetching: boolean; error: unknown; refetch: () => Promise<void> }, active: boolean) {
+  const shown = usePageVisible();
   const version = useSyncExternalStore(clock.subscribe, clock.get, clock.get);
-  // the first render as owner is an open: the read it wants is the one its query starts now, or the one it starts
   const was = useRef(false);
+  const wasShown = useRef(shown);
   if (active && !was.current) clock.mount(key);
   const refetch = useRef(q.refetch);
   refetch.current = q.refetch;
-  // a read that starts and answers between two renders shows no fetching: look again once it has answered
   const [answered, kick] = useReducer((x: number) => x + 1, 0);
   useEffect(() => {
     was.current = active;
+    if (!shown) {
+      wasShown.current = false;
+      return;
+    }
+    if (!wasShown.current) {
+      wasShown.current = true;
+      kick();
+      return;
+    }
     if (!active) return;
     if (clock.step(key, q.isFetching, q.error === null || q.error === undefined)) void refetch.current().finally(kick);
-  }, [clock, key, active, q.isFetching, q.error, version, answered]);
+  }, [clock, key, active, shown, q.isFetching, q.error, version, answered]);
   useEffect(
     () => () => {
       if (was.current) clock.unmount(key);
@@ -127,11 +137,12 @@ export function DeliverableIndexProvider({ children }: { children: ReactNode }) 
       if (timer !== undefined) clearTimeout(timer);
     };
   }, []);
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "deliverableIndex", input: null, enabled: warm });
+  const q = useDetailQuery({ contract: rpcContract, method: "deliverableIndex", input: null, enabled: warm });
   useChangeNotice(
     useCallback((n: unknown) => {
       if (touches(n, "deliverableIndex")) indexClock.notice();
     }, []),
+    { whileHidden: true },
   );
   useOwnedRead(indexClock, "index", q, warm);
   // Delivered opened: the index draws from what is cached and is read again behind it, unless a read is under way
@@ -149,7 +160,7 @@ export function DeliverableIndexProvider({ children }: { children: ReactNode }) 
  *  it, a read of its own. */
 export function useDeliverableIndex(): IndexRead {
   const ctx = useContext(IndexContext);
-  const own = experimental_useRpcQuery({ contract: rpcContract, method: "deliverableIndex", input: null, enabled: ctx === null });
+  const own = useDetailQuery({ contract: rpcContract, method: "deliverableIndex", input: null, enabled: ctx === null });
   const open = ctx?.open;
   useEffect(() => open?.(), [open]);
   return ctx ? ctx.read : own;

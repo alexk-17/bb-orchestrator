@@ -46,7 +46,7 @@ test("every centred column reads the setting, none keeps a fixed cap", () => {
   assert.match(read("app/projects.tsx"), /maxWidth: capped\(1000\)/);
   assert.match(read("app/scope.tsx"), /maxWidth: capped\(800\)/);
   assert.match(read("app/deliverables.tsx"), /maxWidth: capped\(768\)/);
-  assert.match(read("app/feed.tsx"), /maxWidth: capped\("48rem"\)/);
+  assert.match(read("app/alerts.tsx"), /maxWidth: capped\("48rem"\)/);
   const panes = read("app/panes.tsx");
   assert.match(panes, /maxWidth: capped\("48rem"\)/);
   assert.doesNotMatch(panes, /"mx-auto w-full max-w-3xl"/);

@@ -21,6 +21,17 @@ export function replace(j: Journal, url: string): Journal {
   return { entries: j.entries.map((e, i) => (i === j.index ? { ...e, url } : e)), index: j.index };
 }
 
+/** A replace that moved `pane` to `route`: Forward onto this entry and Back from the next one land where the pane now is. */
+export function retarget(j: Journal, pane: string, route: Route): Journal {
+  const at = (i: number, e: Entry): Entry => {
+    if (e.step?.pane !== pane) return e;
+    if (i === j.index) return { ...e, step: { ...e.step, to: route } };
+    if (i === j.index + 1) return { ...e, step: { ...e.step, from: route } };
+    return e;
+  };
+  return { entries: j.entries.map((e, i) => at(i, e)), index: j.index };
+}
+
 export type Arrival = { kind: "same" } | { kind: "back"; step: Step; journal: Journal } | { kind: "forward"; step: Step; journal: Journal } | { kind: "link" };
 
 /** A URL the page did not make. Entries before and after with the same URL read as Back. */
@@ -39,4 +50,9 @@ export function readJournal(raw: unknown): Journal | null {
   const j = raw as Journal | null;
   if (!j || !Array.isArray(j.entries) || !Number.isInteger(j.index) || j.index < 0 || j.index >= j.entries.length) return null;
   return j.entries.every((e) => e && typeof e.url === "string") ? j : null;
+}
+
+/** A deep link, or a step taken in another pane, has nothing of this pane's behind it. */
+export function backOf(j: Journal, pane: string): "history" | "fallback" {
+  return j.index > 0 && j.entries[j.index]?.step?.pane === pane ? "history" : "fallback";
 }

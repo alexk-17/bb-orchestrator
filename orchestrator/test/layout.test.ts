@@ -1,25 +1,25 @@
 // The pane layout (app/layout.ts): no lost view, no orphaned room, focus to the sibling, each pane its own place, stale saves keep what they can.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { GUTTER, MAX_PANES, MIN_H, MIN_W, beside, close, fits, land, minSize, panes, parse, setRoute, setSizes, single, split, type Layout, type Node, type Split } from "../app/layout.ts";
+import { GUTTER, MAX_PANES, MIN_H, MIN_W, beside, close, fits, land, minSize, panes, parse, setRoute, setSizes, shapeKey, single, split, type Layout, type Node, type Split } from "../app/layout.ts";
 import { rootOf, type Route } from "../app/route.ts";
 
 const VIEWS = [
-  { id: "home", subPath: "" },
+  { id: "alerts", subPath: "alerts" },
   { id: "projects", subPath: "projects" },
   { id: "chat", subPath: "chat" },
   { id: "board", subPath: "board" },
 ];
 const views = (l: Layout) => panes(l.root).map((p) => p.route.view);
-const home = (filter?: string, item?: string): Route => ({ view: "home", path: [], params: { ...(filter ? { filter } : {}), ...(item ? { item } : {}) } });
+const alert = (item?: string): Route => ({ view: "alerts", path: [], params: item ? { item } : {} });
 const project = (slug: string): Route => ({ view: "projects", path: [slug], params: {} });
 
 test("split right puts the new pane beside the old one and focuses it; the old pane keeps its route", () => {
-  const l = split(single(home("needs")), "p0", "row", rootOf("projects"));
+  const l = split(single(alert("board:1")), "p0", "row", rootOf("projects"));
   const root = l.root as Split;
   assert.equal(root.dir, "row");
-  assert.deepEqual(views(l), ["home", "projects"]);
-  assert.deepEqual(panes(l.root)[0]!.route, home("needs"), "the filter stays with its pane");
+  assert.deepEqual(views(l), ["alerts", "projects"]);
+  assert.deepEqual(panes(l.root)[0]!.route, alert("board:1"));
   assert.equal(l.focus, panes(l.root)[1]!.id);
   assert.deepEqual(root.sizes, [0.5, 0.5]);
 });
@@ -66,12 +66,12 @@ test("a divider's sizes are written back as shares; nonsense sizes change nothin
   assert.equal(setSizes(l, "nope", [30, 70]), l, "no such split");
 });
 
-test("the same page twice is two places: each Home pane keeps its filter, each Projects pane its project", () => {
-  let l = beside(single(rootOf("home")), rootOf("home"));
+test("the same page twice is two places: each Alerts pane keeps its item, each Projects pane its project", () => {
+  let l = beside(single(rootOf("alerts")), rootOf("alerts"));
   const [a, b] = panes(l.root);
-  l = setRoute(l, b!.id, home("delivered"));
-  l = setRoute(l, a!.id, home("needs", "card:1"));
-  assert.deepEqual(panes(l.root).map((p) => p.route), [home("needs", "card:1"), home("delivered")]);
+  l = setRoute(l, b!.id, alert("board:2"));
+  l = setRoute(l, a!.id, alert("board:1"));
+  assert.deepEqual(panes(l.root).map((p) => p.route), [alert("board:1"), alert("board:2")]);
   let p = beside(single(rootOf("projects")), rootOf("projects"));
   p = setRoute(p, panes(p.root)[1]!.id, project("kite"));
   p = setRoute(p, panes(p.root)[0]!.id, project("ledger"));
@@ -101,9 +101,13 @@ test("setRoute changes one pane and focuses it", () => {
   assert.equal(v.focus, "p0");
 });
 
-test("a v2 layout round-trips with each pane's route; broken ones are refused", () => {
-  const l = split(single(home("alerts", "post:9")), "p0", "row", project("kite"));
+test("a v2 layout round-trips with each pane's route; old home panes migrate cleanly; broken ones are refused", () => {
+  const l = split(single(alert("board:9")), "p0", "row", project("kite"));
   assert.deepEqual(parse(JSON.parse(JSON.stringify(l)), VIEWS), l);
+  const oldAlerts = split(single({ view: "home", path: [], params: { filter: "alerts", item: "board:9" } }), "p0", "row", project("kite"));
+  assert.deepEqual(panes(parse(oldAlerts, VIEWS)!.root).map((p) => p.route), [alert("board:9"), project("kite")]);
+  const oldFeed = single({ view: "home", path: [], params: {} });
+  assert.deepEqual(panes(parse(oldFeed, VIEWS)!.root).map((p) => p.route), [rootOf("projects")]);
   assert.equal(parse({ root: { kind: "split", id: "s", dir: "row", sizes: [1], children: [{ kind: "pane", id: "a", view: "chat" }] } }, VIEWS), null);
   assert.equal(parse({ root: { kind: "split", id: "s", dir: "row", sizes: [0.5, 0.5], children: [{ kind: "pane", id: "a", view: "chat" }, { kind: "pane", id: "a", view: "chat" }] } }, VIEWS), null, "duplicate ids");
   assert.equal(parse("garbage", VIEWS), null);
@@ -115,7 +119,7 @@ test("a v1 layout (each pane only a view) reads as v2, each pane at its page's r
   const v1 = { root: { kind: "split", id: "s1", dir: "row", sizes: [0.3, 0.7], children: [{ kind: "pane", id: "a", view: "needs-you" }, { kind: "pane", id: "b", view: "projects" }] }, focus: "b" };
   const l = parse(v1, VIEWS)!;
   assert.equal(l.v, 2);
-  assert.deepEqual(panes(l.root).map((p) => p.route), [home("needs"), rootOf("projects")], "an old Needs you pane opens Home on Needs you");
+  assert.deepEqual(panes(l.root).map((p) => p.route), [rootOf("projects"), rootOf("projects")], "an old Needs you pane opens Projects");
   assert.deepEqual((l.root as Split).sizes, [0.3, 0.7]);
   assert.equal(l.focus, "b");
   const agents = parse({ root: { kind: "pane", id: "a", view: "agents" }, focus: "a" }, VIEWS)!;
@@ -130,24 +134,23 @@ test("a stale pane is dropped and the rest kept, with the focus moving off it", 
   assert.equal(parse({ root: { kind: "pane", id: "x", view: "gone-view" }, focus: "x" }, VIEWS), null, "nothing valid left: the page starts on Home");
 });
 
-test("two Home panes from before (Needs you beside Home) now stay two panes, each on its own filter", () => {
+test("old Home and Needs you panes both migrate to Projects", () => {
   const two = { root: { kind: "split", id: "s", dir: "row", sizes: [1, 1], children: [{ kind: "pane", id: "a", view: "home" }, { kind: "pane", id: "b", view: "needs-you" }] }, focus: "b" };
-  assert.deepEqual(panes(parse(two, VIEWS)!.root).map((p) => p.route), [rootOf("home"), home("needs")]);
+  assert.deepEqual(panes(parse(two, VIEWS)!.root).map((p) => p.route), [rootOf("projects"), rootOf("projects")]);
 });
 
 test("a link lands: a pane showing exactly that place takes the focus; else the focused pane if on that page; else a pane on it", () => {
-  const l: Layout = { v: 2, focus: "b", root: { kind: "split", id: "s", dir: "row", sizes: [0.5, 0.5], children: [{ kind: "pane", id: "a", route: home("needs") }, { kind: "pane", id: "b", route: rootOf("home") }] } };
-  // the reload trap: the URL is the focused pane's own route; nothing may move (the other Home keeps Needs you)
-  assert.equal(land(l, rootOf("home"), VIEWS).layout, l);
-  const exact = land(l, home("needs"), VIEWS);
-  assert.deepEqual([exact.pane, exact.layout.root], ["a", l.root], "the pane already there takes the focus, unchanged");
-  const onPage = land(l, home("alerts"), VIEWS);
-  assert.equal(onPage.pane, "b", "the focused Home pane, not the first Home pane");
-  assert.deepEqual(panes(onPage.layout.root).map((p) => p.route), [home("needs"), home("alerts")]);
+  const l: Layout = { v: 2, focus: "b", root: { kind: "split", id: "s", dir: "row", sizes: [0.5, 0.5], children: [{ kind: "pane", id: "a", route: alert("board:1") }, { kind: "pane", id: "b", route: rootOf("alerts") }] } };
+  assert.equal(land(l, rootOf("alerts"), VIEWS).layout, l);
+  const exact = land(l, alert("board:1"), VIEWS);
+  assert.deepEqual([exact.pane, exact.layout.root], ["a", l.root]);
+  const onPage = land(l, alert("board:2"), VIEWS);
+  assert.equal(onPage.pane, "b");
+  assert.deepEqual(panes(onPage.layout.root).map((p) => p.route), [alert("board:1"), alert("board:2")]);
   const other = land({ ...l, root: { ...(l.root as Split), children: [{ kind: "pane", id: "a", route: rootOf("projects") }, { kind: "pane", id: "b", route: rootOf("chat") }] } }, project("kite"), VIEWS);
-  assert.equal(other.pane, "a", "a pane already on Projects takes the project");
+  assert.equal(other.pane, "a");
   const none = land(single(rootOf("chat")), rootOf("board"), VIEWS);
-  assert.deepEqual(views(none.layout), ["board"], "else the focused pane");
+  assert.deepEqual(views(none.layout), ["board"]);
 });
 
 test("fitSizes: a drop that would leave a pane under its minimum is laid out at the minimum in the first frame, not clamped a frame later", async () => {
@@ -191,4 +194,23 @@ test("gripsAt: a divider's grip stays off the point where a crossing gutter meet
   assert.equal(gripsAt(both)[0], 0.4, "stops at 0.2 and 0.6: the longest stretch is 0.2 to 0.6");
   const stacked: Split = { kind: "split", id: "s", dir: "col", sizes: [0.5, 0.5], children: [{ kind: "split", id: "t", dir: "row", sizes: [0.5, 0.5], children: [p("a"), p("b")] }, p("c")] };
   assert.equal(gripsAt(stacked)[0], 0.25, "a stacked split's gutter, met by a side-by-side one from above");
+});
+
+test("a pane's route is not where it sits: only a change of panes, splits or sizes re-places the slots (each placement restyles bb's page)", () => {
+  const pane = (id: string, view: string) => ({ kind: "pane" as const, id, route: { view, path: [], params: {} } as never });
+  const tree = (a: string, sizes = [0.5, 0.5]) => ({ kind: "split" as const, id: "s", dir: "row" as const, sizes, children: [pane("p1", a), pane("p2", "chat")] });
+  assert.equal(shapeKey(tree("projects")), shapeKey(tree("board")), "opening Talk to lead changes the route only");
+  assert.notEqual(shapeKey(tree("projects")), shapeKey(tree("projects", [0.6, 0.4])), "a resize moves the slots");
+  assert.notEqual(shapeKey(tree("projects")), shapeKey(pane("p1", "projects")), "closing a pane moves the slots");
+  assert.notEqual(shapeKey(tree("projects")), shapeKey({ ...tree("projects"), dir: "col" }));
+});
+
+test("parse migrates saved rules, wake-rules and profiles panes to their settings section", () => {
+  const withSettings = [...VIEWS, { id: "settings", subPath: "settings" }];
+  for (const old of ["rules", "wake-rules", "profiles"]) {
+    const v1 = parse({ v: 1, focus: "p0", root: { kind: "pane", id: "p0", view: old } }, withSettings);
+    assert.deepEqual(panes(v1!.root)[0]!.route, { view: "settings", path: [old], params: {} });
+    const v2 = parse({ v: 2, focus: "p0", root: { kind: "pane", id: "p0", route: { view: old, path: [], params: {} } } }, withSettings);
+    assert.deepEqual(panes(v2!.root)[0]!.route, { view: "settings", path: [old], params: {} });
+  }
 });

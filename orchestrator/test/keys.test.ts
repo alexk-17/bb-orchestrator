@@ -44,7 +44,7 @@ test("keys with Cmd, Ctrl or Alt held are never ours (bb's own bindings, Cmd+J, 
 
 test("tab keys are Shift+N/P/D/H by physical key; plain n/p/d/h do nothing", () => {
   const tab = (code: string, k: string) => decide(key(k, { shiftKey: true, code }), page);
-  assert.deepEqual(tab("KeyN", "N"), { t: "tab", view: "needs-you" });
+  assert.deepEqual(tab("KeyN", "N"), { t: "tab", view: "projects" });
   assert.deepEqual(tab("KeyP", "P"), { t: "tab", view: "projects" });
   assert.deepEqual(tab("KeyD", "D"), { t: "tab", view: "deliverables" });
   assert.deepEqual(tab("KeyH", "H"), { t: "tab", view: "chat" });
@@ -100,7 +100,7 @@ test("every key the cheat sheet lists is one decide() acts on", () => {
   for (const [k, shift, code] of [["j", false, ""], ["k", false, ""], ["1", false, ""], ["4", false, ""], ["o", false, ""], ["a", false, ""], ["c", false, ""], ["N", true, "KeyN"], ["?", true, ""], ["[", false, ""], ["]", false, ""], ["\\", false, ""], ["-", false, ""]] as const) {
     assert.ok(decide(key(k, { shiftKey: shift, code: code || undefined }), page), k);
   }
-  assert.equal(decide(key("5"), page), null);
+  assert.deepEqual(decide(key("5"), page), { t: "pick", n: 5 }, "every digit gates Enter, though only 1–4 pick");
 });
 
 test("the pane keys (split panes): [ and ] walk the panes, \\ and - split; never while typing or with a modifier, where bb's own pane keys live", () => {

@@ -72,7 +72,7 @@ test("the board's open-card panel never holds the wheel it can't use: over a sho
 
 test("Projects, wide: the list and the project's header stay put, only the cards scroll", () => {
   const projects = src("app/projects.tsx");
-  assert.match(projects, /<div ref=\{root\} data-projects-width=\{width\} data-fits-pane=\{wide \|\| undefined\}>/);
+  assert.match(projects, /<div ref=\{root\} data-projects-width=\{width\} data-fits-pane=\{wide \|\| phoneDetailFits \? "" : undefined\}>/);
   assert.match(projects, /<div className=\{wide \? "k-listpane" : undefined\} data-projects-list="">/);
   assert.match(rule(projects, "[data-orch] [data-fits-pane] .b-body"), /flex: 1 1 0;.*min-height: 0;.*grid-template-rows: minmax\(0, 1fr\);.*align-items: stretch;/);
   assert.match(rule(projects, "[data-orch] [data-fits-pane] .b-body > .k-listpane"), /min-height: 0;.*overflow-y: auto;/, "the list scrolls on its own when taller");

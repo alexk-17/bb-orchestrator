@@ -1,4 +1,4 @@
-import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
+import { useDetailQuery } from "./detail-query.ts";
 import type { PluginThreadActionRegistration } from "@get-bb/plugin-sdk/app";
 import type { z } from "zod";
 import { WRITES, rpcContract, type Roster, type priorityBody } from "../contract.ts";
@@ -27,7 +27,7 @@ export const priorityAction: PluginThreadActionRegistration<Data> = {
   order: 0,
   // the same agents read as the sidebar's metadata line (one cached query for both)
   useData() {
-    const q = experimental_useRpcQuery({ contract: rpcContract, method: "agents", input: null });
+    const q = useDetailQuery({ contract: rpcContract, method: "agents", input: null });
     const leads = new Map((q.data ?? []).filter((a) => a.role === "lead" && a.project).map((a) => [a.threadId, a]));
     return { leads, refetch: () => void q.refetch() };
   },

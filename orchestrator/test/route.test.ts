@@ -1,58 +1,78 @@
-// A pane's route and its URL (app/route.ts): a reload, a link and Back restore each place, and every old link still lands.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { canonical, fromPath, rootOf, toPath, type Route } from "../app/route.ts";
 
 const VIEWS = [
-  { id: "home", subPath: "" },
+  { id: "alerts", subPath: "alerts" },
   { id: "chat", subPath: "chat" },
   { id: "projects", subPath: "projects" },
   { id: "multiplayer", subPath: "multiplayer" },
+  { id: "settings", subPath: "settings" },
   { id: "board", subPath: "board" },
 ];
 const there = (r: Route) => fromPath(toPath(r, VIEWS), VIEWS);
 
 test("every place a pane can hold survives the URL and back", () => {
   const places: Route[] = [
-    rootOf("home"),
-    { view: "home", path: [], params: { filter: "needs" } },
-    { view: "home", path: [], params: { filter: "alerts", item: "alarm:12" } },
-    { view: "home", path: [], params: { item: "card:d-1" } },
-    { view: "home", path: [], params: { filter: "delivered", files: "1" } },
+    rootOf("alerts"),
+    rootOf("projects"),
+    { view: "alerts", path: [], params: { item: "board:b-12" } },
+    { view: "deliverables", path: [], params: { files: "1" } },
     { view: "projects", path: ["ledger-sync"], params: {} },
     { view: "projects", path: ["kite"], params: { pathways: "1" } },
     { view: "projects", path: [], params: { scope: "kite/st-1a2b" } },
     { view: "projects", path: [], params: { open: "kite" } },
     { view: "multiplayer", path: ["b 1"], params: {} },
+    rootOf("settings"),
+    { view: "settings", path: ["rules"], params: {} },
+    { view: "settings", path: ["wake-rules"], params: {} },
+    { view: "settings", path: ["profiles"], params: {} },
     rootOf("chat"),
   ];
   for (const r of places) assert.deepEqual(there(r), r, toPath(r, VIEWS));
 });
 
-test("Home on All with nothing open is the bare page; its filter and item are in the path", () => {
-  assert.equal(toPath(rootOf("home"), VIEWS), "");
-  assert.equal(toPath({ view: "home", path: [], params: { filter: "needs", item: "card:x" } }, VIEWS), "home/needs/card%3Ax");
+test("paths serialize cleanly for alerts and projects", () => {
+  assert.equal(toPath(rootOf("alerts"), VIEWS), "alerts");
+  assert.equal(toPath({ view: "alerts", path: [], params: { item: "board:b-1" } }, VIEWS), "alerts/board%3Ab-1");
   assert.equal(toPath({ view: "projects", path: ["kite"], params: {} }, VIEWS), "projects/kite");
-  assert.equal(toPath({ view: "projects", path: [], params: { open: "kite" } }, VIEWS), "projects/@kite", "a project selected in the list, not its page");
+  assert.equal(toPath({ view: "projects", path: [], params: { open: "kite" } }, VIEWS), "projects/@kite");
 });
 
-test("old links land where they did: Needs you, Deliverables and Outputs are Home's filters; Scope, Pathways and Agents are Projects", () => {
-  assert.deepEqual(fromPath("needs-you", VIEWS), { view: "home", path: [], params: { filter: "needs" } });
-  assert.deepEqual(fromPath("deliverables", VIEWS), { view: "home", path: [], params: { filter: "delivered" } });
-  assert.deepEqual(fromPath("outputs", VIEWS), { view: "home", path: [], params: { filter: "delivered", files: "1" } }, "Outputs opens on its Files filter");
-  assert.deepEqual(fromPath("feed", VIEWS), rootOf("home"));
+test("old Feed and Home links land on live pages", () => {
+  assert.deepEqual(fromPath("needs-you", VIEWS), rootOf("projects"));
+  assert.deepEqual(fromPath("deliverables", VIEWS), rootOf("deliverables"));
+  assert.deepEqual(fromPath("outputs", VIEWS), { view: "deliverables", path: [], params: { files: "1" } });
+  assert.deepEqual(fromPath("feed", VIEWS), rootOf("projects"));
+  assert.deepEqual(fromPath("home", VIEWS), rootOf("projects"));
+  assert.deepEqual(fromPath("home/all", VIEWS), rootOf("projects"));
+  assert.deepEqual(fromPath("home/alerts", VIEWS), rootOf("alerts"));
+  assert.deepEqual(fromPath("home/alerts/board%3Ab-1", VIEWS), { view: "alerts", path: [], params: { item: "board:b-1" } });
+  assert.deepEqual(fromPath("home/all/deliverable%3Asample", VIEWS), { view: "deliverables", path: [], params: { item: "sample" } });
+  assert.deepEqual(fromPath("home/all/decision%3Ad-1", VIEWS), { view: "projects", path: [], params: { item: "d-1" } });
+  assert.deepEqual(fromPath("home/all/prompt%3Aix-1", VIEWS), { view: "projects", path: [], params: { item: "ix-1" } });
+  assert.deepEqual(fromPath("home/needs/prompt%3Aix-1", VIEWS), { view: "projects", path: [], params: { item: "ix-1" } });
+  assert.deepEqual(fromPath("home/all/merge%3Apr-42", VIEWS), { view: "projects", path: [], params: { item: "pr-42" } });
+  assert.deepEqual(fromPath("home/all/board%3Ab-6b45", VIEWS), { view: "alerts", path: [], params: { item: "board:b-6b45" } });
+  assert.deepEqual(fromPath("home/all/msg%3Ai-1", VIEWS), rootOf("chat"));
   assert.deepEqual(fromPath("scope/kite%2Fst-1", VIEWS), { view: "projects", path: [], params: { scope: "kite/st-1" } });
   assert.deepEqual(fromPath("pathways/kite", VIEWS), { view: "projects", path: ["kite"], params: { pathways: "1" } });
   assert.deepEqual(fromPath("agents", VIEWS), rootOf("projects"));
-  assert.deepEqual(fromPath("no-such-page", VIEWS), rootOf("home"), "anything unknown is Home");
-  assert.deepEqual(fromPath("projects/%E0%A4%A", VIEWS), rootOf("projects"), "a broken escape opens the list, not an error");
+  assert.deepEqual(fromPath("rules", VIEWS), { view: "settings", path: ["rules"], params: {} });
+  assert.deepEqual(fromPath("wake-rules", VIEWS), { view: "settings", path: ["wake-rules"], params: {} });
+  assert.deepEqual(fromPath("profiles", VIEWS), { view: "settings", path: ["profiles"], params: {} });
+  assert.deepEqual(fromPath("settings/unknown", VIEWS), rootOf("settings"));
+  assert.equal(canonical("rules", VIEWS), "settings/rules");
+  assert.equal(canonical("wake-rules", VIEWS), "settings/wake-rules");
+  assert.equal(canonical("profiles", VIEWS), "settings/profiles");
+  assert.deepEqual(fromPath("no-such-page", VIEWS), rootOf("projects"));
+  assert.deepEqual(fromPath("projects/%E0%A4%A", VIEWS), rootOf("projects"));
 });
 
 test("the URL bb hands back compares equal to the one we gave it, however often it was encoded", () => {
-  // measured 2026-11-20: bb encodes our sub-path once more; "%3A" came back as "%253A" and read as a new link
-  const ours = toPath({ view: "home", path: [], params: { item: "board:b-6b45" } }, VIEWS);
+  const ours = toPath({ view: "alerts", path: [], params: { item: "board:b-6b45" } }, VIEWS);
   assert.equal(canonical(ours, VIEWS), ours);
   assert.equal(canonical("home/all/board%253Ab-6b45", VIEWS), ours);
   assert.equal(canonical("home/all/board:b-6b45", VIEWS), ours);
-  assert.equal(canonical("scope/kite%252Fst-1", VIEWS), "scope/kite%2Fst-1", "a scoping task's key keeps its slash");
+  assert.equal(canonical("scope/kite%252Fst-1", VIEWS), "scope/kite%2Fst-1");
 });

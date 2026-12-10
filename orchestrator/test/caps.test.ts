@@ -61,9 +61,10 @@ test("the CoS's wording is what the owner reads, so ask_person has the same caps
   assert.equal(s.e.needsYou().cards.length, 1);
 });
 
-test("a card stored before the caps still escalates: the caps hold at entry, never on the clock", () => {
+test("a card stored before the caps still escalates: the caps hold at entry, never on the clock", async () => {
   const s = setup();
   const d = s.e.ask(s.lead, { title: "Go?", question: "Go?", options: two });
+  await s.e.flush();
   // as if filed by 1.4.0: a 500-character question already in the store
   const j = s.e.decision(d.id)!;
   j.request.question = x(500);

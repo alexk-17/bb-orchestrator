@@ -223,7 +223,7 @@ test("a second ack with no open watch still says already acked and changes nothi
 
 test("a message acked with pr is moved and dropped the same way by its recipient, and only by it", () => {
   const s = setup();
-  const it = s.e.send(s.worker, "lead:cd", "Ready: merge my PR once it is approved", null);
+  const it = s.e.send(s.worker, "lead:cd", "Ready: merge my PR once it is approved", null, null, { severity: "ACTION" });
   s.e.ack(s.lead, it.id, "done", null, { pr: URL, when: "approved" });
   assert.throws(() => s.e.ack(s.worker, it.id, "done", null), /not you/);
   assert.deepEqual(s.waitsOn(it.id).map((w) => w.outcome), [null], "the sender can't touch the recipient's watch");

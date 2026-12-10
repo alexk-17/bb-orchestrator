@@ -20,12 +20,27 @@ export type WorkspaceRead =
         } | null;
       };
     }
-  | { outcome: string; reason?: string; message?: string; failure?: { message?: string } };
+  | { outcome: string; reason?: string; message?: string; failure?: { code?: string; message?: string } };
 
 export type Verdict = { clean: true; inBase: boolean; why: string } | { clean: false; kind: "dirty" | "unpushed" | "unread"; why: string };
 
+export const WORKTREE_GONE_WHY = "its worktree no longer exists";
+
+// Only bb--git's structured ENOENT code proves the path is missing on its host; generic unavailable outcomes stay refusals.
+export const isWorktreeGone = (r: WorkspaceRead | null): boolean =>
+  r?.outcome === "unavailable" && "failure" in r && r.failure?.code === "path_not_found";
+
+export function isEnvironmentGoneError(e: unknown): boolean {
+  if (typeof e !== "object" || e === null) return false;
+  const r = e as { code?: unknown; body?: { code?: unknown; error?: { code?: unknown } } };
+  return r.code === "environment_not_found" || r.body?.code === "environment_not_found" || r.body?.error?.code === "environment_not_found";
+}
+
+export const isEnvironmentDestroyed = (env: { status?: unknown; lifecycle?: { phase?: unknown } } | null | undefined): boolean =>
+  env?.status === "destroyed" || env?.lifecycle?.phase === "destroyed";
+
 const available = (r: WorkspaceRead | null): r is Extract<WorkspaceRead, { outcome: "available" }> => r?.outcome === "available";
-const unavailable = (r: WorkspaceRead) => {
+export const unavailable = (r: WorkspaceRead) => {
   const x = r as { reason?: string; message?: string; failure?: { message?: string } };
   return x.message || x.failure?.message || x.reason || r.outcome;
 };
@@ -70,7 +85,8 @@ export function baseBranchOf(base: WorkspaceRead): string | null {
  * The verdict for one worktree. `base` is workspaceStatus against the base branch; `pushed` is workspaceStatus against
  * the branch's remote copy (null when it has none); `remoteBranches` is every remote branch bb lists (none: no remote).
  */
-export function worktreeVerdict(base: WorkspaceRead, remoteBranches: string[], pushed: WorkspaceRead | null): Verdict {
+export function worktreeVerdict(base: WorkspaceRead, remoteBranches: string[], pushed: WorkspaceRead | null, baseUnread: string | null = null): Verdict {
+  if (isWorktreeGone(base)) return { clean: true, inBase: false, why: WORKTREE_GONE_WHY };
   if (!available(base)) return { clean: false, kind: "unread", why: `its git status is unavailable (${unavailable(base)})` };
   const w = base.workspace;
   if (w.workingTree.hasUncommittedChanges || (w.workingTree.state !== undefined && !COMMITTED.has(w.workingTree.state))) {
@@ -82,10 +98,9 @@ export function worktreeVerdict(base: WorkspaceRead, remoteBranches: string[], p
       return { clean: false, kind: "dirty", why: `uncommitted changes in ${n} file(s): ${list(counted.map((f) => f.path))}` };
     }
   }
-  const mb = w.mergeBase;
-  if (!mb) return { clean: false, kind: "unread", why: "its branch can't be compared with a base branch" };
+  const mb = baseUnread === null ? w.mergeBase : null;
   // ahead by sha but squash-merged counts only once bb finished that check: a false clean would lose work
-  if (mb.aheadCount === 0 || (!mb.hasCommittedUnmergedChanges && mb.squashMergeCheckComplete === true)) {
+  if (mb && (mb.aheadCount === 0 || (!mb.hasCommittedUnmergedChanges && mb.squashMergeCheckComplete === true))) {
     return { clean: true, inBase: true, why: `its branch is in ${mb.mergeBaseBranch}` };
   }
   const branch = w.checkout.kind === "branch" ? (w.checkout.branchName ?? w.branch.currentBranch) : null;
@@ -93,7 +108,9 @@ export function worktreeVerdict(base: WorkspaceRead, remoteBranches: string[], p
   if (remote && available(pushed) && pushed.workspace.mergeBase && pushed.workspace.mergeBase.aheadCount === 0) {
     return { clean: true, inBase: false, why: `its branch is pushed (${remote})` };
   }
-  const commits = list(mb.commits.map((c) => `${c.shortSha} ${c.subject}`), 3);
   const where = remoteBranches.length === 0 ? "there is no remote" : remote ? `${remote} is behind` : `${branch ?? "the detached HEAD"} isn't pushed`;
+  if (baseUnread !== null) return { clean: false, kind: "unread", why: `its branch couldn't be compared with its base (${baseUnread}) and ${where}` };
+  if (!mb) return { clean: false, kind: "unread", why: "its branch can't be compared with a base branch" };
+  const commits = list(mb.commits.map((c) => `${c.shortSha} ${c.subject}`), 3);
   return { clean: false, kind: "unpushed", why: `${mb.aheadCount} commit(s) not in ${mb.mergeBaseBranch} and ${where}: ${commits}` };
 }

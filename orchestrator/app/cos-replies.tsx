@@ -1,0 +1,128 @@
+import { useCallback, useMemo, useRef, useState } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { rpcContract, type Board, type FeedMsg } from "../contract.ts";
+import { touches } from "../change-notice.ts";
+import { useChangeNotice } from "./change-listener.ts";
+import { useDetailQuery } from "./detail-query.ts";
+import { AgentFace, type Face } from "./face.tsx";
+import { MsgState, nameOf } from "./cos-messages.tsx";
+import { useIdentity } from "./identity.ts";
+import { Badge } from "./ui/badge.tsx";
+import { Button } from "./ui/button.tsx";
+import { ago, cx } from "./ui.tsx";
+
+type CosEntry = { kind: "owner" | "cos" | "hidden"; msg: FeedMsg | null; re: string | null; hidden: number };
+
+function EntryRow({ e, now, faces, cosTitle, after }: { e: CosEntry; now: number; faces: ReadonlyMap<string, Face>; cosTitle: string; after: () => void }) {
+  if (!e.msg) return null;
+  const m = e.msg;
+  const who = nameOf(m.who, cosTitle);
+  const mine = e.kind === "owner";
+  return (
+    <div
+      className={cx("flex min-w-0 flex-col gap-1", mine ? "items-end" : "items-start")}
+      data-cos-entry={e.kind}
+      data-cos-msg={mine ? m.id : undefined}
+      data-cos-reply={!mine ? m.id : undefined}
+    >
+      <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+        {!mine ? <AgentFace face={faces.get(m.who) ?? null} address={m.who} size={18} /> : null}
+        <span className="font-medium text-foreground">{who.name}</span>
+        <span>· {ago(m.at, now)}</span>
+      </div>
+      <div className={cx("max-w-[85%] min-w-0 rounded-lg border px-3 py-2 text-sm", mine ? "bg-muted" : "bg-background")}>
+        {e.re ? <p className="m-0 mb-1 truncate text-xs text-muted-foreground">Re: {e.re}</p> : null}
+        <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{m.text}</p>
+      </div>
+      {mine ? <MsgState m={m} where="chat" after={after} /> : null}
+    </div>
+  );
+}
+
+function OlderEntries({ before, now, faces, cosTitle, after }: { before: number; now: number; faces: ReadonlyMap<string, Face>; cosTitle: string; after: () => void }) {
+  const [shown, setShown] = useState(false);
+  const q = useDetailQuery({ contract: rpcContract, method: "cosLine", input: { before }, enabled: shown });
+  const items = (q.data?.entries ?? []).filter((e) => e.kind === "owner" || e.kind === "cos");
+  const earliest = items[0]?.msg?.at ?? null;
+  if (!shown) {
+    return (
+      <Button type="button" variant="ghost" size="sm" className="self-center text-xs text-muted-foreground [@media(pointer:coarse)]:min-h-11" data-cos-older="" onClick={() => setShown(true)}>
+        Earlier messages
+      </Button>
+    );
+  }
+  if (!q.data) return <p className="m-0 text-center text-xs text-muted-foreground">Loading…</p>;
+  return (
+    <>
+      {q.data.more && earliest !== null ? <OlderEntries before={earliest} now={now} faces={faces} cosTitle={cosTitle} after={after} /> : null}
+      {items.map((e) => (
+        <EntryRow key={e.msg!.id} e={e} now={now} faces={faces} cosTitle={cosTitle} after={after} />
+      ))}
+    </>
+  );
+}
+
+export function CosReplies({ agents, refetchAll, trailing }: { agents: Board["agents"] | undefined; refetchAll: () => void; trailing?: React.ReactNode }) {
+  const { cosTitle } = useIdentity();
+  const [open, setOpen] = useState(false);
+  const q = useDetailQuery({ contract: rpcContract, method: "cosLine", input: { before: null } });
+  const refetchRef = useRef(q.refetch);
+  refetchRef.current = q.refetch;
+  useChangeNotice(
+    useCallback((n: unknown) => {
+      if (touches(n, "cosLine")) void refetchRef.current();
+    }, []),
+  );
+  const faces = useMemo(() => new Map((agents ?? []).map((a) => [a.address, { mon: a.mon, dex: a.dex, persona: a.persona } satisfies Face] as const)), [agents]);
+  const items = useMemo(() => (q.data?.entries ?? []).filter((e) => e.kind === "owner" || e.kind === "cos"), [q.data]);
+  const latestReply = useMemo(() => [...items].reverse().find((e) => e.kind === "cos")?.msg ?? null, [items]);
+  const latestOwner = useMemo(() => [...items].reverse().find((e) => e.kind === "owner")?.msg ?? null, [items]);
+  const earliest = items[0]?.msg?.at ?? null;
+  const now = Date.now();
+  const after = () => {
+    void q.refetch();
+    refetchAll();
+  };
+
+  if (items.length === 0) {
+    if (!trailing) return null;
+    return <div className="flex shrink-0 items-center justify-end px-3 pt-1">{trailing}</div>;
+  }
+
+  const preview = latestReply ? `${cosTitle || "Chief of Staff"}: ${latestReply.text}` : latestOwner ? `You: ${latestOwner.text}` : null;
+
+  return (
+    <section className="shrink-0 border-b bg-background" aria-label="Tracked CoS replies" data-cos-replies="">
+      <div className="flex min-w-0 items-center gap-1 px-2">
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-auto min-h-10 min-w-0 flex-1 justify-start gap-2 rounded-none px-2 py-2 text-left font-normal [@media(pointer:coarse)]:min-h-11"
+          aria-expanded={open}
+          data-cos-replies-toggle=""
+          onClick={() => setOpen((v) => !v)}
+        >
+          {open ? <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+          <span className="shrink-0 text-sm font-medium">CoS replies</span>
+          <Badge variant="secondary" className="shrink-0 tabular-nums">{items.length}</Badge>
+          {!open && preview ? (
+            <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" data-cos-replies-preview="">
+              {preview}
+            </span>
+          ) : null}
+        </Button>
+        {trailing ? <div className="flex shrink-0 items-center">{trailing}</div> : null}
+      </div>
+      {open ? (
+        <div className="max-h-[42vh] overflow-x-hidden overflow-y-auto border-t px-4 py-3" role="log" aria-label="Tracked messages and CoS replies" data-cos-replies-log="">
+          <div className="mx-auto flex max-w-[760px] flex-col gap-3">
+            {q.data?.more && earliest !== null ? <OlderEntries before={earliest} now={now} faces={faces} cosTitle={cosTitle} after={after} /> : null}
+            {items.map((e) => (
+              <EntryRow key={e.msg!.id} e={e} now={now} faces={faces} cosTitle={cosTitle} after={after} />
+            ))}
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}

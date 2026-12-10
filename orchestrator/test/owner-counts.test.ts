@@ -28,6 +28,6 @@ test("the badge, Home and Projects count the same owner queue", () => {
   assert.match(app, /const count = q.data \?\? 0/);
   assert.match(app, /const queue = ownerQueue\(needs.data\)/);
   assert.match(app, /<ProjectsView queue=\{queue\}/);
-  assert.match(app, /<NeedsYouView queue=\{queue\}/);
-  assert.match(app, /<FeedView ownerCount=\{queue.length\}/);
+  assert.match(app, /const badges = tabBadges\(phone, queue, reviews, needs\.data, reviewCount\)[\s\S]*projects: badges\.projects \|\|/, "a phone counts what its list shows (phone-lists.test.ts)");
+  assert.match(app, /delivered: badges\.delivered, projects: counts\.projects/);
 });

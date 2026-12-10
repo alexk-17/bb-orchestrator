@@ -50,7 +50,7 @@ test("batched: mail to a never-held address past the grace, and fresh mail to a 
   await w.e.flush();
   assert.equal(w.wake("thread:gamma:1"), "pending", "precondition: a wake nobody can take");
   assert.equal(w.wake("lead:beta"), "pending");
-  const live = w.e.send(w.cos, w.alpha.address, "status?", null);
+  const live = w.e.send(w.cos, w.alpha.address, "status?", null, null, { severity: "ACTION" });
   await w.pass(3);
   for (const id of ["i-nobody", "i-retired"]) {
     assert.equal(w.state(id), "dead", `${id} is a dead letter, not a wait`);
@@ -68,7 +68,7 @@ test("batched: mail to a never-held address past the grace, and fresh mail to a 
 test("batched: a stopped agent keeps its mail and its wake until it runs again", async () => {
   const w = world(true);
   w.e.register("T-w", "thread", "alpha", "T-a");
-  const it = w.e.send(w.alpha, "thread:alpha:1", "keep going", null);
+  const it = w.e.send(w.alpha, "thread:alpha:1", "keep going", null, null, { severity: "ACTION" });
   w.e.setStatus("T-w", "stopped");
   await w.pass(5);
   assert.equal(w.state(it.id), "pending", "stopped is not retired: the address is still held");

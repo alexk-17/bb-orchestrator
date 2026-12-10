@@ -3,44 +3,44 @@ import type { OwnerAsk, ProjectReview } from "./owner-queue.ts";
 import { styleHref } from "./style-href.ts";
 import { useElementWidth, usePaneFits } from "./panes.tsx";
 import { usePaneId } from "./key-state.ts";
-import { Fragment, useEffect, useState, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { z } from "zod";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { PROJECTS_VIEWS, WRITES, type ProjectsViewPick, type Agents, type Board, type Deliverables, type NeedsYou, type Projects, type Scope, type archiveProjectBody, type directMessageBody, type holdBody, type moveFreshBody, type priorityBody, type projectModeBody, type restoreProjectBody, type roleStartBody, type startLeadBody } from "../contract.ts";
-import { ASK_STATUS_TEXT, FILTERS, FILTER_WORD, attentionOrder, isQuiet, leadHead, matches, statusStale, waitLine, type Filter } from "./command-center.ts";
+import { PROJECTS_VIEWS, WRITES, type ProjectsViewPick, type Agents, type Board, type Deliverables, type NeedsYou, type Projects, type Scope, type moveFreshBody, type restoreProjectBody, type roleStartBody, type startLeadBody } from "../contract.ts";
+import { FILTERS, FILTER_WORD, attentionOrder, isQuiet, leadHead, matches, waitLine, type Filter } from "./command-center.ts";
 import { ccCss } from "./cc-lines.tsx";
 import { INLINE_LINK, ProjectRefs, RefsContext, refCss, type SharedRefs } from "./ref-text.tsx";
 import { ChatCard, ChatLog, Composer, directCss, markSeen } from "./direct-line.tsx";
 import { useHeadFit } from "./head-fit.ts";
 import { useMinute } from "./status-bar.tsx";
-import { ChevronDown, ChevronLeft, ChevronRight, Crosshair, Ellipsis, Pin, Search } from "lucide-react";
+import { ChevronDown, ChevronLeft, ChevronRight, Search } from "lucide-react";
 import { ScrollRow } from "./scroll-row.tsx";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
-import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
 import { Item } from "./ui/item.tsx";
 import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group.tsx";
 import { cn } from "./ui/utils.ts";
 import { AgentFace, ProfileCard, StandingFace, type Face as FaceOf } from "./face.tsx";
 import { partyOf } from "./faces.ts";
-import { PRIORITIES, PRIORITY_TONES, css, type Priority } from "./palette.ts";
 import { accentText, accentVars } from "./accent.ts";
+import { ArchiveConfirm, MoreMenu, MoveConfirm, ProjectMoreMenu, askStatusFor } from "./project-menu.tsx";
+export { ProjectMoreMenu };
 import { gate, useGate, write } from "./store.ts";
 import { Btn, EmptyState, PageError, ReadState, cx, when } from "./ui.tsx";
 import { useIdentity } from "./identity.ts";
 import { buildLanes, type Lane } from "./lanes.ts";
 import { capped } from "../core/content-width.ts";
-import { ownerOnScreen } from "../core/owner.ts";
+import { ownerOnScreen, cosRef } from "../core/owner.ts";
 import { PathwaysPart, ProjectDetail, ProjectSections } from "./project-detail.tsx";
 import { ScopeView, scopeDeliveredIn, scopeWaitingIn } from "./scope.tsx";
 import { entryTitle } from "./scope-names.ts";
 import { PANEL_PATH } from "./open-proof.ts";
 import { useTouchPhone } from "./phone.ts";
+import { ComposerDock } from "./composer-dock.tsx";
 import { ProjectBook, bookCss } from "./project-book.tsx";
 import { SearchBox, SearchHits, searchCss, useSettled } from "./search.tsx";
 import { filterHides, isWide, searchLoaded, searchedProjects } from "./source.ts";
-import { childHits, childrenOpen, scopeExtra, listRow, plannerStuck, matchesWithScope, needCount, projectScopeAction, projectState, quietWithScope, scopeEntries, STATE_CHIP, tasksScoping, leftEntry, type FoldPress, type ScopeChild, type TaskHit } from "./kit.ts";
+import { childHits, childrenOpen, scopeExtra, listRow, plannerStuck, matchesWithScope, needCount, projectState, quietWithScope, scopeEntryOf, scopeEntries, STATE_CHIP, tasksScoping, leftEntry, type FoldPress, type ScopeChild, type TaskHit } from "./kit.ts";
 import { Chip, Icon, kitCss } from "./kit-ui.tsx";
 
 import { threadCss } from "./thread-card.tsx";
@@ -53,10 +53,6 @@ import { WhatsLeftView } from "./whats-left.tsx";
 type Query = { data: Projects | undefined; error: { message: string } | null; refetch: () => Promise<void> };
 type Project = Projects[number];
 
-function PriorityDot({ p }: { p: Priority }) {
-  return <span aria-hidden className="inline-block size-2 shrink-0 rounded-full" style={{ background: css(PRIORITY_TONES[p]) }} />;
-}
-
 export type OpenCard = (selector: string) => void;
 
 /** A menu's items render in a portal: their clicks bubble here through React but aren't inside the row's DOM. */
@@ -64,175 +60,6 @@ const onSurface = (e: MouseEvent<HTMLElement>) => {
   const t = e.target as HTMLElement;
   return e.currentTarget.contains(t) && !t.closest("button, a, input, textarea, select, label, [role^=menu], [role=group], [role=dialog], [role=listbox], [role=option], [data-lanes], [data-book]");
 };
-
-function askStatusFor(project: Project, now: number, refetchAll: () => void): (() => void) | null {
-  if (!project.lead || project.heldAt !== null || (project.status && !statusStale(project, now))) return null;
-  if (project.direct?.messages.some((m) => m.text === ASK_STATUS_TEXT && m.state !== "closed")) return null;
-  return () => {
-    const body: z.input<typeof directMessageBody> = { slug: project.slug, text: ASK_STATUS_TEXT, followUp: null };
-    void write(WRITES.directMessage, body, { kind: "other", where: `lead:${project.slug}`, after: refetchAll });
-  };
-}
-
-function MoreMenu({ project, busy, refetchAll, narrow, onArchive, askStatus, askInMenu = false, onPin, onMove }: { project: Project; busy: boolean; refetchAll: () => void; narrow: boolean; onArchive: () => void; askStatus: (() => void) | null; askInMenu?: boolean; onPin?: () => void; onMove?: () => void }) {
-  const held = project.heldAt !== null;
-  const setPriority = (priority: Priority) => {
-    if (priority === project.priority) return;
-    const body: z.input<typeof priorityBody> = { slug: project.slug, priority };
-    void write(WRITES.priority, body, { kind: "other", where: "projects", after: refetchAll });
-  };
-  const hold = () => {
-    const body: z.input<typeof holdBody> = { slug: project.slug, held: !held };
-    void write(WRITES.hold, body, { kind: "other", where: "projects", after: refetchAll });
-  };
-  const startLead = () => {
-    const body: z.input<typeof startLeadBody> = { slug: project.slug };
-    void write(WRITES.startLead, body, { kind: "other", where: `lead:${project.slug}`, after: refetchAll });
-  };
-  const mode = projectScopeAction(project.mode);
-  const setMode = () => {
-    if (mode.kind !== "project") return;
-    const body: z.input<typeof projectModeBody> = { slug: project.slug, mode: mode.mode };
-    void write(WRITES.projectMode, body, { kind: "other", where: `lead:${project.slug}`, after: refetchAll });
-  };
-  return (
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger asChild>
-        <Btn tone="ghost" size="sm" icon={<Ellipsis aria-hidden />} data-more={project.slug} title="More: priority, hold, archive" aria-label={`More for ${project.slug}`} disabled={busy} />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="end" aria-label={project.slug} className="min-w-48">
-        {onPin ? (
-          <DropdownMenuItem disabled={busy} data-pin-document={project.slug} onSelect={onPin}>
-            <Pin aria-hidden />
-            Pin a document…
-          </DropdownMenuItem>
-        ) : null}
-        <DropdownMenuItem disabled={busy} data-project-mode={mode.kind === "project" ? mode.mode : ""} onSelect={setMode}>
-          <Crosshair aria-hidden />
-          {mode.label}
-        </DropdownMenuItem>
-        {narrow && !project.lead ? (
-          <DropdownMenuItem disabled={busy || held} data-start-lead={project.slug} onSelect={startLead}>
-            Start lead
-          </DropdownMenuItem>
-        ) : null}
-        {(narrow || askInMenu) && askStatus ? (
-          <DropdownMenuItem disabled={busy} data-ask-status={project.slug} onSelect={askStatus}>
-            Ask for status
-          </DropdownMenuItem>
-        ) : null}
-        <DropdownMenuSub>
-          <DropdownMenuSubTrigger data-priority={project.slug}>Priority: {project.priority}</DropdownMenuSubTrigger>
-          <DropdownMenuSubContent>
-            <DropdownMenuRadioGroup value={project.priority} onValueChange={(v) => setPriority(v as Priority)}>
-              {PRIORITIES.map((p) => (
-                <DropdownMenuRadioItem key={p} value={p} disabled={busy} data-priority-pick={p}>
-                  <PriorityDot p={p} />
-                  {PRIORITY_TONES[p].label}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuSubContent>
-        </DropdownMenuSub>
-        {project.lead && onMove ? (
-          <DropdownMenuItem disabled={busy} data-move-fresh={project.slug} onSelect={onMove}>
-            Move lead to a fresh thread…
-          </DropdownMenuItem>
-        ) : null}
-        <DropdownMenuItem disabled={busy} data-hold={project.slug} onSelect={hold}>
-          {held ? "Resume" : "Put on hold"}
-        </DropdownMenuItem>
-        <DropdownMenuSeparator />
-        <DropdownMenuItem variant="destructive" disabled={busy} data-archive-project={project.slug} onSelect={onArchive}>
-          Archive…
-        </DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
-  );
-}
-
-function ArchiveConfirm({ project, open, busy, refetchAll, onDone }: { project: Project; open: boolean; busy: boolean; refetchAll: () => void; onDone: () => void }) {
-  const [inFlight, setInFlight] = useState<string[] | null>(null);
-  const close = () => {
-    setInFlight(null);
-    onDone();
-  };
-  const archive = async () => {
-    const body: z.input<typeof archiveProjectBody> = { slug: project.slug, ...(inFlight ? { force: true } : {}) };
-    const out = await write(WRITES.archiveProject, body, { kind: "other", where: `lead:${project.slug}`, after: refetchAll });
-    const held = out?.ok ? (out.result as { inFlight?: string[] } | null)?.inFlight : undefined;
-    if (held?.length) setInFlight(held);
-    else close();
-  };
-  const n = project.summary?.threads.total ?? project.threads;
-  return (
-    <AlertDialog open={open} onOpenChange={(o) => (o ? undefined : close())}>
-      <AlertDialogContent size="sm" aria-label={`Archive ${project.slug}`} data-archive-confirm={project.slug}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Archive {project.slug}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            {project.lead ? `Its lead and ${n} ${n === 1 ? "thread" : "threads"} are retired` : "Its threads are retired"}, and their open cards withdrawn. bb archives only threads with nothing to
-            lose. A thread with uncommitted or unpushed work, an open PR, or a state that can't be read keeps its worktree: it is stopped and hidden, and so is the lead while any thread is kept. The board lists
-            what was kept. Bring back restarts the lead.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        {inFlight ? (
-          <div className="text-sm" data-archive-in-flight={project.slug}>
-            <p className="font-medium">Work is in flight:</p>
-            <ul className="mt-1 list-disc space-y-1 pl-5 text-muted-foreground">
-              {inFlight.map((line) => (
-                <li key={line} className="break-words">{line}</li>
-              ))}
-            </ul>
-            <p className="mt-2 text-muted-foreground">Archive anyway stops what is running, closes the PR waits and drops those goes.</p>
-          </div>
-        ) : null}
-        <AlertDialogFooter>
-          <AlertDialogCancel data-archive-cancel="">Cancel</AlertDialogCancel>
-          <AlertDialogAction
-            variant="destructive"
-            data-archive-go={project.slug}
-            data-archive-force={inFlight ? "true" : "false"}
-            disabled={busy}
-            onClick={(e) => {
-              e.preventDefault();
-              void archive();
-            }}
-          >
-            {inFlight ? "Archive anyway" : "Archive project"}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  );
-}
-
-function MoveConfirm({ address, threadId, open, busy, where, refetchAll, onDone }: { address: string; threadId: string; open: boolean; busy: boolean; where: string; refetchAll: () => void; onDone: () => void }) {
-  const move = () => {
-    onDone();
-    const body: z.input<typeof moveFreshBody> = { threadId };
-    void write(WRITES.moveFresh, body, { kind: "other", where, after: refetchAll });
-  };
-  return (
-    <AlertDialog open={open} onOpenChange={(o) => (o ? undefined : onDone())}>
-      <AlertDialogContent size="sm" aria-label={`Move ${address}`} data-move-confirm={address}>
-        <AlertDialogHeader>
-          <AlertDialogTitle>Move {address} to a fresh thread?</AlertDialogTitle>
-          <AlertDialogDescription>
-            A new thread in the same folder takes over its mail, cards and threads, and reads its newest handoff file first. The old thread is stopped and hidden, never
-            archived. It needs a handoff-&lt;date&gt;.md written in the last 24 hours, and waits while the agent is mid-turn.
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel data-move-cancel="">Cancel</AlertDialogCancel>
-          <AlertDialogAction data-move-go={address} disabled={busy} onClick={move}>
-            Move
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  );
-}
 
 function Face({ project, size }: { project: Project; size: 24 | 32 }) {
   const navigate = useBbNavigate();
@@ -259,7 +86,7 @@ function PathwaysLink({ slug }: { slug: string }) {
 function BackRow({ onBack, children }: { onBack: () => void; children?: ReactNode }) {
   return (
     <div className="flex min-w-0 items-center justify-between" data-page-back="">
-      <Button variant="ghost" size="sm" className="-ml-2 gap-1 px-2 font-normal text-muted-foreground has-[>svg]:px-2" data-detail-back="" aria-label="Back to Projects" onClick={onBack}>
+      <Button variant="ghost" size="sm" className="-ml-2 gap-1 px-2 font-normal text-muted-foreground" data-detail-back="" aria-label="Back to Projects" onClick={onBack}>
         <ChevronLeft aria-hidden />
         Projects
       </Button>
@@ -331,13 +158,13 @@ function StandingAgents({ agents, moves, full, busy, refetchAll }: { agents: Boa
                     {f?.status ?? a.status}
                     {f?.unread ? <i className="unread" title="something new since you last looked" /> : null}
                     {role === "cos" ? (
-                      <Button variant="link" size="xs" className="h-6 px-1 align-baseline text-xs text-foreground underline underline-offset-4" data-move-role={role} disabled={busy} title={`Move the ${label} to a fresh thread`} onClick={() => setMoving(true)}>
+                      <Button variant="link" size="xs" className="px-1 align-baseline text-foreground underline underline-offset-4" data-move-role={role} disabled={busy} title={`Move ${cosRef(label)} to a fresh thread`} onClick={() => setMoving(true)}>
                         Move…
                       </Button>
                     ) : null}
                   </>
                 ) : agents ? (
-                  <Button variant="link" size="xs" className="h-6 px-1 align-baseline text-xs text-foreground underline underline-offset-4" data-start-role={role} disabled={busy} onClick={start}>
+                  <Button variant="link" size="xs" className="px-1 align-baseline text-foreground underline underline-offset-4" data-start-role={role} disabled={busy} onClick={start}>
                     Start
                   </Button>
                 ) : (
@@ -373,7 +200,7 @@ function UnfinishedMove({ move, busy, refetchAll }: { move: NonNullable<Board["m
       <AlertDescription>
         <span>
           Moving {move.address} to a fresh thread didn't finish: {move.failed.join("; ")}.{" "}
-          <Button variant="link" size="xs" className="h-6 px-1 align-baseline text-xs text-foreground underline underline-offset-4" data-move-retry={move.from} disabled={busy} onClick={retry}>
+          <Button variant="link" size="xs" className="px-1 align-baseline text-foreground underline underline-offset-4" data-move-retry={move.from} disabled={busy} onClick={retry}>
             Retry
           </Button>
         </span>
@@ -449,7 +276,6 @@ const layoutCss = /* css */ `
 [data-orch] .orch-cc[data-phone] .k-prow .k-side { gap: 2px; }
 [data-orch] .orch-cc[data-phone] .k-prow .k-side .k-age { order: -1; line-height: 18px; }
 [data-orch] .orch-cc[data-phone] .k-prow[data-quiet="true"] { padding: 6px 0; }
-[data-orch] .orch-cc[data-phone] .k-prow .k-chip { height: 18px; padding-inline: 6px; font-size: 12px; line-height: 16px; }
 [data-orch] .orch-cc[data-phone] .k-kids { border-bottom: 1px solid var(--border); padding: 0 0 6px; }
 [data-orch] .orch-cc[data-phone] .k-prow[data-fold="open"] { border-bottom-width: 0; }
 [data-orch] .orch-cc[data-phone] .k-kids > ul { margin: 0; padding: 0; border: 0; }
@@ -574,6 +400,9 @@ function ScopeKids({ slug, kids, selected, onOpen }: { slug: string; kids: Scope
 
 function DetailPanel({ project, lanes, busy, refetchAll, openCard, onOpen, onPick, now, narrow, needs, scoping = 0, inPlace = false, onBack }: { project: Project; lanes: Lane[] | undefined; busy: boolean; refetchAll: () => void; openCard: OpenCard; onOpen: (slug: string) => void; onPick: () => void; now: number; narrow: boolean; needs: NeedsYou | undefined; scoping?: number; inPlace?: boolean; onBack?: () => void }) {
   const { cosTitle, ownerName } = useIdentity();
+  const phone = useTouchPhone();
+  const dockComposer = phone && !!onBack;
+  usePaneFits(dockComposer);
   const [confirming, setConfirming] = useState(false);
   const [pinning, setPinning] = useState(false);
   const [moving, setMoving] = useState(false);
@@ -590,49 +419,99 @@ function DetailPanel({ project, lanes, busy, refetchAll, openCard, onOpen, onPic
   };
   const held = project.heldAt !== null;
   const headFit = useHeadFit<HTMLDivElement>();
+  const canSend = !!project.lead && !["archived", "stopped"].includes(project.lead.status);
   const more = <MoreMenu project={project} busy={busy} refetchAll={refetchAll} narrow={narrow} onArchive={() => setConfirming(true)} askStatus={askStatus} askInMenu onPin={() => setPinning(true)} onMove={() => setMoving(true)} />;
-  return (
-    <div className="detail" data-project={project.slug} data-detail-panel={project.slug} data-held={held ? "true" : "false"} style={accentVars(project.monType)}>
-      <ProjectRefs.Provider value={{ project: project.slug, prs: project.prs ?? [] }}>
-        <div className="k-dfixed" ref={headFit} data-detail-head={project.slug}>
-          {onBack ? <BackRow onBack={onBack}>{more}</BackRow> : null}
-          <div className="k-dhead">
-            {inPlace ? null : (
+  const headAndCards = (
+    <>
+      <div className="k-dfixed" ref={headFit} data-detail-head={project.slug}>
+        {onBack ? <BackRow onBack={onBack}>{more}</BackRow> : null}
+        <div className="k-dhead">
+          {inPlace ? null : (
+            <>
+              <Face project={project} size={32} />
+              <span className="name">{project.slug}</span>
+              {head.shown ? <span className="k-mon">{head.name}</span> : null}
+              {head.shown && head.type ? (
+                <span className="k-type" data-type={head.accent ?? ""} style={{ color: accentText(head.accent) }}>
+                  {head.type}
+                </span>
+              ) : null}
+            </>
+          )}
+          <Chip spec={STATE_CHIP[st]} data-detail-state={st} title={held ? `on hold since ${when(project.heldAt)}` : undefined} />
+          {tasksScoping(project) ? <Chip spec={{ ...STATE_CHIP.scoping, word: tasksScoping(project)! }} data-detail-scoping={project.slug} /> : null}
+          {forYou ? <Chip spec={{ tone: "need", icon: "you", word: `${forYou} for you` }} data-detail-for-you={String(forYou)} /> : null}
+          <span className="acts">
+            {project.lead ? null : (
+              <Btn size="sm" data-start-lead={project.slug} disabled={busy || held} onClick={startLead}>
+                Start lead
+              </Btn>
+            )}
+            {onBack ? null : (
               <>
-                <Face project={project} size={32} />
-                <span className="name">{project.slug}</span>
-                {head.shown ? <span className="k-mon">{head.name}</span> : null}
-                {head.shown && head.type ? (
-                  <span className="k-type" data-type={head.accent ?? ""} style={{ color: accentText(head.accent) }}>
-                    {head.type}
-                  </span>
-                ) : null}
+                <Btn size="sm" data-open-project={project.slug} title="The timeline, the flow and the dependencies" onClick={() => onOpen(project.slug)}>
+                  Timeline
+                </Btn>
+                <PathwaysLink slug={project.slug} />
+                {more}
               </>
             )}
-            <Chip spec={STATE_CHIP[st]} data-detail-state={st} title={held ? `on hold since ${when(project.heldAt)}` : undefined} />
-            {tasksScoping(project) ? <Chip spec={{ ...STATE_CHIP.scoping, word: tasksScoping(project)! }} data-detail-scoping={project.slug} /> : null}
-            {forYou ? <Chip spec={{ tone: "need", icon: "you", word: `${forYou} for you` }} data-detail-for-you={String(forYou)} /> : null}
-            <span className="acts">
-              {project.lead ? null : (
-                <Btn size="sm" data-start-lead={project.slug} disabled={busy || held} onClick={startLead}>
-                  Start lead
-                </Btn>
-              )}
-              {onBack ? null : (
-                <>
-                  <Btn size="sm" data-open-project={project.slug} title="The timeline, the flow and the dependencies" onClick={() => onOpen(project.slug)}>
-                    Timeline
-                  </Btn>
-                  <PathwaysLink slug={project.slug} />
-                  {more}
-                </>
-              )}
-            </span>
-          </div>
-          {head.persona && project.lead ? <ProfileCard persona={head.persona} address={project.lead.address} project={project.slug} level={leadLevel} party={party} /> : null}
-          {project.lead ? (
-            <ChatCard slug={project.slug}>
-              <ChatLog project={project} now={now} cos={cosTitle} busy={busy} refetchAll={refetchAll} onPick={onPick} />
+          </span>
+        </div>
+        {head.persona && project.lead ? <ProfileCard persona={head.persona} address={project.lead.address} project={project.slug} level={leadLevel} party={party} /> : null}
+        {project.lead && !dockComposer ? (
+          <ChatCard slug={project.slug}>
+            <ChatLog project={project} now={now} cos={cosTitle} busy={busy} refetchAll={refetchAll} onPick={onPick} />
+            <Composer
+              compact
+              project={project}
+              now={now}
+              cos={cosTitle}
+              busy={busy}
+              refetchAll={refetchAll}
+              onFocus={() => {
+                onPick();
+                markSeen(project, refetchAll);
+              }}
+            />
+          </ChatCard>
+        ) : project.lead || project.direct?.messages.length ? (
+          <ChatCard slug={project.slug}>
+            <ChatLog project={project} now={now} cos={cosTitle} busy={busy} refetchAll={refetchAll} onPick={onPick} />
+          </ChatCard>
+        ) : null}
+        {held ? <div className="muted small">Mail to this lead is held until the project resumes.</div> : null}
+        <PageError where={`lead:${project.slug}`} />
+        <ArchiveConfirm project={project} open={confirming} busy={busy} refetchAll={refetchAll} onDone={() => setConfirming(false)} />
+        {project.lead ? <MoveConfirm address={project.lead.address} threadId={project.lead.threadId} open={moving} busy={busy} where={`lead:${project.slug}`} refetchAll={refetchAll} onDone={() => setMoving(false)} /> : null}
+      </div>
+      <div className="k-dcards" data-cards-scroll={project.slug}>
+        <ProjectBook
+          project={project}
+          lanes={lanes}
+          now={now}
+          cards={needs?.cards ?? []}
+          cos={cosTitle}
+          ownerName={ownerOnScreen(ownerName).name}
+          openCard={openCard}
+          askStatus={askStatus}
+          pinning={pinning}
+          setPinning={setPinning}
+          busy={busy}
+          refetchAll={refetchAll}
+        />
+        {onBack ? <ProjectSections project={project} lanes={lanes} openCard={openCard} ownerName={ownerOnScreen(ownerName).name} /> : null}
+        {onBack ? <PathwaysPart slug={project.slug} narrow /> : null}
+      </div>
+    </>
+  );
+  if (dockComposer) {
+    return (
+      <div data-fits-pane="" className="mx-[calc(var(--orch-pane-pad,1rem)*-1)] mt-[calc(var(--orch-pane-pad,1rem)*-1)] flex min-h-0 flex-1 flex-col" data-project={project.slug} data-detail-panel={project.slug} data-held={held ? "true" : "false"} style={accentVars(project.monType)}>
+        <ProjectRefs.Provider value={{ project: project.slug, prs: project.prs ?? [] }}>
+          <div className="detail min-h-0 flex-1 overflow-y-auto px-4 pb-6">{headAndCards}</div>
+          {canSend ? (
+            <ComposerDock data-project-composer={project.slug}>
               <Composer
                 compact
                 project={project}
@@ -645,35 +524,16 @@ function DetailPanel({ project, lanes, busy, refetchAll, openCard, onOpen, onPic
                   markSeen(project, refetchAll);
                 }}
               />
-            </ChatCard>
-          ) : project.direct?.messages.length ? (
-            <ChatCard slug={project.slug}>
-              <ChatLog project={project} now={now} cos={cosTitle} busy={busy} refetchAll={refetchAll} onPick={onPick} />
-            </ChatCard>
+            </ComposerDock>
           ) : null}
-          {held ? <div className="muted small">Mail to this lead is held until the project resumes.</div> : null}
-          <PageError where={`lead:${project.slug}`} />
-          <ArchiveConfirm project={project} open={confirming} busy={busy} refetchAll={refetchAll} onDone={() => setConfirming(false)} />
-          {project.lead ? <MoveConfirm address={project.lead.address} threadId={project.lead.threadId} open={moving} busy={busy} where={`lead:${project.slug}`} refetchAll={refetchAll} onDone={() => setMoving(false)} /> : null}
-        </div>
-        <div className="k-dcards" data-cards-scroll={project.slug}>
-          <ProjectBook
-            project={project}
-            lanes={lanes}
-            now={now}
-            cards={needs?.cards ?? []}
-            cos={cosTitle}
-            ownerName={ownerOnScreen(ownerName).name}
-            openCard={openCard}
-            askStatus={askStatus}
-            pinning={pinning}
-            setPinning={setPinning}
-            busy={busy}
-            refetchAll={refetchAll}
-          />
-          {onBack ? <ProjectSections project={project} lanes={lanes} openCard={openCard} ownerName={ownerOnScreen(ownerName).name} /> : null}
-          {onBack ? <PathwaysPart slug={project.slug} narrow /> : null}
-        </div>
+        </ProjectRefs.Provider>
+      </div>
+    );
+  }
+  return (
+    <div className="detail" data-project={project.slug} data-detail-panel={project.slug} data-held={held ? "true" : "false"} style={accentVars(project.monType)}>
+      <ProjectRefs.Provider value={{ project: project.slug, prs: project.prs ?? [] }}>
+        {headAndCards}
       </ProjectRefs.Provider>
     </div>
   );
@@ -684,6 +544,7 @@ const SHORT_FILTER_WORD: Partial<Record<Filter, string>> = { waits: "Waits" };
 type ScopeQuery = { data: Scope | undefined; error: { message: string } | null; refetch: () => Promise<void> };
 
 export function ProjectsView({
+  target, threads, onAsks,
   queue, reviews, showBoard,
   q,
   refetchAll,
@@ -703,13 +564,19 @@ export function ProjectsView({
   onScope,
   pathwaysOpen = false,
   deliverables,
+  boardData,
   mons,
   accents,
   board = null,
   onBoard = () => {},
   left = false,
   onLeft = () => {},
+  onClearTarget,
+  onTarget,
 }: {
+  target?: string;
+  onAsks?: () => void;
+  threads?: ReadonlyMap<string, string>;
   queue: OwnerAsk[];
   reviews: ProjectReview[];
   showBoard: boolean;
@@ -723,24 +590,33 @@ export function ProjectsView({
   openCard: OpenCard;
   detail: string | null;
   picked: string | null;
-  onPick: (slug: string | null) => void;
-  onDetail: (slug: string | null) => void;
+  onPick: (slug: string | null, how?: "push" | "replace") => void;
+  onDetail: (slug: string | null, how?: "push" | "replace") => void;
+  onTarget?: (id: string | null, how?: "push" | "replace") => void;
   refs: SharedRefs | null;
   scope: ScopeQuery;
   scopeOpen: string | null;
   onScope: (key: string | null) => void;
   pathwaysOpen?: boolean;
   deliverables: Deliverables | undefined;
+  boardData?: Board;
   mons: ReadonlyMap<string, FaceOf>;
   accents: ReadonlyMap<string, string | null>;
   board?: BoardPlace | null;
   onBoard?: (place: BoardPlace | null, how?: "push" | "replace") => void;
   left?: boolean;
   onLeft?: (how?: "push" | "replace") => void;
+  onClearTarget?: () => void;
 }) {
   useGate();
   const { ownerName, cosTitle } = useIdentity();
   const you = ownerOnScreen(ownerName);
+  useEffect(() => {
+    if (!target) return;
+    const id = target.replace(/^card:/, "");
+    const project = scope.data?.projects.find(entry => entry.cards.some(card => card.id === id));
+    if (project) onScope(scopeEntryOf(project, project.cards.find(card => card.id === id)?.scopeTask));
+  }, [scope.data, target, onScope]);
   const [filter, setFilter] = useState<Filter>("all");
   const [showArchived, setShowArchived] = useState(false);
   const [query, setQuery] = useState("");
@@ -763,12 +639,12 @@ export function ProjectsView({
   const [opening, setOpening] = useState<Opening>("waiting");
   const at: OpenAt = left ? "left" : board ? (board.project === null && board.task === null ? "board" : "other") : !detail && !picked && !scopeOpen && !pathwaysOpen ? "list" : "other";
   const step = openStep(opening, kept, at);
-  const legacy = showBoard || !!scopeOpen || !!detail || !!board?.task;
+  const legacy = !target && (showBoard || !!scopeOpen || !!board?.task);
   const toBoard = legacy && !!step.move && step.move !== "list" && at === "list";
   const goTo = (v: ProjectsViewPick, how?: "push" | "replace") => (v === "left" ? onLeft(how) : onBoard(v === "board" ? { project: null, task: null } : null, how));
   // after this mount's effects: the app's own, in a parent, settles the URL first, and a move made before it would be undone
   useEffect(() => {
-    if (!showBoard) return;
+    if (!showBoard || target) return;
     if (step.next === opening && !step.move) return;
     const t = setTimeout(() => {
       setOpening(step.next);
@@ -776,17 +652,17 @@ export function ProjectsView({
       if (step.move) goTo(step.move, "replace");
     });
     return () => clearTimeout(t);
-  }, [showBoard, opening, step.next, step.move]);
+  }, [showBoard, target, opening, step.next, step.move]);
   const listShown = legacy && !toBoard && !left && !board && !!q.data && !(detail && !phone && q.data.some((p) => p.slug === detail));
   usePaneFits(wide && listShown);
   const now = useMinute();
   const busy = gate.lock !== null;
   useEffect(() => {
-    if (phone || scopeOpen || (picked && !wide)) document.querySelector(`${here} [data-projects-width]`)?.closest(".orch-pane__scroll")?.scrollTo({ top: 0 });
+    if (scopeOpen || (picked && !wide) || (phone && detail)) document.querySelector(`${here} [data-projects-width]`)?.closest(".orch-pane__scroll")?.scrollTo({ top: 0 });
   }, [detail, scopeOpen, phone, picked]);
   const shownView: ProjectsViewPick = left ? "left" : board ? "board" : "list";
   const switcher = (
-    <ToggleGroup
+    <><Button size="sm" variant="outline" onClick={onAsks}>Owner asks</Button><ToggleGroup
       type="single"
       variant="outline"
       size="sm"
@@ -809,7 +685,7 @@ export function ProjectsView({
       <ToggleGroupItem value="left" data-view-pick="left">
         What's left
       </ToggleGroupItem>
-    </ToggleGroup>
+    </ToggleGroup></>
   );
   const lanes = buildLanes(lanesFrom, needs);
   const scoping = scope.data?.projects ?? [];
@@ -818,7 +694,7 @@ export function ProjectsView({
   for (const sp of scoping) kidsBy.set(sp.slug, entries.filter((e) => e.slug === sp.slug).map((entry) => ({ entry, waiting: scopeWaitingIn(sp, entry, deliverables), deliverables: scopeDeliveredIn(sp, entry, deliverables) })));
   const kidsOf = (p: Project) => kidsBy.get(p.slug) ?? [];
   const byAttention = attentionOrder(lanes, now, (p) => needCount(p, lanes.get(p.slug)) + scopeExtra(kidsOf(p)));
-  if (!legacy) return q.data ? <MoveProjects projects={q.data} scopeChildren={kidsBy} onScope={onScope} roster={lanesFrom} queue={queue} reviews={reviews} needs={needs} now={now} cos={cosTitle} after={refetchAll} openProject={onDetail} picked={picked} onPick={onPick} /> : q.error ? <ReadState q={q} what="the projects" /> : <MoveSkeleton />;
+  if (!legacy) return q.data ? <MoveProjects target={target} threads={threads} projects={q.data} scopeChildren={kidsBy} onScope={onScope} roster={lanesFrom} lanes={lanes} queue={queue} reviews={reviews} needs={needs} deliverables={deliverables} boardData={boardData} now={now} cos={cosTitle} after={refetchAll} openProject={onDetail} openCard={openCard} expandOnOpen={detail} onClearDetail={detail ? () => onDetail(null, "replace") : undefined} onClearTarget={target ? onClearTarget : undefined} onTarget={onTarget} picked={picked} onPick={onPick} /> : q.error ? <ReadState q={q} what="the projects" /> : <MoveSkeleton />;
   if (toBoard) return null;
   if (left)
     return (
@@ -850,7 +726,7 @@ export function ProjectsView({
   const live = all.filter((p) => p.archivedAt === null);
   const fits = (f: Filter, p: Project) => matchesWithScope(f, matches(f, p, lanes.get(p.slug)), kidsOf(p));
   const count = (f: Filter) => live.filter((p) => fits(f, p)).length;
-  const hits = found.trim() ? searchLoaded(live, lanes, cards, found, (w) => waitLine(w, now, cosTitle).text) : [];
+  const hits = found.trim() ? searchLoaded(live, lanes, cards, found, (w) => waitLine(w, now, cosTitle).text, cosTitle) : [];
   const filtered = live.filter((p) => fits(filter, p));
   const searched = new Set(searchedProjects(filtered, hits, found).map((p) => p.slug));
   const shown = filtered.filter((p) => searched.has(p.slug) || childHits(kidsOf(p), found).length > 0).sort(byAttention);
@@ -962,7 +838,7 @@ export function ProjectsView({
   const archivedGroup = archived.length ? (
     <div className="quiet" data-group="archived">
       <h3 className="group-h">
-        <Btn tone="ghost" size="sm" className="-ml-2 h-7 px-2 text-xs font-normal text-muted-foreground" data-archived-toggle="" aria-expanded={showArchived} onClick={() => setShowArchived((x) => !x)}>
+        <Btn tone="ghost" size="sm" className="-ml-2 font-normal text-muted-foreground" data-archived-toggle="" aria-expanded={showArchived} onClick={() => setShowArchived((x) => !x)}>
           Archived · {archived.length}
           {showArchived ? <ChevronDown aria-hidden /> : <ChevronRight aria-hidden />}
         </Btn>
@@ -1011,13 +887,14 @@ export function ProjectsView({
       {archivedGroup}
     </div>
   );
+  const phoneDetailFits = phone && !wide && !!page && !scopeOpen;
   return (
     <RefsContext.Provider value={refs}>
-    <div ref={root} data-projects-width={width} data-fits-pane={wide || undefined}>
-    <div className={cx("orch-cc tab pb-8", !wide && "narrow-book")} data-phone={phone || undefined} data-projects-tab="" data-layout={wide ? "list-detail" : "column"} data-page={page ? (scopeOpen ? "scope" : "project") : undefined} style={wide ? undefined : { maxWidth: capped(1000), marginInline: "auto" }}>
+    <div ref={root} data-projects-width={width} data-fits-pane={wide || phoneDetailFits ? "" : undefined}>
+    <div className={cx("orch-cc tab", phoneDetailFits ? "flex min-h-0 flex-1 flex-col" : "pb-8", !wide && "narrow-book")} data-phone={phone || undefined} data-projects-tab="" data-layout={wide ? "list-detail" : "column"} data-page={page ? (scopeOpen ? "scope" : "project") : undefined} style={wide || phoneDetailFits ? undefined : { maxWidth: capped(1000), marginInline: "auto" }}>
       {styles}
       {page ? (
-        <div className="flex min-w-0 flex-col gap-2" data-project-page={scopeOpen ?? linked?.slug ?? pickedPage?.slug}>
+        <div className={cx("flex min-w-0 flex-col gap-2", phoneDetailFits && "min-h-0 flex-1")} data-project-page={scopeOpen ?? linked?.slug ?? pickedPage?.slug}>
           {page}
         </div>
       ) : (

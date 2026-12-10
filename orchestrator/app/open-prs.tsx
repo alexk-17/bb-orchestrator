@@ -1,3 +1,4 @@
+import { useDetailQuery } from "./detail-query.ts";
 // The Open PRs tab (2026-11-16): every open PR the owner authored, with its project and lead, state and a plain summary;
 // a Needs review filter; the running review ask (one block of text, one click copies it); and Post, which shows the
 // exact text with a tick per PR, then copies it and opens the code-review channel (with a Slack token: posts it, below).
@@ -39,7 +40,7 @@
 // table a group's header is a row spanning the drawn columns, so every group shares the one header and its handles.
 import { Fragment, memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
-import { experimental_useRpcQuery, useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import { useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
 import { CHANGED_CHANNEL } from "../contract.ts";
 import { OPEN_PRS_CHANNEL, OPEN_PRS_COPIED, OPEN_PRS_POST, openPrsContract, type OpenPr, type OpenPrsPosted, type OpenPrsPrepared, type OpenPrsView } from "../open-prs/contract.ts";
 import { buildPrompt, initialTicks, mentionHandles, prChips, prRef, slackHtml, slackLines, sortPrs, type Chip, type PrSort, type PromptPr } from "../core/open-prs.ts";
@@ -103,7 +104,7 @@ const LINK = { color: css(SLACK_TONES.link) };
 
 /** The read, refetched when a GitHub read lands, on any orchestrator change, and each minute while the tab is shown. */
 function useOpenPrs() {
-  const q = experimental_useRpcQuery({ contract: openPrsContract, method: "openPrs", input: null });
+  const q = useDetailQuery({ contract: openPrsContract, method: "openPrs", input: null });
   const again = useVisibleRefresh(q.refetch);
   useRealtime(OPEN_PRS_CHANNEL, again);
   useChangeNotice(again, { whileHidden: true });

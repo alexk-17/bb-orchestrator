@@ -103,6 +103,8 @@ test("a scroll row leaves room below for the 44 px hit areas it would otherwise 
 
 test("an owner action's title keeps two lines on a wide touch screen, where a mouse truncates it to one", () => {
   const row = read("../app/owner-actions.tsx").match(/<span className=\{`(block whitespace-normal [^`$]*)\$\{done/)?.[1] ?? "";
-  assert.ok(row.includes("whitespace-normal wrap-anywhere sm:truncate"), "a narrow screen wraps the whole title");
-  for (const c of ["sm:[@media(pointer:coarse)]:line-clamp-2", "sm:[@media(pointer:coarse)]:whitespace-normal"]) assert.ok(row.includes(c), `an unfolded phone is 640 px and wider, and sm:truncate cut its titles after about 20 characters: ${c}`);
+  assert.ok(row.includes("whitespace-normal wrap-anywhere @xs:truncate"), "a narrow list wraps the whole title");
+  for (const c of ["@xs:[@media(pointer:coarse)]:line-clamp-2", "@xs:[@media(pointer:coarse)]:whitespace-normal"]) assert.ok(row.includes(c), `an unfolded phone's list is wide enough to truncate, and truncate cut its titles after about 20 characters: ${c}`);
+  assert.match(read("../app/owner-actions.tsx"), /hidden w-24 shrink-0 truncate text-xs text-muted-foreground @md:block/, "the project column only beside room for the title: in a 337 px open project it left the title 50 px");
+  assert.match(read("../app/owner-actions.tsx"), /<li data-card=\{row\.id\} data-rev=\{row\.rev\} className="@container /, "by the list's own width, not the viewport's: Projects beside the nav is 450-520 px on a 890 px screen");
 });

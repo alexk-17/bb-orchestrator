@@ -186,7 +186,7 @@ export function StandingFace({ face, address, label, level }: { face: Face | nul
       <AgentFace face={face} address={address} size={20} /> {label}{" "}
       <Popover>
         <PopoverTrigger asChild>
-          <Button variant="link" size="xs" className="h-6 px-0 align-baseline text-xs text-foreground underline underline-offset-4" data-profile-open={address}>
+          <Button variant="link" size="xs" className="px-0 align-baseline text-foreground underline underline-offset-4" data-profile-open={address}>
             {personaName(p)}
           </Button>
         </PopoverTrigger>

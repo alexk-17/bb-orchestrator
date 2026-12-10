@@ -1,9 +1,12 @@
+import { useDetailQuery } from "./detail-query.ts";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Markdown, experimental_copyToClipboard, experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
+import { Markdown, experimental_copyToClipboard } from "@get-bb/plugin-sdk/app";
 import { Copy } from "lucide-react";
 import { GUIDE_IMAGE, WRITE_BASE, rpcContract } from "../contract.ts";
+import { PLUGIN_SETTINGS_HREF } from "./addons.ts";
 import { STARTER_PROMPTS, copyStarterPrompt, guideSections } from "./guide.ts";
 import { CompactBar } from "./reply-composer.tsx";
+import { rootOf, type Route } from "./route.ts";
 import { Button } from "./ui/button.tsx";
 import { ReadState } from "./ui.tsx";
 
@@ -27,12 +30,12 @@ function StarterPrompt({ prompt }: { prompt: (typeof STARTER_PROMPTS)[number] })
       <CompactBar
         field={
           <details ref={preview} className="min-w-0">
-            <summary className="w-fit cursor-pointer py-2 text-sm text-muted-foreground">View prompt</summary>
+            <summary className="w-fit cursor-pointer py-2 text-sm text-muted-foreground [@media(pointer:coarse)]:flex [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:items-center">View prompt</summary>
             <pre className="mt-1 rounded-md border bg-muted/40 p-2 font-mono text-xs leading-relaxed whitespace-pre-wrap wrap-anywhere">{prompt.text}</pre>
           </details>
         }
         actions={
-          <Button type="button" variant="outline" size="sm" className="min-h-11" aria-label={`Copy: ${prompt.title}`} onClick={() => void copy()}>
+          <Button type="button" variant="outline" size="sm" className="[@media(pointer:coarse)]:min-h-11" aria-label={`Copy: ${prompt.title}`} onClick={() => void copy()}>
             <Copy />Copy
           </Button>
         }
@@ -43,8 +46,8 @@ function StarterPrompt({ prompt }: { prompt: (typeof STARTER_PROMPTS)[number] })
   );
 }
 
-export function HowItWorks({ section }: { section?: string }) {
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "howItWorks", input: null });
+export function HowItWorks({ section, onOpenRoute }: { section?: string; onOpenRoute?: (route: Route) => void }) {
+  const q = useDetailQuery({ contract: rpcContract, method: "howItWorks", input: null });
   const root = useRef<HTMLDivElement>(null);
 
   const jump = useCallback((id?: string) => {
@@ -66,7 +69,7 @@ export function HowItWorks({ section }: { section?: string }) {
       <Markdown content={intro!.body} />
       <nav aria-label="Guide sections" className="my-4 flex flex-wrap gap-2">
         {sections.filter((entry) => entry.jump).map(({ id, label }) => (
-          <Button key={id} type="button" variant="outline" size="sm" className="min-h-9" onClick={() => id && jump(id)}>{label}</Button>
+          <Button key={id} type="button" variant="outline" size="sm" className="[@media(pointer:coarse)]:min-h-11" onClick={() => id && jump(id)}>{label}</Button>
         ))}
       </nav>
       {sections.map(({ id, body, label }) => (
@@ -75,6 +78,72 @@ export function HowItWorks({ section }: { section?: string }) {
           {id === "starter-prompts" ? (
             <div className="mt-3 grid gap-2 @min-[590px]:grid-cols-2">
               {STARTER_PROMPTS.map((prompt) => <StarterPrompt key={prompt.id} prompt={prompt} />)}
+            </div>
+          ) : null}
+          {id === "how-agents-work-and-wake" && onOpenRoute ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="[@media(pointer:coarse)]:min-h-11"
+                data-guide-open="settings/wake-rules"
+                onClick={() => onOpenRoute({ view: "settings", path: ["wake-rules"], params: {} })}
+              >
+                Open Wake rules in Settings
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="[@media(pointer:coarse)]:min-h-11"
+                data-guide-open="settings/profiles"
+                onClick={() => onOpenRoute({ view: "settings", path: ["profiles"], params: {} })}
+              >
+                Open Profiles in Settings
+              </Button>
+            </div>
+          ) : null}
+          {id === "set-up-coderabbit" && onOpenRoute ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="[@media(pointer:coarse)]:min-h-11"
+                data-guide-open="coderabbit"
+                onClick={() => onOpenRoute(rootOf("coderabbit"))}
+              >
+                Open CodeRabbit setup
+              </Button>
+            </div>
+          ) : null}
+          {id === "set-up-multiplayer" && onOpenRoute ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                className="[@media(pointer:coarse)]:min-h-11"
+                data-guide-open="multiplayer"
+                onClick={() => onOpenRoute(rootOf("multiplayer"))}
+              >
+                Open Multiplayer setup
+              </Button>
+            </div>
+          ) : null}
+          {id === "set-up-cloud" || id === "set-up-game-boy" ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button
+                asChild
+                variant="outline"
+                size="sm"
+                className="[@media(pointer:coarse)]:min-h-11"
+              >
+                <a href={PLUGIN_SETTINGS_HREF} data-guide-open={`plugin-settings-${id}`}>
+                  Open plugin settings
+                </a>
+              </Button>
             </div>
           ) : null}
         </section>

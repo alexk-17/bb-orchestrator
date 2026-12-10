@@ -43,9 +43,9 @@ function setup(db = new DatabaseSync(":memory:")) {
 
 test("burst accumulates without delivery, then one debounced wake; full ordered digest", async () => {
   const s = setup();
-  const first = s.e.send(s.cos, s.lead.address, "first " + "x".repeat(1000), null, "ref-one");
+  const first = s.e.send(s.cos, s.lead.address, "first " + "x".repeat(1000), null, "ref-one", { severity: "ACTION" });
   await s.e.flush();
-  const second = s.e.send(s.cos, s.lead.address, "second", null, "ref-two");
+  const second = s.e.send(s.cos, s.lead.address, "second", null, "ref-two", { severity: "ACTION" });
   s.clock.t += 1999;
   await s.e.flush();
   assert.equal(s.sent.length, 0);
@@ -90,9 +90,9 @@ test("INFO stays quiet; needs-reply and due independently trigger wakes", async 
 
 test("ack-through is snapshot-bound, thread-scoped and retry-safe", () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "one", null);
+  s.e.send(s.cos, s.lead.address, "one", null, null, { severity: "ACTION" });
   const r = s.e.batch.read(s.lead);
-  s.e.send(s.cos, s.lead.address, "later", null);
+  s.e.send(s.cos, s.lead.address, "later", null, null, { severity: "ACTION" });
   assert.throws(() => s.e.batch.ack(s.cos, r.cursor!));
   assert.throws(() => s.e.batch.ack({ ...s.lead, threadId: "another" }, r.cursor!));
   assert.throws(() => s.e.batch.ack(s.lead, "invented"));
@@ -107,7 +107,7 @@ test("file-backed restart keeps unread, cursor and the one outstanding wake", as
   const file = join(dir, "mail.db");
   try {
     const s = setup(new DatabaseSync(file));
-    s.e.send(s.cos, s.lead.address, "persist", null);
+    s.e.send(s.cos, s.lead.address, "persist", null, null, { severity: "ACTION" });
     await s.e.flush();
     s.clock.t += 2000;
     await s.e.flush();
@@ -127,11 +127,11 @@ test("file-backed restart keeps unread, cursor and the one outstanding wake", as
 
 test("newer mail and replies never supersede or implicitly acknowledge unread", async () => {
   const s = setup();
-  const old = s.e.send(s.cos, s.lead.address, "old", null);
+  const old = s.e.send(s.cos, s.lead.address, "old", null, null, { severity: "ACTION" });
   await s.e.flush();
   s.clock.t += 2000;
   await s.e.flush();
-  s.e.send(s.cos, s.lead.address, "newer", null);
+  s.e.send(s.cos, s.lead.address, "newer", null, null, { severity: "ACTION" });
   s.e.send(s.lead, s.cos.address, "reply", null, old.id);
   s.clock.t += 11000;
   s.e.tick();
@@ -147,7 +147,7 @@ test("newer mail and replies never supersede or implicitly acknowledge unread", 
 test("queued wake cancellation dead-letters only wake; CoS retry leaves all mail unread", async () => {
   const s = setup();
   s.delivery(async () => ({ delivery: "queued", queuedMessageId: "q-one" }));
-  s.e.send(s.cos, s.lead.address, "work", null);
+  s.e.send(s.cos, s.lead.address, "work", null, null, { severity: "ACTION" });
   await s.e.flush();
   s.clock.t += 2000;
   await s.e.flush();
@@ -165,7 +165,7 @@ test("queued wake cancellation dead-letters only wake; CoS retry leaves all mail
 test("active or held recipient gets no wake until idle/unheld", async () => {
   const s = setup();
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.cos, s.lead.address, "work", null);
+  s.e.send(s.cos, s.lead.address, "work", null, null, { severity: "ACTION" });
   await s.e.flush();
   s.clock.t += 2000;
   await s.e.flush();
@@ -188,13 +188,13 @@ test("ack while send is in flight does not lose newly arriving mail or leave a s
         finish = resolve;
       }),
   );
-  s.e.send(s.cos, s.lead.address, "old", null);
+  s.e.send(s.cos, s.lead.address, "old", null, null, { severity: "ACTION" });
   await s.e.flush();
   s.clock.t += 2000;
   const f = s.e.flush();
   const r = s.e.batch.read(s.lead);
   s.e.batch.ack(s.lead, r.cursor!);
-  s.e.send(s.cos, s.lead.address, "new", null);
+  s.e.send(s.cos, s.lead.address, "new", null, null, { severity: "ACTION" });
   finish({ delivery: "sent" });
   await f;
   s.delivery(async () => ({ delivery: "sent" }));
@@ -207,10 +207,10 @@ test("ack while send is in flight does not lose newly arriving mail or leave a s
 
 test("replaying an old cursor cannot reset a newer outstanding wake", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "first", null);
+  s.e.send(s.cos, s.lead.address, "first", null, null, { severity: "ACTION" });
   const old = s.e.batch.read(s.lead).cursor!;
   s.e.batch.ack(s.lead, old);
-  s.e.send(s.cos, s.lead.address, "second", null);
+  s.e.send(s.cos, s.lead.address, "second", null, null, { severity: "ACTION" });
   await s.e.flush();
   s.clock.t += 2000;
   await s.e.flush();
@@ -223,7 +223,7 @@ test("replaying an old cursor cannot reset a newer outstanding wake", async () =
 
 test("a crash at wake reservation retries the wake and keeps unread after restart", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "not lost", null);
+  s.e.send(s.cos, s.lead.address, "not lost", null, null, { severity: "ACTION" });
   await s.e.flush();
   s.db.prepare("UPDATE inbox_wakes SET state='sending',attempts=1,last_at=?").run(s.clock.t);
   const restarted = new Engine(s.db as never, s.ports, { batchInbox: true, inboxDebounceMs: 2000, resendMs: 10000 });
@@ -235,7 +235,7 @@ test("a crash at wake reservation retries the wake and keeps unread after restar
 
 test("handoff gives successor unread mail but refuses predecessor read cursors", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "handoff", null);
+  s.e.send(s.cos, s.lead.address, "handoff", null, null, { severity: "ACTION" });
   await s.e.flush();
   const cursor = s.e.batch.read(s.lead).cursor!;
   const successor = s.e.takeOver(s.lead.threadId, "T-next", "handoff");
@@ -247,9 +247,9 @@ test("handoff gives successor unread mail but refuses predecessor read cursors",
 test("legacy-dead-letter reroute cannot leak mail or let a prior cursor consume a new arrival", () => {
   const s = setup();
   const other = s.e.register("T-other", "lead", "other");
-  s.e.send(s.cos, other.address, "existing", null);
+  s.e.send(s.cos, other.address, "existing", null, null, { severity: "ACTION" });
   const cursor = s.e.batch.read(other).cursor!;
-  const item = s.e.send(s.cos, s.lead.address, "private", null);
+  const item = s.e.send(s.cos, s.lead.address, "private", null, null, { severity: "ACTION" });
   s.db.prepare("UPDATE items SET state='dead' WHERE id=?").run(item.id);
   s.e.reroute(s.cos, item.id, other.address, "owner-directed");
   assert.equal(s.e.batch.read(s.lead).count, 0);
@@ -262,13 +262,14 @@ test("enabling batching preserves already queued legacy INFO before queue reconc
   const s = setup();
   s.e.settings.batchInbox = false;
   const other = s.e.register("T-other", "lead", "other");
-  s.e.send(s.lead, other.address, "copy for cos", null);
+  s.e.send(s.lead, other.address, "copy for cos", null, null, { severity: "ACTION" });
   const copy = s.e.items().find((i) => i.kind === "copy")!;
   s.db.prepare("UPDATE items SET state='queued',queued_message_id='legacy-q' WHERE id=?").run(copy.id);
   const upgraded = new Engine(s.db as never, s.ports, { batchInbox: true });
   upgraded.dispatched("legacy-q");
   assert.equal(upgraded.items().find((i) => i.id === copy.id)!.state, "closed");
-  assert.match(upgraded.batch.read(s.cos).text, /copy for cos/);
+  assert.match(upgraded.batch.read(s.cos).text, new RegExp(copy.id));
+  assert.match(upgraded.readItem(s.cos, copy.id), /copy for cos/);
 });
 
 test("only legacy ticks select delivered mail for resend", () => {

@@ -21,3 +21,27 @@ test("hidden detail waits for focus while live rail and prompt updates are deliv
   page.visibility();
   assert.deepEqual(details, [null]);
 });
+
+test("a hidden board mount and a pending debounce resume in one read on focus", async (t) => {
+  const { boardRefresh } = await import("../app/change-listener.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let hidden = true;
+  let reads = 0;
+  const board = boardRefresh(() => reads++, () => hidden, 100);
+  board.now();
+  board.notice();
+  t.mock.timers.tick(100);
+  assert.equal(reads, 0);
+  hidden = false;
+  board.visibility();
+  board.visibility();
+  assert.equal(reads, 1);
+  board.notice();
+  hidden = true;
+  board.visibility();
+  hidden = false;
+  board.visibility();
+  t.mock.timers.tick(100);
+  assert.equal(reads, 2);
+  board.stop();
+});

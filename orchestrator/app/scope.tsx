@@ -1,9 +1,10 @@
+import { useDetailQuery } from "./detail-query.ts";
 import { useVisibleRefresh } from "./change-listener.ts";
 import { Fragment, useEffect, useRef, useState } from "react";
 import { select } from "d3-selection";
 import { zoom, zoomIdentity, type ZoomBehavior } from "d3-zoom";
 import type { z } from "zod";
-import { experimental_useRpcQuery, useBbNavigate } from "@get-bb/plugin-sdk/app";
+import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { Check, ChevronRight, Hourglass, Minus, Plus, UserRound } from "lucide-react";
 import { cardAnswer, WRITES, rpcContract, type Card, type Deliverables, type Projects, type Scope, type Pathways, type PathwaysErrorKind, type secretBody } from "../contract.ts";
 import { capped } from "../core/content-width.ts";
@@ -197,7 +198,7 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
   const send = (card: Card, kind: WriteKind, hide: Hide, path: string, body: unknown) => {
     if (gate.lock) return;
     if (!arming.check(card.id, card.rev)) return;
-    void write(path, body, { card: { id: card.id, rev: card.rev, hide }, kind, after: refetchAll });
+    void write(path, body, { card: { id: card.id, rev: card.rev, hide }, kind, project: card.project, after: refetchAll });
   };
   const act: Act = {
     answer(card, _list, option, note) {
@@ -247,7 +248,7 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
                       <PlannerLine e={e} mon={monOf} data-planner={plannerOf(e).kind} data-scope-planner={e.key} />
                     </span>
                     {n ? (
-                      <Badge className="h-5 min-w-5 shrink-0 rounded-full px-1.5 tabular-nums" data-scope-open={String(n)} role="img" title={`${n} waiting on you`} aria-label={`${n} waiting on you`}>
+                      <Badge className="shrink-0 tabular-nums" data-scope-open={String(n)} role="img" title={`${n} waiting on you`} aria-label={`${n} waiting on you`}>
                         {n}
                       </Badge>
                     ) : null}
@@ -473,7 +474,7 @@ function PathwaysNodeGlyph({
         <Badge
           variant="outline"
           tabIndex={0}
-          className="h-4 bg-card px-1 text-[8px] leading-none"
+          className="bg-card"
         >
           {label}
         </Badge>
@@ -562,7 +563,7 @@ function PathwaysDecisionPreview({
           <span style={{ color: "var(--foreground)" }}>
             <OpenRef
               open={panel(
-                decision.waiting ? "needs-you" : "board",
+                decision.waiting ? `projects/~ask/${encodeURIComponent(decision.cardId)}` : "board",
                 decision.waiting
                   ? `[data-card="${decision.cardId}"]`
                   : `[data-decision="${decision.cardId}"]`,
@@ -1075,7 +1076,7 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
       return false;
     }
   });
-  const q = experimental_useRpcQuery({
+  const q = useDetailQuery({
     contract: rpcContract,
     method: "pathways",
     input: { slug, refresh },
@@ -1345,7 +1346,7 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
         data-pathways-row={ticket.identifier}
       >
         {pathIds.has(ticket.identifier) ? (
-          <Badge variant="outline" className="shrink-0 px-1">
+          <Badge variant="outline" className="shrink-0 tabular-nums">
             {map!.firstPath.indexOf(ticket.identifier) + 1}
           </Badge>
         ) : (
@@ -1411,7 +1412,7 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
       <div className="flex items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-center gap-2 [overflow-wrap:anywhere]">
           {map && (
-            <Badge variant="outline" className="shrink-0 text-[11px]" data-pathways-source-badge="">
+            <Badge variant="outline" className="shrink-0" data-pathways-source-badge="">
               {map.source === "orchestrator" ? "Local" : "Linear"}
             </Badge>
           )}
@@ -1627,7 +1628,6 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
                     <Badge
                       key={state}
                       variant="outline"
-                      className="gap-1 px-1.5 py-0.5"
                     >
                       <span
                         aria-hidden

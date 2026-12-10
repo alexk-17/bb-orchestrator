@@ -4,7 +4,7 @@ const argv = process.argv.slice(2);
 const live = argv.includes("--live");
 const [given, out] = argv.filter((a) => a !== "--live");
 const base = checkBase(given, live);
-const PAGE = `${base}/plugins/orchestrator/home`;
+const PAGE = `${base}/plugins/orchestrator/home/alerts`;
 // Playwright loads only after the base passed the guard
 const { chromium } = await import("playwright-core");
 const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
@@ -85,14 +85,14 @@ const tag = (page, sel) => page.evaluate((s) => {
   return !!el;
 }, sel);
 const tagged = (page, sel) => page.evaluate((s) => document.querySelector(s)?.__mountTag === "kept", sel);
-const HOME_FEED = '[data-pane-view="home"] [data-feed]';
+const ALERTS_BODY = '[data-pane-view="alerts"] [data-alerts]';
 
 try {
   // split right and down from a pane's header; each new pane copies its pane's place and takes the focus
   {
     const page = await open("desktop", { video: "split" });
     await openBeside(page, "projects");
-    await tag(page, HOME_FEED);
+    await tag(page, ALERTS_BODY);
     await check("Split down puts a copy of the pane below it, focused", async () => {
       await headerButton(page, 1, "split-down");
       const ps = await panes(page);
@@ -115,15 +115,15 @@ try {
       must(w > 64, `the Sidebar folded to ${w} px by itself`);
       return { note, sidebar: w };
     });
-    await check("After the Sidebar's toggle, Split right puts a copy of the pane to its right, focused; the Home pane never remounts", async () => {
+    await check("After the Sidebar's toggle, Split right puts a copy of the pane to its right, focused; the Alerts pane never remounts", async () => {
       await page.locator("[data-sidebar-toggle]").first().click();
       await page.waitForTimeout(800);
       await headerButton(page, 0, "split-right");
       const ps = await panes(page);
       must(ps.length === 4, `4 panes, got ${say(ps)}`);
-      const homes = ps.filter((p) => p.view === "home");
-      must(homes.length === 2 && homes[1].x > homes[0].x && homes[1].focused, say(ps));
-      must(await tagged(page, HOME_FEED), "the first Home pane remounted");
+      const alerts = ps.filter((p) => p.view === "alerts");
+      must(alerts.length === 2 && alerts[1].x > alerts[0].x && alerts[1].focused, say(ps));
+      must(await tagged(page, ALERTS_BODY), "the first Alerts pane remounted");
       return say(ps);
     });
     await shot(page, "split-right");
@@ -152,7 +152,7 @@ try {
   {
     const page = await open("desktop", { video: "divider" });
     await openBeside(page, "projects");
-    await tag(page, HOME_FEED);
+    await tag(page, ALERTS_BODY);
     const sep = page.locator("[data-panes] [role=separator]").first();
     await check("A divider is a separator with a value, and arrow keys move it", async () => {
       must(await sep.count(), "no separator");
@@ -164,7 +164,7 @@ try {
       must(Number.isFinite(v0) && v1 < v0, `aria-valuenow ${v0} → ${v1}`);
       return { from: v0, to: v1 };
     });
-    await check("Dragging a divider (4 px off its line) stops at 320 px and keeps the Home pane mounted", async () => {
+    await check("Dragging a divider (4 px off its line) stops at 320 px and keeps the Alerts pane mounted", async () => {
       const b = await sep.boundingBox();
       await page.mouse.move(b.x + b.width / 2 + 4, b.y + 300);
       await page.mouse.down();
@@ -174,7 +174,7 @@ try {
       const ps = await panes(page);
       must(ps.every((p) => p.w >= 319), `a pane under 320: ${say(ps)}`);
       must(ps[0].w <= 330, `the divider did not move to the minimum: ${say(ps)}`);
-      must(await tagged(page, HOME_FEED), "the Home pane remounted");
+      must(await tagged(page, ALERTS_BODY), "the Alerts pane remounted");
       return say(ps);
     });
     await shot(page, "divider-min");
@@ -219,15 +219,14 @@ try {
       must(position !== "fixed", "the rail is position: fixed");
       return { open: open0, rail, kept };
     });
-    await check("In the rail, Home opens a small menu with its filters; Chat goes straight to its page", async () => {
-      await page.locator('[data-page-sidebar] [data-nav="home"]').first().click();
-      await page.waitForTimeout(500);
-      const menu = await page.locator('[role=menu] [data-feed-filter="needs"]').count();
-      await page.keyboard.press("Escape");
+    await check("In the rail, Alerts and Chat go straight to their pages", async () => {
+      await page.locator('[data-page-sidebar] [data-nav="alerts"]').first().click();
+      await page.waitForTimeout(600);
+      const a = await panes(page);
       await page.locator('[data-page-sidebar] [data-nav="chat"]').first().click();
       await page.waitForTimeout(800);
       const ps = await panes(page);
-      must(menu > 0, "no filter menu");
+      must(a[0]?.view === "alerts", say(a));
       must(ps[0]?.view === "chat", say(ps));
       return say(ps);
     });
@@ -278,9 +277,9 @@ try {
   // Open beside is visible on touch, sub-pages included
   {
     const page = await open("tablet");
-    await check("1180 touch: Open beside is visible without hover, on places and on Home's filters", async () => {
+    await check("1180 touch: Open beside is visible without hover on main places", async () => {
       const ops = await page.evaluate(() => [...document.querySelectorAll("[data-page-sidebar] [data-beside]")].map((b) => ({ id: b.getAttribute("data-beside"), o: Number(getComputedStyle(b).opacity) })));
-      must(ops.length >= 4 + 4, `${ops.length} Open beside buttons: ${JSON.stringify(ops)}`);
+      must(ops.length >= 5, `${ops.length} Open beside buttons: ${JSON.stringify(ops)}`);
       must(ops.every((b) => b.o > 0.5), `hidden: ${JSON.stringify(ops.filter((b) => b.o <= 0.5))}`);
       return ops.map((b) => b.id).join(",");
     });

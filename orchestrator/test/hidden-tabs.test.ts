@@ -30,7 +30,7 @@ test("a hidden Scope tab shows, in its place, while something waits in it, and h
   // tab) and the views its panes are on, so the rule is wired, not only defined
   assert.match(app, /const visible = shownTabs\(VIEWS, new Set\(config\.data\?\.hiddenTabs \?\? \[\]\), scopeWaiting, new Set\(panes\(layout\.root\)\.map\(\(p\) => p\.route\.view\)\), inUse, PLACES\);/);
   assert.match(app, /const scopeWaiting = \(scope.data/, "scope waits have their own count");
-  assert.match(app, /projects: scopeWaiting \|\| /, "what waits in Scoping is the number the nav draws on Projects, where its group now is");
+  assert.match(app, /const badges = tabBadges\(phone, queue, reviews, needs\.data, reviewCount\)[\s\S]*projects: badges\.projects \|\| /, "Projects uses the owner queue");
 });
 
 test("a hidden Scope tab stays while a pane is on it, with nothing waiting, and goes once no pane is", () => {
@@ -70,5 +70,5 @@ test("hiddenTabs never hides the four places (Home first, step 2): it applies to
   const views = [{ id: "home", label: "Home" }, { id: "chat", label: "Chat" }, { id: "rules", label: "Rules" }];
   const keep = new Set(["home", "chat"]);
   assert.deepEqual(shownTabs(views, new Set(["home", "chat", "rules"]), 0, new Set(["home"]), new Set(), keep).map((v) => v.id), ["home", "chat"]);
-  assert.match(app, /const PLACES = new Set\(MAIN\.map\(\(m\) => m\.id\)\);/);
+  assert.match(app, /const PLACES = new Set\(\[\.\.\.MAIN\.map\(\(m\) => m\.id\), "alerts", "open-prs"\]\);/);
 });

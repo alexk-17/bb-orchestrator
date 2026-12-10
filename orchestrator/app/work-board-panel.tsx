@@ -18,6 +18,7 @@ import { COLUMN_LABEL, findCard, whyText } from "./work-board-model.ts";
 import { prKind } from "./palette.ts";
 import { Btn, Kind, PageError, Tag, ago } from "./ui.tsx";
 import { useIdentity } from "./identity.ts";
+import { cosRef } from "../core/owner.ts";
 import { X } from "lucide-react";
 
 type Card = NeedsYou["cards"][number];
@@ -50,7 +51,7 @@ export function TaskPanel({ t, now, needs, scope, deliverables, projects, after,
   const send = (card: Card, kind: "answer" | "defer" | "return", hide: "both" | "cards" | "deferred", path: string, body: unknown) => {
     if (gate.lock) return; // one write at a time, page-wide
     if (kind !== "return" && !arming.check(card.id, card.rev)) return; // not sat still yet: dropped, as on Needs you
-    void write(path, body, { card: { id: card.id, rev: card.rev, hide }, kind, after });
+    void write(path, body, { card: { id: card.id, rev: card.rev, hide }, kind, project: card.project, after });
   };
   const act: Act = {
     answer: (c, _l, option, note) => send(c, "answer", "both", WRITES.answer, cardAnswer(c, option, note.trim() ? note : null, via())),
@@ -83,7 +84,7 @@ export function TaskPanel({ t, now, needs, scope, deliverables, projects, after,
               <CardView key={c.id} card={card} list={list} presets={scoping ? [] : (needs?.presets ?? [])} isArmed={arming.isArmed(card.id, card.rev)} act={act} mon={null} />
             ) : (
               <p key={c.id} className="m-0 text-sm" data-panel-card-chip={c.id}>
-                <Kind of={c.deferred ? "deferred" : "asked"}>{c.state === "open" ? `with the ${cosTitle} or the lead` : "card"}</Kind> {c.title}
+                <Kind of={c.deferred ? "deferred" : "asked"}>{c.state === "open" ? `with ${cosRef(cosTitle)} or the lead` : "card"}</Kind> {c.title}
               </p>
             ),
           )}
@@ -112,7 +113,7 @@ export function TaskPanel({ t, now, needs, scope, deliverables, projects, after,
               <Tag data-panel-thread={x.address}>
                 {x.address.replace(/^thread:[^:]+:/, "thread ")} · {x.state === "blocked" ? "failed" : x.state}
               </Tag>
-              <Btn tone="ghost" size="sm" className="h-7 px-2" data-open-thread={x.threadId} onClick={() => navigate.toThread(x.threadId)}>
+              <Btn tone="ghost" size="sm" data-open-thread={x.threadId} onClick={() => navigate.toThread(x.threadId)}>
                 Open thread
               </Btn>
             </div>

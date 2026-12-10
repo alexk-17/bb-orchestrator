@@ -1,4 +1,4 @@
-import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
+import { useDetailQuery } from "./detail-query.ts";
 import { rpcContract } from "../contract.ts";
 import { styleHref } from "./style-href.ts";
 import { Button } from "./ui/button.tsx";
@@ -17,7 +17,7 @@ export const keysCss = `
 
 export function ShortcutUi({ onGo }: { onGo: (view: string) => void }) {
   useKeys();
-  const config = experimental_useRpcQuery({ contract: rpcContract, method: "config", input: null });
+  const config = useDetailQuery({ contract: rpcContract, method: "config", input: null });
   const inUse = new Set(config.data?.shown ?? []);
   return (
     <>

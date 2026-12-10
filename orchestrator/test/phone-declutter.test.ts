@@ -14,37 +14,12 @@ import { plainSummary, sameText } from "../app/less-text.ts";
 const src = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
 const fn = (s: string, name: string) => s.slice(s.indexOf(`function ${name}(`), s.indexOf("\n}\n", s.indexOf(`function ${name}(`)));
 
-test("a feed post on a phone is one meta line, a clamped title and text, and a small shot beside the title", () => {
-  const feed = src("app/feed.tsx");
-  const post = fn(feed, "PostView");
-  assert.match(post, /size=\{phone \? 24 : 32\}/, "a 24 px face on a phone, 32 on the web");
-  assert.match(post, /whitespace-nowrap" data-meta-line="">\s*<span className="flex min-w-0 flex-1 items-center gap-1\.5 overflow-hidden">/, "who, where, when, chip and step on one line, cut rather than wrapped, in a box of their own so the clip never cuts the reply button's touch area");
-  assert.match(post, /text-left text-sm leading-snug font-semibold text-foreground", p\.text \? "line-clamp-1" : "line-clamp-2"\)/, "the title is one line over a text line, two alone");
-  // the web's title keeps its exact classes: through cn (tailwind-merge), a font size after leading-snug drops the leading
-  assert.match(post, /: "h-auto p-0 font-normal whitespace-normal mt-1 block w-full text-left text-\[15px\] leading-snug font-semibold text-foreground"\}/);
-  assert.match(post, /!p\.card\?\.replacement && clamp/, "show the entire proposed rule above a replacement grant");
-  assert.match(post, /phone \? \(p\.kind === "message" \? "line-clamp-3" : p\.title \? "line-clamp-1" : "line-clamp-2"\)/, "the text under a title is one line");
-  assert.match(post, /className="k-thumb h-14 shrink-0" data-thumb=\{p\.deliverable\.thumb\}>\s*<ImagePopout /, "the screenshot is a 56 px square beside the title, not a 220 px banner, and a tap pops it out (public PR #17)");
-  assert.match(post, /p\.deliverable\?\.thumb && !phone \? \(\s*<div className="k-media"/, "the web keeps the full-width shot");
-  assert.match(feed, /\[data-orch\]\[data-phone\] \[data-feed\] \.k-thumb \{ width: 56px; height: 56px;/);
-});
-
-test("the step bar shows on a phone only where it adds something: not when 'step N of M' already says it", () => {
-  assert.match(fn(src("app/feed.tsx"), "PostView"), /\{p\.status && !\(phone && p\.outcome\) \? <Steps steps=\{p\.status\.steps\} \/> : null\}/);
-});
-
-test("a phone's reply count is a 44 px target on the meta line, and the post opens on a tap instead of a lone Open row", () => {
-  const post = fn(src("app/feed.tsx"), "PostView");
-  assert.match(post, /phone \? "relative z-10 -mt-2 -mb-4 -mr-2 size-11 shrink-0/, "44 px, with negative margins so it adds no height to the line: 8 px up (inside the post's padding, never under the header row) and 16 px down, above the title so it still takes the tap");
-  assert.match(post, /const phoneRow = p\.deliverable\?\.state === "review" \|\| noLive \|\| \(p\.held && !!p\.line\);/, "the actions row stays only for review buttons and notes about the line");
-});
-
-test("the 'N new' notice never covers a post on a phone: it is a bar in the flow under the header row", () => {
-  const feed = src("app/feed.tsx");
-  assert.match(feed, /\{waiting > 0 && !touch \? \(\s*<div className="k-pill">/, "the floating pill is the web's only");
-  assert.match(feed, /\{header\}\s*\{\/\*[^*]*\*\/\}\s*\{touch && waiting > 0 && !body && view \? \(\s*<Button[\s\S]*?className="k-newbar h-11/, "right under the header row, before the list's scroller");
-  assert.match(feed, /\.k-newbar \{ display: flex; width: 100%; min-height: 44px;/, "a 44 px tap target");
-  assert.doesNotMatch(feed.match(/\.k-newbar \{[^}]*\}/)![0], /position: (sticky|absolute|fixed)/, "never over the content");
+test("the 'N new' notice never covers an alert on a phone: it is a bar in the flow under the header row", () => {
+  const alerts = src("app/alerts.tsx");
+  assert.match(alerts, /\{waiting > 0 && !touch \? \(\s*<div className="k-pill">/);
+  assert.match(alerts, /\{header\}\s*\{touch && waiting > 0 && view \? \(\s*<Button[\s\S]*?className="k-newbar h-11/);
+  assert.match(alerts, /\.k-newbar \{ display: flex; width: 100%; min-height: 44px;/);
+  assert.doesNotMatch(alerts.match(/\.k-newbar \{[^}]*\}/)![0], /position: (sticky|absolute|fixed)/);
 });
 
 test("a Needs you card says its question once on a phone", () => {
@@ -82,7 +57,7 @@ test("a deliverable on a phone opens closed: title, project, state, a small shot
   // only Delivered's own list starts closed: where a deliverable is already the opened item it must be whole, or a tap
   // in the feed would open the closed card again
   assert.equal(d.match(/<DeliverableCard [^>]*\bclosed\b/g)?.length, 1, "Delivered's narrow list only");
-  for (const f of ["app/feed.tsx", "app/scope.tsx"]) assert.doesNotMatch(src(f), /<DeliverableCard [^>]*\bclosed\b/, f);
+  assert.doesNotMatch(src("app/scope.tsx"), /<DeliverableCard [^>]*\bclosed\b/);
   const c = fn(d, "CompactCard");
   assert.match(c, /line-clamp-2 text-sm leading-5 font-semibold/, "the title, two lines at most");
   assert.match(c, /\{d\.project \?\? "No project"\} · <span data-compact-state=\{d\.state\}>/, "the project and its state stay visible (the lead's condition)");
@@ -112,11 +87,11 @@ test("Projects on a phone: the list comes first; the standing agents follow it, 
 });
 
 test("every new phone rule is scoped to bb's phone layout, so the web is unchanged", () => {
-  for (const f of ["app/feed.tsx", "app/projects.tsx"]) {
+  for (const f of ["app/alerts.tsx", "app/projects.tsx"]) {
     const s = src(f);
-    for (const sel of [".k-thumb", ".k-newbar", "[data-home-body]", "[data-earlier]", '[data-group="scoping"]', "[data-scope-row]", ".k-chip"]) {
+    for (const sel of [".k-newbar", "[data-earlier]", '[data-group="scoping"]', "[data-scope-row]", ".k-chip"]) {
       for (const m of s.matchAll(new RegExp(`^\\[data-orch\\][^{\\n]*${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^{\\n]*\\{`, "gm"))) assert.match(m[0], /\[data-phone\]/, `${f}: ${m[0]}`);
     }
   }
-  assert.match(src("app/feed.tsx"), /const touch = useTouchPhone\(\);/, "the feed's bar follows bb's touch phone, never the pane's width");
+  assert.match(src("app/alerts.tsx"), /const touch = useTouchPhone\(\);/);
 });

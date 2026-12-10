@@ -14,13 +14,25 @@ import { pr, seedBusy } from "./fixtures/busy-seed.ts";
 import { withinKinds } from "./fixtures/derived-sql.ts";
 
 const roots: string[] = [];
-after(() => {
+const cleanups: (() => Promise<void>)[] = [];
+after(async () => {
+  for (const close of cleanups.splice(0)) await close();
   for (const r of roots) rmSync(r, { recursive: true, force: true });
 });
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 const tick = () => new Promise<void>((r) => setTimeout(r, 2));
 const settle = (ms = 200) => new Promise<void>((r) => setTimeout(r, ms));
+const WAIT_BOUND_MS = 15_000;
+const withTimeout = <T>(p: Promise<T>, ms: number, what: string): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([
+    p,
+    new Promise<never>((_r, reject) => {
+      timer = setTimeout(() => reject(new Error(`${what} within ${ms} ms`)), ms);
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
 
 const readTables = (sql: string) => [...sql.replace(/\s+/g, " ").matchAll(/\b(?:FROM|JOIN)\s+([a-z_]+)/gi)].map((m) => m[1]!.toLowerCase());
 
@@ -91,11 +103,24 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown; githubLogin?: st
   const events = new Map<string, (p: any) => unknown>();
   const routes = new Map<string, (c: any) => Promise<any>>();
   const services = new Map<string, { start: (s: AbortSignal) => Promise<void> }>();
+  const disposers: (() => unknown)[] = [];
   const notices: unknown[] = [];
   const focusNotices: unknown[] = [];
   const tools = new Map<string, any>();
   const settingsChange: ((v: any) => void)[] = [];
   let settingsValues: any = {};
+  const stop = new AbortController();
+  let memoryRun: Promise<void> | null = null;
+  let closed = false;
+  const close = async () => {
+    if (closed) return;
+    closed = true;
+    stop.abort();
+    for (const d of disposers) await withTimeout(Promise.resolve().then(() => d()), 5_000, "dispose did not finish");
+    if (memoryRun) await withTimeout(memoryRun, 5_000, "memory service did not stop");
+    try { raw.close(); } catch {}
+  };
+  cleanups.push(close);
   const bb: any = new Proxy(
     {},
     {
@@ -119,6 +144,7 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown; githubLogin?: st
         if (k === "http") return { route: (m: string, p: string, f: (c: any) => Promise<any>) => routes.set(`${m} ${p}`, f), experimental_websocket: () => {} };
         if (k === "realtime") return { publish: (ch: string, p: unknown) => ch === "changed" ? notices.push(p) : ch === FOCUS_CHANNEL ? focusNotices.push(p) : undefined, subscribe: noop };
         if (k === "background") return { service: (n: string, s: { start: (s: AbortSignal) => Promise<void> }) => services.set(n, s) };
+        if (k === "onDispose") return (f: () => unknown) => void disposers.push(f);
         if (k === "hosts" && opts.hostCall) return { experimental_client: () => ({ call: async (method: string) => opts.hostCall!(method) }) };
         if (k === "sdk") return sdk;
         if (k === "agents") return new Proxy({ registerTool: (t: { name: string }) => void tools.set(t.name, t) }, { get: (a: any, n) => a[n] ?? noop });
@@ -128,25 +154,28 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown; githubLogin?: st
     },
   );
   await plugin(bb);
-  const stop = new AbortController();
   const announce = async () => {
-    void services.get("memory")!.start(stop.signal);
+    memoryRun = services.get("memory")!.start(stop.signal);
     await settle();
     events.get("thread.active")!({ thread: { id: "thr_busy_cos" } });
     await calm();
     await quiet();
     notices.length = 0;
   };
-  const calm = async () => {
+  const calm = async (maxMs = WAIT_BOUND_MS) => {
+    const deadline = performance.now() + maxMs;
     let n = -1;
     while (n !== sdkCalls.length) {
+      if (performance.now() > deadline) throw new Error(`calm() did not settle within ${maxMs} ms (${sdkCalls.length} sdk calls)`);
       n = sdkCalls.length;
       await settle(300);
     }
   };
-  const quiet = async () => {
+  const quiet = async (maxMs = WAIT_BOUND_MS) => {
+    const deadline = performance.now() + maxMs;
     let n = -1;
     while (n !== notices.length) {
+      if (performance.now() > deadline) throw new Error(`quiet() did not settle within ${maxMs} ms (${notices.length} notices)`);
       n = notices.length;
       await settle(400);
     }
@@ -168,7 +197,7 @@ async function host(opts: { batchInbox?: boolean; kv?: unknown; githubLogin?: st
     const r = await t.execute(rawArgs ? raw : t.parameters.parse(raw), { threadId });
     return { ok: !r.isError, text: r.content[0]!.text as string };
   };
-  return { raw, reads, sqls, seeded, seedEngine, seedNotice, sdkCalls, warnings, slowThreads, prompts, read, events, post, tool, notices, focusNotices, announce, quiet, calm, stop, settingsChange, settingsValues: () => settingsValues };
+  return { raw, reads, sqls, seeded, seedEngine, seedNotice, sdkCalls, warnings, slowThreads, prompts, read, events, post, tool, notices, focusNotices, announce, quiet, calm, stop, close, settingsChange, settingsValues: () => settingsValues };
 }
 
 const INPUTS: Record<ChangeRead, unknown> = {
@@ -185,18 +214,22 @@ const INPUTS: Record<ChangeRead, unknown> = {
   deliverableIndex: null,
   outputs: null,
   projectOrder: null,
+  projectOrderPref: null,
+  projectOrderPreviews: null,
   deliverableFolders: null,
   directHistory: { slug: "kite-app" },
   projectBook: { slug: "kite-app" },
   projectHistory: { slug: "kite-app" },
-  feedLeftOut: { since: 0 },
   feed: { cursor: null, filter: "all" },
   feedThread: null,
+  cosLine: { before: null },
   workBoard: { since: 0, project: null },
   boardSince: { since: 0, project: null },
-  boardShipped: { since: 0, project: null, zone: "UTC" },
+  boardShipped: { project: "demo" },
   viewPrefs: null,
   whatsLeft: { projects: ["kite-app"] },
+  profiles: null,
+  wakeRules: null,
 };
 
 const inputOf = (h: { raw: unknown }, m: ChangeRead) => {
@@ -205,8 +238,9 @@ const inputOf = (h: { raw: unknown }, m: ChangeRead) => {
   return m === "deliverable" ? { id } : { about: `deliverable:${id}`, before: null };
 };
 
-test("open card views survive a strict JSON round trip", async () => {
+test("open card views survive a strict JSON round trip", async (tc) => {
   const h = await host();
+  tc.after(() => h.close());
   for (const method of ["feed", "needsYou", "scope", "board"] as const) {
     const view = await h.read(method, INPUTS[method]);
     const json = JSON.stringify(view, (key, value) => {
@@ -215,11 +249,11 @@ test("open card views survive a strict JSON round trip", async () => {
     });
     assert.deepEqual(JSON.parse(json), view, method);
   }
-  h.stop.abort();
 });
 
-test("the answer endpoint requires the superseded ids from the owner's card", async () => {
+test("the answer endpoint requires the superseded ids from the owner's card", async (tc) => {
   const h = await host();
+  tc.after(() => h.close());
   const e = h.seedEngine;
   const lead = e.register("T-reports", "lead", "reports");
   const { cos } = h.seeded;
@@ -244,12 +278,12 @@ test("the answer endpoint requires the superseded ids from the owner's card", as
   assert.match(refused.error.message, /refresh to see which rules this replaces/);
   await h.post(WRITES.answer, cardAnswer(poll, "1", null, "phone"));
   assert.ok(e.rules().find((r) => r.id === old.id)?.revokedAt);
-  h.stop.abort();
 });
 
 for (const batchInbox of [false, true])
-test(`every read reads only the tables its READS entry declares${batchInbox ? " (batched inbox on)" : ""}`, async () => {
+test(`every read reads only the tables its READS entry declares${batchInbox ? " (batched inbox on)" : ""}`, async (tc) => {
   const h = await host({ batchInbox, kv: { get: async () => ({ focus: ["kite-app"], looks: { "kite-app": { since: 0, seen: 0, shownAt: 0 } } }) } });
+  tc.after(() => h.close());
   const missing: string[] = [];
   for (const m of Object.keys(READS) as ChangeRead[]) {
     const declared = READS[m];
@@ -266,14 +300,14 @@ test(`every read reads only the tables its READS entry declares${batchInbox ? " 
       else for (const q of h.sqls) if (readTables(q).includes(t) && !withinKinds(q, kinds)) missing.push(`${m} reads ${t} beyond ${kinds.join(", ")}: ${q.slice(0, 120)}`);
     }
   }
-  h.stop.abort();
   assert.deepEqual(missing, [], "add each to change-notice.ts READS, or the screen misses that change");
 });
 
 const shownOf = (h: Awaited<ReturnType<typeof host>>, m: ChangeRead) => h.read(m, inputOf(h, m)).then((o) => JSON.stringify(o, (k, v) => (k === "now" || k === "presets" ? undefined : v)));
 
-test("a read whose answer shows a thread's status declares STATUS, or LIVE when it shows only archived or not", async () => {
+test("a read whose answer shows a thread's status declares STATUS, or LIVE when it shows only archived or not", async (tc) => {
   const h = await host();
+  tc.after(() => h.close());
   const { cos, leads, threads } = h.seeded;
   const who = [cos, leads[0]!, ...threads.filter((t) => t.project === "kite-app")];
   const steps: [string, boolean][] = [["active", false], ["error", false], ["idle", false], ["active", false], ["stopped", false], ["active", false], ["idle", false]];
@@ -297,12 +331,14 @@ test("a read whose answer shows a thread's status declares STATUS, or LIVE when 
       before = now;
     }
   }
-  h.stop.abort();
   assert.deepEqual(undeclared, [], "these show a status: declare STATUS (or LIVE) in change-notice.ts READS");
 });
 
-test("a second agents read asks bb nothing; bb's news of one thread re-reads only that thread", async () => {
+test("a second agents read asks bb nothing; bb's news of one thread re-reads only that thread", async (tc) => {
+  // Freeze Date before host() so ReadCache's 5 s TTL doesn't expire across 7 calm() waits under CPU load.
+  tc.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const h = await host();
+  tc.after(() => h.close());
   await h.announce();
   await h.calm();
   h.sdkCalls.length = 0;
@@ -326,11 +362,12 @@ test("a second agents read asks bb nothing; bb's news of one thread re-reads onl
   const left = (await h.read("agents")) as { threadId: string }[];
   assert.ok(!left.some((a) => a.threadId === t));
   assert.deepEqual(h.sdkCalls, []);
-  h.stop.abort();
 });
 
-test("a new prompt shows on Needs you at once, and the owner's answer takes it off at once", async () => {
+test("a new prompt shows on Needs you at once, and the owner's answer takes it off at once", async (tc) => {
+  tc.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const h = await host();
+  tc.after(() => h.close());
   const t = h.seeded.threads[5]!.threadId;
   await h.read("needsYou", { zone: "UTC" });
   h.sdkCalls.length = 0;
@@ -344,12 +381,12 @@ test("a new prompt shows on Needs you at once, and the owner's answer takes it o
   assert.deepEqual(shown.map((i) => i.id), ["ix-1"]);
   await h.post(WRITES.interactionAnswer, { threadId: t, interactionId: "ix-1", answers: { q1: { selected: ["a"] } } });
   assert.deepEqual(((await h.read("needsYou", { zone: "UTC" })) as { interactions: unknown[] }).interactions, []);
-  h.stop.abort();
 });
 
 for (const read of ["needsYou", "needsYouCount"])
-test(`a lead's prompt answered in bb leaves the feed when ${read} refreshes`, async () => {
+test(`a lead's prompt answered in bb leaves the feed when ${read} refreshes`, async (tc) => {
   const h = await host();
+  tc.after(() => h.close());
   await h.announce();
   const lead = h.seeded.leads[1]!.threadId;
   const ask = { id: "ix-feed", status: "pending", kind: "prompt", createdAt: Date.now(), payload: { kind: "prompt" } };
@@ -363,8 +400,7 @@ test(`a lead's prompt answered in bb leaves the feed when ${read} refreshes`, as
   await h.events.get("thread.active")!({ thread: { id: lead } });
   await h.calm();
   await h.quiet();
-  const flip = h.notices.at(-1) as { tables: string[] };
-  assert.ok(touches(flip, "needsYou") && !touches(flip, "feed"), JSON.stringify(flip));
+  assert.ok(h.notices.some((n) => touches(n, "needsYou")) && !h.notices.some((n) => touches(n, "feed")), JSON.stringify(h.notices));
   h.notices.length = 0;
   await h.read(read, read === "needsYou" ? { zone: "UTC" } : null);
   await h.quiet();
@@ -374,11 +410,12 @@ test(`a lead's prompt answered in bb leaves the feed when ${read} refreshes`, as
   await h.read(read, read === "needsYou" ? { zone: "UTC" } : null);
   await h.quiet();
   assert.deepEqual(h.notices, []);
-  h.stop.abort();
 });
 
-test("concurrent reads of the same RPC wait on one computation: one batched bb call", async () => {
+test("concurrent reads of the same RPC wait on one computation: one batched bb call", async (tc) => {
+  tc.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const h = await host();
+  tc.after(() => h.close());
   const [a, b, c] = await Promise.all([h.read("agents"), h.read("agents"), h.read("agents")]);
   assert.deepEqual(a, b);
   assert.deepEqual(b, c);
@@ -386,13 +423,13 @@ test("concurrent reads of the same RPC wait on one computation: one batched bb c
   h.sdkCalls.length = 0;
   await Promise.all([h.read("needsYou", { zone: "UTC" }), h.read("needsYou", { zone: "UTC" })]);
   assert.deepEqual(h.sdkCalls, []);
-  h.stop.abort();
 });
 
 const touched = (n: unknown) => (Object.keys(READS) as ChangeRead[]).filter((m) => touches(n, m));
 
-test("the notice after each change refetches the reads that show it, and not the others", async () => {
+test("the notice after each change refetches the reads that show it, and not the others", async (tc) => {
   const h = await host();
+  tc.after(() => h.close());
   await h.announce();
   const last = () => h.notices.at(-1) as { tables: string[] | null };
   const t = h.seeded.threads[7]!;
@@ -404,59 +441,65 @@ test("the notice after each change refetches the reads that show it, and not the
   for (const m of ["board", "projects", "agents", "scope", "projectHistory", "needsYou"] as ChangeRead[]) assert.ok(touches(last(), m), `${m} shows a status`);
   for (const m of ["deliverables", "config", "projectOrder", "feed", "directHistory"] as ChangeRead[]) assert.ok(!touches(last(), m), `${m} shows no status`);
 
+  h.notices.length = 0;
   await h.events.get("thread.idle")!({ thread: { id: t.threadId }, lastAssistantText: "Made-up: done" });
+  await h.calm();
   await h.quiet();
-  assert.ok(touches(last(), "feedLeftOut") && !touches(last(), "feed"), `mail between agents: the Feed's count, not its list: ${JSON.stringify(last())}`);
-  assert.ok(last().tables!.includes("items") && !touches(last(), "deliverables") && !touches(last(), "deliverable"), `mail that is no next move leaves Delivered: ${JSON.stringify(last())}`);
-  assert.ok(!touches(last(), "config"));
+  assert.ok(!h.notices.some((n) => touches(n, "feed") || touches(n, "cosLine")), `mail between agents leaves alerts and CoS replies alone: ${JSON.stringify(h.notices)}`);
+  assert.ok(h.notices.some((n: any) => Array.isArray(n.tables) && n.tables.includes("items")) && !h.notices.some((n) => touches(n, "deliverables") || touches(n, "deliverable")), `mail that is no next move leaves Delivered: ${JSON.stringify(h.notices)}`);
+  assert.ok(!h.notices.some((n) => touches(n, "config")));
 
   const card = h.seeded.open[0]!;
   h.notices.length = 0;
   await h.post(WRITES.answer, { id: card.id, rev: card.rev, option: card.ask!.options[0]!.id, text: null, via: "desktop" });
+  await h.calm();
   await h.quiet();
-  assert.ok(touches(last(), "needsYou") && touches(last(), "feed") && touches(last(), "board"), JSON.stringify(last()));
+  assert.ok(h.notices.some((n) => touches(n, "needsYou")) && h.notices.some((n) => touches(n, "feed")) && h.notices.some((n) => touches(n, "board")), JSON.stringify(h.notices));
   assert.ok(h.notices.every((n: any) => Array.isArray(n.tables)), JSON.stringify(h.notices));
-  assert.ok(!touches(last(), "config") && !touches(last(), "projectOrder"), JSON.stringify(h.notices));
+  assert.ok(!h.notices.some((n) => touches(n, "config")), JSON.stringify(h.notices));
   const open = ((await h.read("needsYou", { zone: "UTC" })) as { cards: { id: string }[] }).cards.map((c) => c.id);
   assert.ok(!open.includes(card.id), "answered: off Needs you");
 
   const d = h.seeded.delivered[0]!;
   h.notices.length = 0;
   await h.post(WRITES.approve, { id: d.id, rev: d.rev, note: null, next: "Made-up: send it to the team" });
+  await h.calm();
   await h.quiet();
-  assert.ok(touches(last(), "deliverables"), JSON.stringify(last()));
+  assert.ok(h.notices.some((n) => touches(n, "deliverables")), JSON.stringify(h.notices));
   assert.ok(h.notices.every((n: any) => Array.isArray(n.tables) && !n.tables.includes("*")), JSON.stringify(h.notices));
   type Next = { next: { item: string; state: string; note: string | null } };
   const move = ((await h.read("deliverable", { id: d.id })) as Next).next;
   assert.equal(move.state, "open");
   h.notices.length = 0;
   assert.ok((await h.tool("orch_ack", { id: move.item, outcome: "done", note: "Made-up: sent" }, h.seeded.leads[0]!.threadId)).ok);
+  await h.calm();
   await h.quiet();
   assert.ok(h.notices.some((n) => touches(n, "deliverables")) && h.notices.some((n) => touches(n, "deliverable")), `the lead's ack of a next move: ${JSON.stringify(h.notices)}`);
   assert.deepEqual(((await h.read("deliverable", { id: d.id })) as Next).next.note, "Made-up: sent", "Delivered shows the move's outcome");
 
   h.notices.length = 0;
   await h.events.get("interaction.pending")!({ thread: { id: t.threadId }, interaction: { id: "ix-2" } });
+  await h.calm();
   await h.quiet();
-  assert.ok(last().tables!.includes(BB));
-  assert.ok(touches(last(), "needsYou") && touches(last(), "feed") && !touches(last(), "config"));
+  assert.ok(h.notices.some((n: any) => Array.isArray(n.tables) && n.tables.includes(BB)), JSON.stringify(h.notices));
+  assert.ok(h.notices.some((n) => touches(n, "needsYou")) && h.notices.some((n) => touches(n, "feed")) && !h.notices.some((n) => touches(n, "config")));
 
   h.notices.length = 0;
   for (const f of h.settingsChange) f({ ...h.settingsValues(), cosTitle: "Made-up title" });
-  await settle();
+  await h.quiet();
   assert.equal(last().tables, null);
   assert.deepEqual(touched(last()), Object.keys(READS));
-  h.stop.abort();
 });
 
 test("the since lens refetches on a move and on a PR linked to a task, and not on a thread's status or a rule", async (tc) => {
   const h = await host();
-  tc.after(() => h.stop.abort());
+  tc.after(() => h.close());
   await h.announce();
   const board = (await h.read("workBoard", INPUTS.workBoard)) as { projects: { tasks: { id: string; column: string; state: string }[] }[] };
   const t = board.projects.flatMap((p) => p.tasks).find((x) => x.state === "open" && x.column !== "blocked")!;
   h.notices.length = 0;
   await h.post(WRITES.boardMove, { task: t.id, to: "blocked" });
+  await h.calm();
   await h.quiet();
   assert.ok(h.notices.some((n) => touches(n, "boardSince")), JSON.stringify(h.notices));
   const st = (await h.read("boardSince", INPUTS.boardSince)) as { moved: Record<string, { to: string }> };
@@ -471,16 +514,16 @@ test("the since lens refetches on a move and on a PR linked to a task, and not o
 
 test("a card moved on the work board refetches the board; a write it doesn't show leaves the board alone", async (tc) => {
   const h = await host();
-  tc.after(() => h.stop.abort());
+  tc.after(() => h.close());
   await h.announce();
-  const last = () => h.notices.at(-1) as { tables: string[] | null };
   const board = (await h.read("workBoard", INPUTS.workBoard)) as { projects: { tasks: { id: string; column: string; state: string }[] }[] };
   const t = board.projects.flatMap((p) => p.tasks).find((x) => x.state === "open" && x.column !== "blocked")!;
   h.notices.length = 0;
   await h.post(WRITES.boardMove, { task: t.id, to: "blocked" });
+  await h.calm();
   await h.quiet();
   assert.ok(h.notices.some((n: any) => Array.isArray(n.tables) && n.tables.includes("tasks")), JSON.stringify(h.notices));
-  assert.ok(touches(last(), "workBoard"), JSON.stringify(last()));
+  assert.ok(h.notices.some((n) => touches(n, "workBoard")), JSON.stringify(h.notices));
   const moved = ((await h.read("workBoard", INPUTS.workBoard)) as typeof board).projects.flatMap((p) => p.tasks).find((x) => x.id === t.id)!;
   assert.equal(moved.column, "blocked", "the refetched board shows the move");
   h.notices.length = 0;
@@ -493,7 +536,7 @@ test("a card moved on the work board refetches the board; a write it doesn't sho
 
 test("each CoS tidy refetches the work board and its since lens; a write neither shows leaves both alone", async (tc) => {
   const h = await host();
-  tc.after(() => h.stop.abort());
+  tc.after(() => h.close());
   await h.announce();
   const th = h.seeded.threads[0]!;
   const project = th.project!;
@@ -528,7 +571,7 @@ test("each CoS tidy refetches the work board and its since lens; a write neither
 
 test("each change's notice touches every read whose answer it changed", async (tc) => {
   const h = await host();
-  tc.after(() => h.stop.abort());
+  tc.after(() => h.close());
   await h.announce();
   const reads = (Object.keys(READS) as ChangeRead[]).filter((m) => READS[m]);
   const since = Date.now() - 1_000;
@@ -594,21 +637,30 @@ test("each change's notice touches every read whose answer it changed", async (t
   assert.ok((await change("the lead acks the next move", () => h.seedEngine.ack(h.seeded.leads[1]!, item, "done", "Made-up: handed over"))).includes("deliverables"), "Delivered shows the outcome");
   await change("mail to a lead", () => h.seedEngine.send(cos, leads[1]!.address, "Made-up note", null));
   assert.ok((await change("an output recorded", () => h.seedEngine.addOutput(leads[1]!, { title: "Made-up link output", kind: "link", url: "https://example.test/made-up" }, { roots: [], hostId: null }))).includes("outputs"), "Files lists it");
-  h.stop.abort();
   assert.deepEqual(missed, [], "add the table each names to that read's change-notice.ts READS entry");
 });
 
-test("a read slower than 500 ms logs one line, with the event loop's delay", async () => {
+test("a read slower than 500 ms logs one line, with the event loop's delay", async (tc) => {
   const h = await host();
+  tc.after(() => h.close());
   await h.announce();
-  await h.read("agents");
-  assert.deepEqual(h.warnings.filter((w) => w.startsWith("slow read")), [], "a fast read logs nothing");
+  let fastChecked = false;
+  for (let i = 0; i < 5 && !fastChecked; i++) {
+    h.warnings.length = 0;
+    const t0 = performance.now();
+    await h.read("agents");
+    if (performance.now() - t0 < 450) {
+      assert.deepEqual(h.warnings.filter((w) => w.startsWith("slow read")), [], "a fast read logs nothing");
+      fastChecked = true;
+    }
+  }
+  assert.ok(fastChecked, "a cached agents read finishes under 450 ms");
+  h.warnings.length = 0;
   const t = h.seeded.threads[4]!.threadId;
   h.slowThreads.add(t);
   await h.events.get("thread.active")!({ thread: { id: t } });
   await h.read("agents");
   const slow = h.warnings.filter((w) => w.startsWith("slow read"));
-  h.stop.abort();
   assert.equal(slow.length, 1, JSON.stringify(slow));
   assert.match(slow[0]!, /^slow read agents: \d+ ms \(event loop delay since the last slow read: p99 \d+ ms, max \d+ ms\)$/);
 });
@@ -619,46 +671,42 @@ test("which change refetches which read", () => {
   assert.deepEqual(touched({ tables: null }), Object.keys(READS));
   assert.deepEqual(touched({ tables: [] }), ["projectBook"], "Delivered's file lists read again on each opening, not on every notice");
   assert.deepEqual(touched({ tables: ["outputs"] }), reads("outputs"));
-  assert.deepEqual(touched({ tables: [STATUS] }), reads("needsYou", "board", "projects", "agents", "projectAgents", "scope", "projectHistory", "workBoard", "whatsLeft"));
-  assert.deepEqual(touched({ tables: ["deliverables"] }), reads("projects", "scope", "deliverables", "deliverable", "deliverableIndex", "deliverableFolders", "feed", "feedThread", "workBoard", "boardSince", "boardShipped"));
-  assert.deepEqual(touched({ tables: ["decisions"] }), reads("needsYou", "board", "projects", "scope", "projectHistory", "feed", "feedThread", "workBoard", "boardSince", "whatsLeft"), "an owner card on a PR is its wait");
+  assert.deepEqual(touched({ tables: [STATUS] }), reads("needsYou", "board", "projects", "agents", "projectAgents", "scope", "projectOrderPreviews", "projectHistory", "workBoard", "whatsLeft"));
+  assert.deepEqual(touched({ tables: ["deliverables"] }), reads("projects", "scope", "deliverables", "deliverable", "deliverableIndex", "projectOrder", "projectOrderPreviews", "deliverableFolders", "feed", "feedThread", "cosLine", "workBoard", "boardSince", "boardShipped"));
+  assert.deepEqual(touched({ tables: ["decisions"] }), reads("needsYou", "board", "projects", "scope", "projectOrder", "projectOrderPreviews", "projectHistory", "feed", "feedThread", "cosLine", "workBoard", "boardSince", "whatsLeft"), "an owner card on a PR is its wait");
   assert.deepEqual(touched({ tables: [BB] }), reads("needsYou", "agents", "projectAgents", "scope", "feed"));
-  assert.deepEqual(touched({ tables: ["items"] }), reads("board", "projects", "directHistory", "projectHistory", "feedLeftOut"), "mail: Delivered only on a next move's, the Feed's list only on the owner's");
-  assert.deepEqual(touched({ tables: ["inbox_entries"] }), reads());
+  assert.deepEqual(touched({ tables: ["items"] }), reads("board", "projects", "directHistory", "projectHistory"), "mail: Delivered only on a next move's, alerts and CoS replies only on owner mail");
+  assert.deepEqual(touched({ tables: ["inbox_entries"] }), reads("projects", "projectHistory"));
   assert.deepEqual(touched({ tables: [NEXT_MOVES] }), reads("deliverables", "deliverable"));
-  assert.deepEqual(touched({ tables: [OWNER_MAIL] }), reads("feed", "feedThread"), "an open conversation shows the owner's mail too");
+  assert.deepEqual(touched({ tables: [OWNER_MAIL] }), reads("feed", "feedThread", "cosLine"), "an open conversation shows the owner's mail too");
   assert.deepEqual(touched({ tables: ["prs"] }), reads("needsYou", "board", "projects", "projectAgents", "scope", "deliverables", "deliverable", "projectHistory", "workBoard", "boardSince", "boardShipped", "whatsLeft"));
   assert.deepEqual(touched({ tables: ["xp"] }), reads("board", "projects", "agents", "projectAgents"), "Delivered shows a lead's persona, which no XP changes");
   assert.deepEqual(touched({ tables: ["pr_readings"] }), reads("board", "workBoard", "boardSince", "boardShipped", "whatsLeft"), "a PR read merged can ship a card off the board, and its count with it, and moves it to What's left's merged line");
   assert.deepEqual(touched({ tables: ["tasks", "task_moves"] }), reads("plans", "workBoard", "boardSince", "boardShipped", "whatsLeft"), "a task's column moves its project's plan, not the whole Projects read");
   assert.deepEqual(touched({ tables: ["task_prs", "task_pr_owners"] }), reads("workBoard", "boardSince", "boardShipped", "whatsLeft"));
   assert.deepEqual(touched({ tables: ["task_moves"] }), reads("boardSince", "boardShipped"));
-  assert.deepEqual(touched({ tables: [STATUS, LIVE] }), reads("needsYou", "board", "projects", "agents", "projectAgents", "scope", "deliverables", "deliverable", "projectHistory", "feed", "feedThread", "workBoard", "whatsLeft"));
+  assert.deepEqual(touched({ tables: [STATUS, LIVE] }), reads("needsYou", "board", "projects", "agents", "projectAgents", "scope", "deliverables", "deliverable", "projectOrderPreviews", "projectHistory", "feed", "feedThread", "cosLine", "workBoard", "whatsLeft"));
 });
 
-test("mail between agents moves the Feed's count and leaves its list; the owner's mail, its answer and its receipt refetch the list", async (tc) => {
+test("mail between agents leaves the alerts list and CoS replies alone; the owner's mail, its answer and its receipt refetch them", async (tc) => {
   const h = await host({ batchInbox: true });
-  tc.after(() => h.stop.abort());
+  tc.after(() => h.close());
   await h.announce();
   const lead = h.seeded.leads[0]!;
   const thread = h.seeded.threads[0]!;
   type Page = { leftOutSince: number; posts: { key: string; self: { id: string; state: string | null } | null; thread: { who: string; text: string }[] }[] };
   const page = async () => (await h.read("feed", INPUTS.feed)) as Page;
-  const { leftOutSince } = await page();
-  const count = async () => (await h.read("feedLeftOut", { since: leftOutSince })) as number;
   const list = async () => JSON.stringify((await page()).posts);
   const settled = async () => {
     await h.calm();
     await h.quiet();
   };
-  const before = { count: await count(), list: await list() };
+  const before = { list: await list() };
 
   h.notices.length = 0;
   assert.ok((await h.tool("orch_send", { to: lead.address, text: "Made-up progress note" }, thread.threadId)).ok);
   await settled();
-  assert.ok(h.notices.some((n) => touches(n, "feedLeftOut")), `the count refetches: ${JSON.stringify(h.notices)}`);
-  assert.ok(!h.notices.some((n) => touches(n, "feed")), `the list doesn't: ${JSON.stringify(h.notices)}`);
-  assert.ok((await count()) > before.count, "the count moved");
+  assert.ok(!h.notices.some((n) => touches(n, "feed") || touches(n, "cosLine")), `neither list moves: ${JSON.stringify(h.notices)}`);
   assert.equal(await list(), before.list, "the list shows nothing new");
 
   h.notices.length = 0;
@@ -723,7 +771,7 @@ test("the viewer's pick of Board and a board's folds are kept by the plugin and 
     assert.deepEqual(await first.post(WRITES.viewPref, { board: "kite-app", folded: ["planned", "shipped"] }), { ok: true, result: { rev: 3 } });
     assert.deepEqual(await first.read("viewPrefs"), { projectsView: "board", boardFolds: { "-": [], "kite-app": ["planned", "shipped"] }, focus: [], rev: 3 });
   } finally {
-    first.stop.abort();
+    await first.close();
   }
   const again = await host({ kv });
   try {
@@ -735,7 +783,7 @@ test("the viewer's pick of Board and a board's folds are kept by the plugin and 
     kept.set("viewPrefs", "junk");
     assert.deepEqual(await again.read("viewPrefs"), { projectsView: null, boardFolds: {}, focus: [], rev: 0 }, "something unreadable is no choice, never an error");
   } finally {
-    again.stop.abort();
+    await again.close();
   }
 });
 
@@ -758,7 +806,7 @@ test("the board's Group by and its open lane are kept per person beside the fold
     const junk = (await h.read("viewPrefs")) as ViewPrefs;
     assert.deepEqual([junk.boardGroup, junk.boardLanes, junk.boardFolds], [undefined, undefined, { "-": ["shipped"] }], "an unreadable choice is none, the rest stands");
   } finally {
-    h.stop.abort();
+    await h.close();
   }
 });
 
@@ -796,7 +844,7 @@ test("saves of different choices at once all survive: the pick, and two boards' 
     assert.deepEqual(next.status === "fulfilled" && next.value, { ok: true, result: { rev: 4 } }, "a failed save takes no revision");
     assert.deepEqual(await h.read("viewPrefs"), { projectsView: "board", boardFolds: { "-": [], "kite-app": ["blocked"] }, focus: [], rev: 4 });
   } finally {
-    h.stop.abort();
+    await h.close();
   }
 });
 
@@ -828,7 +876,7 @@ test("the server persists per-project looks, ignores legacy client times and rep
     await first.post(WRITES.viewPref, { focusPick: { slug: "kite-app", selected: true } });
     assert.equal(looks()["kite-app"]?.since, 10_060_000);
   } finally {
-    first.stop.abort();
+    await first.close();
   }
   const stored = kept.get("viewPrefs") as { looks: ReturnType<typeof looks> };
   stored.looks["pine-api"] = { since: 80_000_000, seen: 90_000_000, shownAt: 90_000_000, version: 0 };
@@ -837,7 +885,7 @@ test("the server persists per-project looks, ignores legacy client times and rep
     assert.deepEqual(await again.read("viewPrefs"), { projectsView: "left", boardFolds: { "-": ["shipped"] }, focus: ["pine-api", "kite-app"], rev: 12 });
     assert.deepEqual(looks()["pine-api"], { since: Date.now(), seen: Date.now(), shownAt: Date.now(), version: 1 });
   } finally {
-    again.stop.abort();
+    await again.close();
   }
 });
 
@@ -845,7 +893,7 @@ test("the server persists per-project looks, ignores legacy client times and rep
 test("an Unfiled PR refreshes on holder stop and resume", async (t) => {
   const kv = { get: async () => ({ focus: ["kite-app"], looks: { "kite-app": { since: 0, seen: 0, shownAt: 0 } } }) };
   const h = await host({ kv });
-  t.after(() => h.stop.abort());
+  t.after(() => h.close());
   const e = h.seedEngine;
   const agent = e.register("thr_unfiled", "thread", "kite-app", h.seeded.leads[0]!.threadId);
   e.setEnvironment(agent.threadId, "env-unfiled");
@@ -863,7 +911,7 @@ test("an Unfiled PR refreshes on holder stop and resume", async (t) => {
 test("a stale picker adds just its selected project and publishes the current focus", async (t) => {
   const kept = new Map<string, unknown>([["viewPrefs", { focus: ["kite-app", "pine-api"] }]]);
   const h = await host({ kv: { get: async (k: string) => kept.get(k), set: async (k: string, v: unknown) => { kept.set(k, v); } } });
-  t.after(() => h.stop.abort());
+  t.after(() => h.close());
   assert.deepEqual((await h.read("viewPrefs") as ViewPrefs).focus, ["kite-app", "pine-api"]);
   await Promise.all([
     h.post(WRITES.viewPref, { focusPick: { slug: "pine-api", selected: false } }),
@@ -878,7 +926,7 @@ test("archiving frees a saved focus slot and keeps that project's last look", as
   const old = { since: 1, seen: 2, shownAt: 3 };
   const kept = new Map<string, any>([["viewPrefs", { focus: ["kite-app", ...focus], looks: { "kite-app": old } }]]);
   const h = await host({ kv: { get: async (k: string) => kept.get(k), set: async (k: string, v: unknown) => { kept.set(k, v); } } });
-  t.after(() => h.stop.abort());
+  t.after(() => h.close());
   for (const slug of focus) h.seedEngine.register(`lead-${slug}`, "lead", slug);
   await h.post(WRITES.viewPref, { focusPick: { slug: "pine-api", selected: true } });
   assert.equal((await h.read("viewPrefs") as ViewPrefs).focus.length, FOCUS_MAX);
@@ -901,7 +949,7 @@ test("an ineligible focus makes zero GitHub calls", async (t) => {
     calls.push(method);
     return { prs: [], more: false };
   } });
-  t.after(() => h.stop.abort());
+  t.after(() => h.close());
   const e = h.seedEngine;
   const agent = e.register("thr_unfiled", "thread", "kite-app", h.seeded.leads[0]!.threadId);
   e.setEnvironment(agent.threadId, "env-unfiled");
@@ -914,6 +962,7 @@ test("an ineligible focus makes zero GitHub calls", async (t) => {
   await h.read("openPrs", null);
   await new Promise((resolve) => setImmediate(resolve));
   assert.deepEqual(calls, ["prs.open"]);
+  await h.calm();
 });
 
 
@@ -922,7 +971,7 @@ test("a snapshot opened just before the visit cutoff can finish painting just af
   const look = { since: 7_000_000, seen: 8_000_000, shownAt: Date.now() - 30 * 60_000 + 1000 };
   const kept = new Map<string, any>([["viewPrefs", { focus: ["kite-app"], looks: { "kite-app": look } }]]);
   const h = await host({ kv: { get: async (k: string) => kept.get(k), set: async (k: string, v: unknown) => { kept.set(k, v); } } });
-  t.after(() => h.stop.abort());
+  t.after(() => h.close());
   const snapshot = (await h.read("whatsLeft", INPUTS.whatsLeft)) as WhatsLeft;
   t.mock.timers.tick(2000);
   const afterCutoff = await h.read("whatsLeft", INPUTS.whatsLeft) as WhatsLeft;
@@ -936,7 +985,7 @@ test("clock repair invalidates a receipt even when the cutoff stays the same", a
   const look = { since: 9_000_000, seen: 9_100_000, shownAt: 9_500_000, version: 0 };
   const kept = new Map<string, any>([["viewPrefs", { focus: ["kite-app"], looks: { "kite-app": look } }]]);
   const h = await host({ kv: { get: async (k: string) => kept.get(k), set: async (k: string, v: unknown) => { kept.set(k, v); } } });
-  t.after(() => h.stop.abort());
+  t.after(() => h.close());
   const snapshot = await h.read("whatsLeft", INPUTS.whatsLeft) as WhatsLeft;
   t.mock.timers.setTime(9_250_000);
   await h.read("viewPrefs");
@@ -981,7 +1030,7 @@ test("My actions stays on Needs You through owner acceptance, agent takeover and
     assert.equal(done.actions![0]!.state, "done");
     assert.equal(done.actions![0]!.note, "Sample file verified");
   } finally {
-    h.stop.abort();
+    await h.close();
   }
 });
 
@@ -1011,13 +1060,13 @@ test("orch_status preserves a legacy owner request while publishing new steps", 
     assert.match(refused.text, /another-review.*manual/);
     assert.equal(h.seedEngine.leadStatus(lead.project!)?.steps[0]?.title, "Check the preview");
   } finally {
-    h.stop.abort();
+    await h.close();
   }
 });
 
 test("both owner request tools accept human steps from old schemas and persist the category", async (t) => {
   const h = await host();
-  t.after(() => h.stop.abort());
+  t.after(() => h.close());
   const lead = h.seeded.leads[0]!.threadId;
   const shell = { host: "sample-machine", undo: "Restore the previous setting" };
   const command = { kind: "command", ...shell, command: "example install" };
@@ -1046,7 +1095,7 @@ test("both owner request tools accept human steps from old schemas and persist t
 
 test("both request tools refuse review destinations, unclassified work and empty actions", async (t) => {
   const h = await host();
-  t.after(() => h.stop.abort());
+  t.after(() => h.close());
   const lead = h.seeded.leads[0]!.threadId;
   const pr = "https://github.com/example/repo/pull/1";
   const link = { kind: "link", url: pr };
@@ -1083,7 +1132,7 @@ test("both request tools refuse review destinations, unclassified work and empty
 
 test("a legacy ack and an owner dismissal retire the current recheck through their public routes", async (t) => {
   const h = await host();
-  t.after(() => h.stop.abort());
+  t.after(() => h.close());
   const lead = h.seeded.leads[0]!;
   const request = { key: "permission", title: "Grant preview access", manual: "An owner must grant the permission", human_only: "owner_permission", due_at: '"2020-01-01T00:00:00Z"' };
   const status = await h.tool("orch_status", { owner_actions: JSON.stringify([request]) }, lead.threadId, true);
@@ -1113,8 +1162,9 @@ test("a legacy ack and an owner dismissal retire the current recheck through the
 
 // A lead status is stored JSON a lead (or an old version) wrote; one damaged row must not take Projects or the board down
 // for every other project. Every reader treats it as no status.
-test("a damaged lead status reads as no status, and the healthy projects beside it still show on every read", async () => {
+test("a damaged lead status reads as no status, and the healthy projects beside it still show on every read", async (tc) => {
   const h = await host();
+  tc.after(() => h.close());
   const raw = h.raw as unknown as DatabaseSync;
   const set = raw.prepare(`UPDATE lead_status SET json = ? WHERE project = ?`);
   set.run(`{"goal":"Half wri`, "fjord-mobile");
@@ -1140,5 +1190,4 @@ test("a damaged lead status reads as no status, and the healthy projects beside 
   const kite = board.projects.find((p) => p.slug === "kite-app")!;
   assert.ok(kite.tasks.some((t) => t.step !== null), "the healthy project's tasks keep their steps on the board");
   assert.ok(board.projects.some((p) => p.slug === "fjord-mobile"), "the damaged project's tasks still show, without steps");
-  h.stop.abort();
 });

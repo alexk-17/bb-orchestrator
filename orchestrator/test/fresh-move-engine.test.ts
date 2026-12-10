@@ -43,7 +43,7 @@ const wokeAt = (woke: { threadId: string; text: string }[], threadId: string, te
 test("the successor takes the lead's address and its unread mail; the next wake reaches the new thread, never the old", async () => {
   const s = setup();
   s.queue.push("q-1");
-  s.e.send(s.cos, s.lead.address, "unread before the move", null);
+  s.e.send(s.cos, s.lead.address, "unread before the move", null, null, { severity: "ACTION" });
   await s.tick();
   assert.ok(wokeAt(s.woke, "T-lead", "unread before the move"), "a wake bb holds queued on the old thread");
   s.woke.length = 0;
@@ -94,7 +94,7 @@ test("a child's report and question reach the successor's thread; an answer to a
 
 test("a stuck-inbox card raised by the old CoS thread's re-armed wake is withdrawn once the successor's wake is healthy, and the episode ends when it reads", async () => {
   const s = setup();
-  s.e.send(s.lead, "cos", "for the CoS", null);
+  s.e.send(s.lead, "cos", "for the CoS", null, null, { severity: "ACTION" });
   await s.tick();
   s.db.prepare(`INSERT INTO inbox_wake_rearms (recipient, thread_id, at) VALUES ('cos', 'T-cos', ?)`).run(s.clock.t);
   s.clock.t += 61_000;
@@ -172,7 +172,7 @@ test("the CoS's successor owes the open cards and gets its mail; the old CoS is 
   assert.match(s.e.inbox(cos2).text, new RegExp(d.id), "the successor's recovery view lists the card to triage");
   s.e.triageAskPerson(cos2, d.id, { question: "Merge it?", options: [{ label: "Yes" }, { label: "No" }], allowText: false });
   assert.equal(s.e.decision(d.id)!.state, "asked", "and it can triage it");
-  s.e.send(s.lead, "cos", "after the move", null);
+  s.e.send(s.lead, "cos", "after the move", null, null, { severity: "ACTION" });
   await s.tick();
   assert.ok(wokeAt(s.woke, "T-cos2", "after the move"));
   assert.ok(!s.woke.some((w) => w.threadId === "T-cos" && w.text.includes("after the move")));
@@ -250,7 +250,7 @@ test("a cleanup pass clears only the failures it took at its start: the same fai
 
 test("while a move takes the lead over, no flush wakes its old thread; the mail waits for the successor", async () => {
   const s = setup();
-  s.e.send(s.cos, "lead:demo", "mail during the move", null);
+  s.e.send(s.cos, "lead:demo", "mail during the move", null, null, { severity: "ACTION" });
   s.e.fence("T-lead");
   assert.equal(s.e.moveHolds("T-lead"), true);
   await s.tick();

@@ -141,3 +141,22 @@ test("shareReads shares only the named handlers, by input", async () => {
   assert.deepEqual(await Promise.all(calls), ["UTC", "UTC", "Europe/Paris", "board", "board"]);
   assert.deepEqual(runs, ["n:UTC", "n:Europe/Paris", "b", "b"]);
 });
+
+test("forget drops lastKnown fallback too, without touching prefix-matching threads", async () => {
+  const s = setup();
+  assert.equal(await s.cache.lastKnown("T1", "interactions", s.load("T1", ["q1"])), await s.cache.lastKnown("T1", "interactions", s.load("T1", ["q2"])));
+  assert.deepEqual(await s.cache.lastKnown("T10", "interactions", s.load("T10", ["q10"])), ["q10"]);
+  s.clock.t += 5_001;
+  s.cache.forget("T1");
+  assert.equal(await s.cache.lastKnown("T1", "interactions", () => Promise.reject(new Error("timeout"))), undefined);
+  assert.deepEqual(await s.cache.lastKnown("T10", "interactions", () => Promise.reject(new Error("timeout"))), ["q10"]);
+});
+
+test("lastKnown does not fall back on not-found errors and clears its stale entry", async () => {
+  const s = setup();
+  assert.equal(await s.cache.lastKnown("T1", "get", s.load("T1", "title A")), "title A");
+  s.clock.t += 5_001;
+  const notFound = Object.assign(new Error("Thread not found"), { code: "thread_not_found" });
+  assert.equal(await s.cache.lastKnown("T1", "get", () => Promise.reject(notFound)), undefined);
+  assert.equal(await s.cache.lastKnown("T1", "get", () => Promise.reject(new Error("timeout"))), undefined);
+});

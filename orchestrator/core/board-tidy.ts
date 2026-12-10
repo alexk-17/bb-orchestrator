@@ -3,7 +3,7 @@ import type { Db } from "./db.ts";
 import { PR_URL_RE } from "./open-prs.ts";
 import { addressTask, followMerge, linkPr, linkRetained, prKey, refile, type TaskRow, taskRow, TaskError, type Unfiled } from "./tasks.ts";
 import { decodeStatus } from "./status.ts";
-import { deriveColumn, readBoard } from "./work-board.ts";
+import { deriveColumn, type Gathered, readBoard } from "./work-board.ts";
 
 export const TIDY_ACTIONS = ["list", "merge", "restore", "file", "confirm"] as const;
 export type TidyAction = (typeof TIDY_ACTIONS)[number];
@@ -429,11 +429,11 @@ export interface StaleTask {
 }
 
 /** The tasks to flag to their leads now (staleness as above, and not flagged in the last day). Read-only. */
-export function staleTasks(db: Db, now: number): StaleTask[] {
+export function staleTasks(db: Db, now: number, shared?: Gathered): StaleTask[] {
   const idle = new Map((db.prepare(`SELECT thread_id, idle_at FROM agents WHERE role = 'thread'`).all() as { thread_id: string; idle_at: number | null }[]).map((r) => [r.thread_id, r.idle_at]));
   const flagged = new Map((db.prepare(`SELECT id, stale_flag_at FROM tasks WHERE state = 'open'`).all() as { id: string; stale_flag_at: number | null }[]).map((r) => [r.id, r.stale_flag_at]));
   const out: StaleTask[] = [];
-  for (const p of readBoard(db, now).projects) {
+  for (const p of readBoard(db, now, {}, shared).projects) {
     for (const t of p.tasks) {
       if (t.state !== "open" || t.column === "shipped") continue;
       const live = t.threads.filter((x) => x.live);

@@ -100,6 +100,8 @@ export type PoolAccount = z.infer<typeof account>;
 export type PoolSnapshot = z.infer<typeof snapshot>;
 
 const POOL_ID = "account-pool";
+/** A pool read that hasn't finished by then shows the last reading, or "unavailable": the popover never waits longer. */
+export const POOL_READ_MS = 10_000;
 export const CLAUDE_PROVIDER_ID = "claude-code";
 
 type PluginReads = Pick<BbPluginApi["sdk"]["plugins"], "callRpc" | "list">;
@@ -128,10 +130,12 @@ export async function readPool(
   previous: CachedPool | null,
   signal: AbortSignal,
   now: () => Date = () => new Date(),
+  timeoutMs = POOL_READ_MS,
 ): Promise<CachedPool> {
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
   const call = <T>(method: string, input: Parameters<PluginReads["callRpc"]>[0]["input"], outputSchema: z.ZodType<T>) => {
-    signal.throwIfAborted();
-    return abortable(plugins.callRpc({ pluginId: POOL_ID, method, input, outputSchema, signal }), signal);
+    deadline.throwIfAborted();
+    return abortable(plugins.callRpc({ pluginId: POOL_ID, method, input, outputSchema, signal: deadline }), deadline);
   };
   const previousSnapshot = previous?.status === "off" ? null : previous?.snapshot ?? null;
 
@@ -187,7 +191,7 @@ export async function readPool(
     };
   } catch {
     signal.throwIfAborted();
-    const catalog = await abortable(plugins.list({ signal }), signal).catch(() => null);
+    const catalog = await abortable(plugins.list({ signal: deadline }), deadline).catch(() => null);
     signal.throwIfAborted();
     if (catalog && !catalog.plugins.some((plugin) => plugin.id === POOL_ID && plugin.enabled)) {
       return { status: "off" };

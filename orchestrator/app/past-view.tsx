@@ -16,13 +16,13 @@ import type { DeliverableFolders, Deliverables } from "../contract.ts";
 import { projectTitle } from "../core/model.ts";
 import { FILES_WHERE, FileRow2, FileTile, META_LINE } from "./files.tsx";
 import { ALL_PROJECTS, FILTERS, KINDS, START, allOpen, folderKey, folderOpen, mergeOpen, narrowed, rowOpen, rowsOf, treeKey, trimOpen, type Filter, type KindFilter, type Row, type Tab, type View } from "./past.ts";
-import { REVEAL_EVENT, takeDeliverable } from "./reveal.ts";
 import { PastDeliverable } from "./deliverables.tsx";
 import { Button } from "./ui/button.tsx";
 import { Input } from "./ui/input.tsx";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.tsx";
 import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group.tsx";
 import { cn } from "./ui/utils.ts";
+import { useTouchPhone } from "./phone.ts";
 import { Btn, EmptyState, Kind, Muted, PageError, when } from "./ui.tsx";
 
 type Deliverable = Deliverables[number];
@@ -79,6 +79,7 @@ export const OFF_PAGE: readonly Filter[] = ["withdrawn", "files"];
 
 export function PastControls({ tab, view, setView }: { tab: Tab; view: View; setView: (f: (v: View) => View) => void }) {
   const off = OFF_PAGE.includes(view.filter);
+  const phone = useTouchPhone();
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] gap-2" data-past-controls="">
       {off ? (
@@ -99,7 +100,7 @@ export function PastControls({ tab, view, setView }: { tab: Tab; view: View; set
       ) : null}
       {view.filter === "files" ? (
         <Select value={view.kind} onValueChange={(k) => setView((v) => ({ ...v, kind: k as KindFilter }))}>
-          <SelectTrigger aria-label="Kind of file" data-past-kind="" className="w-56 max-w-full">
+          <SelectTrigger aria-label="Kind of file" data-past-kind="" className="w-56 max-w-full [@media(pointer:coarse)]:h-11">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -111,9 +112,9 @@ export function PastControls({ tab, view, setView }: { tab: Tab; view: View; set
           </SelectContent>
         </Select>
       ) : null}
-      <div className="flex flex-wrap gap-2">
+      <div className={phone ? "flex gap-2" : "flex flex-wrap gap-2"}>
         <Select value={view.project === "" ? NO_PROJECT : view.project} onValueChange={(p) => setView((v) => ({ ...v, project: p === NO_PROJECT ? "" : p }))}>
-          <SelectTrigger aria-label="Project" data-past-project="" className="w-56 max-w-full">
+          <SelectTrigger aria-label="Project" data-past-project="" className={cn(phone ? "w-36 shrink-0" : "w-56 max-w-full", "[@media(pointer:coarse)]:h-11")}>
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -129,11 +130,11 @@ export function PastControls({ tab, view, setView }: { tab: Tab; view: View; set
           type="search"
           aria-label="Search past deliverables and files"
           data-past-search=""
-          placeholder={view.filter === "files" ? "Search files, captions and deliverables" : "Search titles, summaries and points"}
+          placeholder={phone ? "Search" : view.filter === "files" ? "Search files, captions and deliverables" : "Search titles, summaries and points"}
           value={view.query}
           maxLength={200}
           onChange={(e) => setView((v) => ({ ...v, query: e.target.value }))}
-          className="w-auto min-w-0 flex-[1_1_14rem]"
+          className={cn(phone ? "min-w-0 flex-1" : "w-auto min-w-0 flex-[1_1_14rem]", "[@media(pointer:coarse)]:h-11")}
         />
       </div>
     </div>
@@ -159,6 +160,7 @@ export function FilesAndWithdrawn({ tab, setView }: { tab: Tab; setView: (f: (v:
  */
 function DeliverableRowBody({ d, files }: { d: Deliverable; files: number }) {
   const last = d.feedback[d.feedback.length - 1];
+  const phone = useTouchPhone();
   return (
     <div className="min-w-0 flex-1">
       <span className="text-sm leading-5 font-semibold [overflow-wrap:anywhere]" data-toggle="">
@@ -166,7 +168,7 @@ function DeliverableRowBody({ d, files }: { d: Deliverable; files: number }) {
       </span>
       <div className={cn(META_LINE, "items-center")}>
         <Kind of={d.state}>{STATE_WORD[d.state]}</Kind>
-        <span>{d.lead}</span>
+        {phone && d.lead === `lead:${d.project}` ? null : <span>{d.lead}</span>}
         {d.rev > 1 ? <span>rev {d.rev}</span> : null}
         <span>{when(d.updatedAt)}</span>
         <span>
@@ -207,6 +209,8 @@ const ROW = "flex min-h-9 items-start gap-2 rounded-md px-2 py-2 outline-none ho
  * beside the list; narrow, a row opens it under itself. `onDeliverable`: a file's deliverable link shows that deliverable.
  */
 export function PastRows({
+  revealId,
+  onRevealed,
   tab,
   view,
   setView,
@@ -226,6 +230,8 @@ export function PastRows({
   refetchAll: () => void;
   pick?: { id: string | null; on: (id: string) => void };
   onDeliverable: (id: string) => void;
+  revealId?: string;
+  onRevealed: () => void;
 }) {
   const [stored, setOpen, replaceOpen] = useOpenStore(OPEN_KEY);
   const [savedFolders, setFolderOpen, replaceFolders] = useOpenStore(FOLDERS_KEY);
@@ -254,32 +260,16 @@ export function PastRows({
     else setOpen({ [r.node.key]: !r.open });
   };
 
-  // a link elsewhere asked for a deliverable (reveal.ts): every filter off, its project's folder open, then it is picked
-  // (wide) or opened (narrow)
-  const want = useRef<string | null>(null);
-  const [asked, setAsked] = useState(0);
   useEffect(() => {
-    want.current = takeDeliverable() ?? want.current;
-    // the ask stays pending until a list reveals it (2026-11-18): the wide Files view's list unmounts as the link puts the
-    // list back in the nav, and that list must still open the deliverable's folder
-    const on = (e: Event) => {
-      want.current = (e as CustomEvent<string>).detail;
-      setAsked((n) => n + 1);
-    };
-    window.addEventListener(REVEAL_EVENT, on);
-    return () => window.removeEventListener(REVEAL_EVENT, on);
-  }, []);
-  useEffect(() => {
-    const id = want.current;
-    if (!id || !tab.filesBy.has(id)) return; // not loaded yet: kept until the list has it
-    want.current = null;
-    takeDeliverable();
+    const id = revealId;
+    if (!id || !tab.filesBy.has(id)) return;
+    onRevealed();
     setView(() => START);
     setFolderOpen({ [folderKey(tab.projectOf.get(id) ?? null)]: true });
     if (pick) pick.on(id);
     else setOpen({ [`d:${id}`]: true });
     requestAnimationFrame(() => listRef.current?.querySelector(`[data-past="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" }));
-  }, [tab.filesBy, asked]);
+  }, [tab.filesBy, revealId]);
 
   // the roving focus: one row is in the tab order; the arrow keys move it
   const [focus, setFocus] = useState<string | null>(null);

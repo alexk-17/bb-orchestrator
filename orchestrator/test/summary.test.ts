@@ -62,7 +62,7 @@ test("a wait line is a wait outside the project: mail to its own agents and a th
   s.e.ask(s.w1, { title: "Which fixture?", question: "Use fixture A or B?", options: [{ label: "A" }, { label: "B" }] }); // inside the project
   assert.deepEqual(s.sum().waits, [], "nothing the project waits on from outside");
   assert.equal(s.sum().motion, "quiet");
-  s.e.send(s.lead, "cos", "Can you get me the staging keys?", null); // a reply the CoS owes the project
+  s.e.send(s.lead, "cos", "Can you get me the staging keys?", null, null, { severity: "ACTION" }); // a reply the CoS owes the project
   const card = s.toOwner(s.lead, "Ship it?");
   const w = s.sum().waits;
   assert.deepEqual(w.map((x) => [x.source, x.kind]).sort(), [["live", "card"], ["live", "reply"]].sort());

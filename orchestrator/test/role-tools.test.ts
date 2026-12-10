@@ -107,7 +107,7 @@ const notices = (w: World) =>
     state: string;
   }[];
 
-const unreadNotice = (w: World, threadId: string) => w.e.batch.read(w.e.agentByThread(threadId)!).text.includes("bb thread stop --self");
+const unreadNotice = (w: World, threadId: string) => w.e.batch.read(w.e.agentByThread(threadId)!).text.includes("Your role's orchestrator tools changed");
 
 async function staleBaseline(w: World, drop: Partial<Record<Role, string>>) {
   const now = (await load(w)).toolsOf;

@@ -162,7 +162,7 @@ export function liveUnfiledPrs(db: Db, prs: Iterable<Pr>, tasksOf: ReadonlyMap<s
   return unfiled;
 }
 
-interface Gathered {
+export interface Gathered {
   projects: string[];
   status: Map<string, LeadStatus>;
   tasks: TaskRow[];
@@ -190,16 +190,23 @@ function gather(db: Db, only: string | null, pick: (t: TaskRow) => boolean): Gat
   const taskIds = new Set(tasks.map((t) => t.id));
 
   // threads: each address once, as its latest holder; its task by the one address rule (addressTasks, below)
+  const hasStage = (db.prepare(`PRAGMA table_info(agents)`).all() as { name: string }[]).some((c) => c.name === "stage");
   const rows = db
-    .prepare(`SELECT a.thread_id, a.address, a.project, a.status, a.retired_at, a.created_at FROM agents a WHERE a.role = 'thread' ORDER BY a.created_at, a.rowid`)
-    .all() as { thread_id: string; address: string; project: string | null; status: string; retired_at: number | null; created_at: number }[];
+    .prepare(
+      hasStage
+        ? `SELECT a.thread_id, a.address, a.project, a.status, a.retired_at, a.created_at, a.stage, a.stage_at FROM agents a WHERE a.role = 'thread' ORDER BY a.created_at, a.rowid`
+        : `SELECT a.thread_id, a.address, a.project, a.status, a.retired_at, a.created_at, NULL AS stage, NULL AS stage_at FROM agents a WHERE a.role = 'thread' ORDER BY a.created_at, a.rowid`,
+    )
+    .all() as { thread_id: string; address: string; project: string | null; status: string; retired_at: number | null; created_at: number; stage: string | null; stage_at: number | null }[];
   const addr = new Map<string, { thread: Thread; project: string | null }>();
   const addressOf = new Map<string, string>();
   for (const r of rows) {
     addressOf.set(r.thread_id, r.address);
     const state = threadState(r.status);
     const live = r.retired_at === null && state !== "released";
-    addr.set(r.address, { thread: { address: r.address, threadId: r.thread_id, state, live }, project: r.project });
+    const stage = r.stage === "planning" ? ("planning" as const) : undefined;
+    const stageAt = stage ? (r.stage_at ?? null) : undefined;
+    addr.set(r.address, { thread: { address: r.address, threadId: r.thread_id, state, live, ...(stage ? { stage, stageAt } : {}) }, project: r.project });
   }
   const tasksOf = addressTasks(db); // the one address rule the links use too (core/tasks.ts)
   const taskOfAddress = (a: string | null) => (a ? (tasksOf.get(a) ?? null) : null);
@@ -264,27 +271,40 @@ function gather(db: Db, only: string | null, pick: (t: TaskRow) => boolean): Gat
     put(j.task ?? null, r.project, (a) => a.deliverables.push(d));
   }
   for (const r of db.prepare(`SELECT id, state, at_level, project, json FROM decisions WHERE state IN ('open', 'asked')`).all() as { id: string; state: string; at_level: string; project: string | null; json: string }[]) {
-    const j = JSON.parse(r.json) as { request: { title: string }; ask: { title: string; at: string } | null; deferred: unknown; orchestrator: { asker: string; origin: string; task?: string; held?: unknown } };
+    const j = JSON.parse(r.json) as { kind?: string; request: { title: string }; ask: { title: string; at: string } | null; deferred: unknown; orchestrator: { asker: string; origin: string; task?: string; held?: unknown; scope?: boolean } };
     const task = cardTaskBy(j.orchestrator, taskOfAddress);
     const c: Card = {
       id: r.id,
       title: j.ask?.title ?? j.request.title,
+      kind: j.kind === "plan" ? "plan" : "question",
       level: r.at_level,
       state: r.state,
       askedAt: ms(j.ask?.at),
       ownerWaits: r.state === "asked" && r.at_level === "person",
       deferred: !!j.deferred,
       held: !!j.orchestrator.held,
+      ...(j.orchestrator.scope ? { scope: true } : {}),
     };
     put(task, r.project, (a) => a.cards.push(c));
   }
   return { projects, status, tasks, attached, unfiled };
 }
 
+const onBoard = (t: TaskRow) => t.state === "open" || t.state === "shipped" || (t.state === "dropped" && t.unfiled !== null);
+const toSettle = (t: TaskRow) => t.state !== "dropped" || t.col !== "dropped";
+
+/** One gather of every project for the tick's settle and the board read after it (settleColumns keeps its rows current). */
+export function gatherForTick(db: Db): Gathered {
+  return gather(db, null, (t) => onBoard(t) || toSettle(t));
+}
+
+const picked = (g: Gathered, pick: (t: TaskRow) => boolean): Gathered => ({ ...g, tasks: g.tasks.filter(pick) });
+
 /** One task as the board draws it: its place in the lead's list, attachments, column (hand move first), signature. */
 function boardTask(t: TaskRow, st: LeadStatus | undefined, a: BoardAttachments): BoardTask {
   const i = st?.steps.findIndex((s) => s.id === t.id) ?? -1;
-  const step = i >= 0 ? { n: i + 1, state: st!.steps[i]!.state } : null;
+  const stStep = i >= 0 ? st!.steps[i]! : null;
+  const step = stStep ? { n: i + 1, state: stStep.state, ...(stStep.stage ? { stage: stStep.stage, stageAt: stStep.stageAt ?? st!.updatedAt } : {}) } : null;
   const d = deriveColumn({ ...a, state: t.state, shippedAt: t.shipped_at, step: step?.state ?? null, stepBlocker: i >= 0 ? (st!.steps[i]!.blocker ?? null) : null, blockers: st?.blockers ?? [], statusAt: st?.updatedAt ?? null });
   const sig = attachmentSig(a);
   // hand_sig is null once a settle saw the attachments change: a released hold never comes back (settleColumns)
@@ -307,13 +327,13 @@ function boardTask(t: TaskRow, st: LeadStatus | undefined, a: BoardAttachments):
 }
 
 /** The board: every project's tasks (open, recently shipped), its Unfiled list and its dropped tasks to confirm. Read-only. */
-export function readBoard(db: Db, now: number, opts: { since?: number | null; project?: string | null } = {}): WorkBoard {
+export function readBoard(db: Db, now: number, opts: { since?: number | null; project?: string | null } = {}, shared?: Gathered): WorkBoard {
   const since = opts.since ?? now - BOARD_SHIPPED_MS;
   const inList = new Set<string>();
   for (const r of db.prepare(`SELECT json FROM lead_status`).all() as { json: string }[]) {
     for (const s of decodeStatus(r.json)?.steps ?? []) if (s.id) inList.add(s.id);
   }
-  const g = gather(db, opts.project ?? null, (t) => t.state === "open" || t.state === "shipped" || (t.state === "dropped" && t.unfiled !== null));
+  const g = shared && !opts.project ? picked(shared, onBoard) : gather(db, opts.project ?? null, onBoard);
   const inWindow = (t: TaskRow) => (t.shipped_at === null ? inList.has(t.id) : t.shipped_at >= since);
   // a task that still holds a review or a PR ready to merge stays on the board, whenever it shipped
   const owes = (a: BoardAttachments) => a.deliverables.some((d) => d.state === "review") || a.prs.some((p) => p.state === "open" && p.wait === "merge");
@@ -348,13 +368,16 @@ export function readBoard(db: Db, now: number, opts: { since?: number | null; pr
  * sets the columns without a row, so the first settle after it counts nothing that didn't move. `project`: only its
  * tasks (a lead's publish settles its own project, so another project's move is never put down to that lead).
  */
-export function settleColumns(db: Db, now: number, opts: { log: boolean; by?: string; project?: string }): number {
-  const g = gather(db, opts.project ?? null, (t) => t.state !== "dropped" || t.col !== "dropped");
+export function settleColumns(db: Db, now: number, opts: { log: boolean; by?: string; project?: string }, shared?: Gathered): number {
+  const g = shared && !opts.project ? picked(shared, toSettle) : gather(db, opts.project ?? null, toSettle);
   let moved = 0;
   for (const t of g.tasks) {
     const b = t.state === "dropped" ? null : boardTask(t, g.status.get(t.project), g.attached.get(t.id)!);
     // the first change of the attachments releases a hand move for good, even if they later read as they did
-    if (b?.hand && !b.hand.holds && t.hand_sig !== null) db.prepare(`UPDATE tasks SET hand_sig = NULL WHERE id = ?`).run(t.id);
+    if (b?.hand && !b.hand.holds && t.hand_sig !== null) {
+      db.prepare(`UPDATE tasks SET hand_sig = NULL WHERE id = ?`).run(t.id);
+      t.hand_sig = null;
+    }
     const to = b ? b.column : "dropped";
     if (t.col === to) continue;
     if (opts.log) {
@@ -370,79 +393,27 @@ export function settleColumns(db: Db, now: number, opts: { log: boolean; by?: st
       moved++;
     }
     db.prepare(`UPDATE tasks SET col = ?, col_at = ? WHERE id = ?`).run(to, now, t.id);
+    t.col = to;
+    t.col_at = now;
   }
   return moved;
 }
 
-export const SHIPPED_PAGE = 30;
-export const SHIPPED_DAYS = 10;
-export type ShippedCursor = { at: number | null; id: string };
-export interface ShippedLog {
-  now: number;
-  since: number;
-  /** Shipped since `since`, and ever, in the scope asked for (one project or every project). */
-  count: number;
-  allTime: number;
-  /** The same two counts for each project in scope, so a strip's parts add up to its total. */
-  projects: { slug: string; since: number; allTime: number }[];
-  /** The first logged move: days that end before it have no reliable dates and are not charted. */
-  chartFrom: number | null;
-  /** One bar per day start given, oldest first; null for a day not charted. */
-  days: { at: number; n: number | null }[];
-  /** Newest first, a page at a time; undated tasks last. */
-  tasks: { id: string; project: string; title: string; at: number | null; prs: { url: string; number: number | null; state: string | null }[]; deliverables: { id: string; title: string; state: string }[] }[];
-  next: ShippedCursor | null;
-}
-
-const newerFirst = (a: ShippedCursor, b: ShippedCursor) => (b.at ?? -Infinity) - (a.at ?? -Infinity) || (a.id < b.id ? 1 : a.id > b.id ? -1 : 0);
-
-/**
- * The shipped history past the board's window: every task in Shipped now (its settled column), dated by its
- * latest move into Shipped (tasks go back and forth), else its shipped_at. `days` are the starts of the days to chart (the caller's own midnights);
- * each runs to the next start, the last to `now`. Read-only.
- */
-export function shippedLog(db: Db, now: number, o: { project?: string | null; since: number; days?: number[]; limit?: number; before?: ShippedCursor | null }): ShippedLog {
-  const projects = (db.prepare(`SELECT slug FROM projects WHERE archived_at IS NULL ORDER BY slug`).all() as { slug: string }[]).map((r) => r.slug).filter((s) => !o.project || s === o.project);
-  const inScope = new Set(projects);
-  const firstShip = new Map((db.prepare(`SELECT task, MAX(at) AS at FROM task_moves WHERE to_col = 'shipped' GROUP BY task`).all() as { task: string; at: number }[]).map((r) => [r.task, r.at]));
-  const all = (db.prepare(`SELECT id, project, title, shipped_at FROM tasks WHERE state <> 'dropped' AND (col = 'shipped' OR (col IS NULL AND state = 'shipped'))`).all() as { id: string; project: string; title: string; shipped_at: number | null }[])
-    .filter((t) => inScope.has(t.project))
-    .map((t) => ({ id: t.id, project: t.project, title: t.title, at: firstShip.get(t.id) ?? t.shipped_at }))
-    .filter((t) => t.at === null || t.at <= now)
-    .sort(newerFirst);
-  const per = new Map(projects.map((s) => [s, { slug: s, since: 0, allTime: 0 }]));
-  for (const t of all) {
-    const p = per.get(t.project)!;
-    p.allTime++;
-    if (t.at !== null && t.at >= o.since) p.since++;
-  }
-  const first = projects.length
-    ? ((db.prepare(`SELECT MIN(at) AS at FROM task_moves WHERE project IN (${projects.map(() => "?").join(",")})`).get(...projects) as { at: number | null } | undefined)?.at ?? null)
-    : null;
-  const starts = [...(o.days ?? [])].sort((a, b) => a - b);
-  const days = starts.map((at, i) => {
-    const end = starts[i + 1] ?? now + 1;
-    return { at, n: first === null || end <= first ? null : all.filter((t) => t.at !== null && t.at >= at && t.at < end).length };
-  });
-  const limit = Math.max(1, Math.min(o.limit ?? SHIPPED_PAGE, 200));
-  const from = o.before ? all.filter((t) => newerFirst(o.before!, t) < 0) : all;
-  const page = from.slice(0, limit);
+export function shippedLog(db: Db, project: string, now: number) {
+  const page = db.prepare(`SELECT t.id, t.project, t.title, COALESCE(
+    (SELECT MAX(m.at) FROM task_moves m WHERE m.task=t.id AND m.to_col='shipped'), t.shipped_at
+  ) AS at FROM tasks t JOIN projects p ON p.slug=t.project
+  WHERE t.project=? AND p.archived_at IS NULL AND t.state<>'dropped'
+    AND (t.col='shipped' OR (t.col IS NULL AND t.state='shipped'))
+    AND (at IS NULL OR at<=?) ORDER BY at DESC, t.id DESC`).all(project, now) as {id: string; project: string; title: string; at: number | null}[];
   const ids = page.map((t) => t.id);
-  const marks = ids.map(() => "?").join(",");
-  const links = ids.length ? (db.prepare(`SELECT url, task FROM task_prs WHERE task IN (${marks}) ORDER BY first_at, rowid`).all(...ids) as { url: string; task: string }[]) : [];
+  const marks = "SELECT id FROM tasks WHERE project=?";
+  const links = ids.length ? (db.prepare(`SELECT url, task FROM task_prs WHERE task IN (${marks}) ORDER BY first_at, rowid`).all(project) as { url: string; task: string }[]) : [];
   const prs = links.length ? prStates(db, new Map()) : new Map<string, Pr>();
   const dels = ids.length
-    ? (db.prepare(`SELECT id, title, state, json_extract(json, '$.task') AS task FROM deliverables WHERE json_extract(json, '$.task') IN (${marks}) AND state <> 'withdrawn' ORDER BY updated_at`).all(...ids) as { id: string; title: string; state: string; task: string }[])
+    ? (db.prepare(`SELECT id, title, state, json_extract(json, '$.task') AS task FROM deliverables WHERE json_extract(json, '$.task') IN (${marks}) AND state <> 'withdrawn' ORDER BY updated_at`).all(project) as { id: string; title: string; state: string; task: string }[])
     : [];
-  return {
-    now,
-    since: o.since,
-    count: [...per.values()].reduce((n, p) => n + p.since, 0),
-    allTime: all.length,
-    projects: [...per.values()],
-    chartFrom: first,
-    days,
-    tasks: page.map((t) => ({
+  return page.map(t => ({
       ...t,
       prs: links
         .filter((l) => l.task === t.id)
@@ -451,7 +422,5 @@ export function shippedLog(db: Db, now: number, o: { project?: string | null; si
           return { url: l.url, number: s?.number ?? (Number(l.url.split("/").pop()) || null), state: s?.state ?? null };
         }),
       deliverables: dels.filter((d) => d.task === t.id).map(({ id, title, state }) => ({ id, title, state })),
-    })),
-    next: from.length > limit ? { at: page.at(-1)!.at, id: page.at(-1)!.id } : null,
-  };
+  }));
 }

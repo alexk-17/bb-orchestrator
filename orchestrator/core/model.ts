@@ -3,6 +3,8 @@
 
 import type { Block, Point } from "../blocks.ts";
 import type { RuleMatch } from "./rules.ts";
+import type { PrSizeStamp } from "./merge-size.ts";
+import type { PlanThreadSpec } from "./profiles.ts";
 export type Role = "cos" | "steward" | "lead" | "thread";
 export const ROLES: readonly Role[] = ["cos", "steward", "lead", "thread"];
 
@@ -19,6 +21,8 @@ export interface Agent {
   mon: string | null; // its Pokémon (mons.ts)
   monPin: { stage: number; level: number } | null; // a stage kept through a change of Pokémon (mons.ts StagePin)
   flags: string; // comma list: "unplanned"
+  stage?: "planning" | null;
+  stageAt?: number | null;
 }
 
 export const PROJECT_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -148,10 +152,9 @@ export interface Decision {
     asker: string; // the address the answer goes to (only)
     origin: string; // the address that first asked
     action: "merge" | null; // a merge card: the CoS may never settle it
-    triage: { filed_at: string | null; due_at: string | null; triaged_at: string | null; by: string | null; escalated_at: string | null };
+    triage: { filed_at: string | null; due_at: string | null; triaged_at: string | null; by: string | null; escalated_at: string | null; delivered_at?: string | null };
     forwarded_by: string | null;
-    /** A plan card: the threads its go allows and the go option's id. */
-    plan?: { threads: number; go: string } | null;
+    plan?: { threads: number; go: string; specs?: PlanThreadSpec[] } | null;
     /** A "Make this a rule?" card the CoS proposed: option 1 adds the rule (rules.ts). */
     rule_proposal?: { text: string; project: string | null; match: RuleMatch | null; evidence: string[]; supersedes?: string[]; kinds?: string[]; rule_id: string | null } | null;
     /** Held off the owner's Needs you behind an earlier card from the same asker and project, until `until` at most. */
@@ -174,6 +177,8 @@ export interface Decision {
     /** `cleared_at` is the owner blocker card's release time. */
     status_ask?: boolean;
     owner_blocker?: { task: string; cleared_at: string | null } | null;
+    /** A merge card's PR as GitHub reads it (core/merge-size.ts): stamped at filing and each revision, refreshed while open. */
+    pr_size?: PrSizeStamp | null;
   };
 }
 

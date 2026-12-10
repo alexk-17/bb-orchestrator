@@ -150,11 +150,11 @@ test("dependencies: a held project first, then cards, then a reply owed, then a 
   s.e.setEnvironment("T-1", "E1");
   s.e.prSeen(t, "E1", pr("open"));
   s.at(1);
-  const msg = s.e.send(s.lead, "thread:demo:1", "status?", null);
+  const msg = s.e.send(s.lead, "thread:demo:1", "status?", null, null, { severity: "ACTION" });
   s.at(2);
   s.e.ask(t, { title: "Which lib?", question: "a or b?", options: [{ label: "a" }, { label: "b" }] });
   s.at(3);
-  const m2 = s.e.send(t, "lead:demo", "done, review please", null);
+  const m2 = s.e.send(t, "lead:demo", "done, review please", null, null, { severity: "ACTION" });
   s.e.ack(s.lead, m2.id, "done", null, { pr: "https://github.com/o/r/pull/7", when: "merged" });
   s.at(4);
   s.e.setHold("demo", true);

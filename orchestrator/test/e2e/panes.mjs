@@ -4,7 +4,8 @@ const argv = process.argv.slice(2);
 const live = argv.includes("--live");
 const [given, out] = argv.filter((a) => a !== "--live");
 const base = checkBase(given, live);
-const PAGE = `${base}/plugins/orchestrator/home`;
+const PAGE = `${base}/plugins/orchestrator/home/alerts`;
+const ROOT = `${base}/plugins/orchestrator/home`;
 // Playwright loads only after the base passed the guard
 const { chromium } = await import("playwright-core");
 const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
@@ -27,12 +28,12 @@ async function check(name, fn) {
 const must = (ok, msg) => {
   if (!ok) throw new Error(msg);
 };
-async function open(kind = "desktop") {
+async function open(kind = "desktop", url = PAGE) {
   const ctx = await browser.newContext({ ...VP[kind], colorScheme: "light" });
   ctx.setDefaultTimeout(15000);
   const page = await ctx.newPage();
   page.on("pageerror", (e) => console.log("pageerror", e.message));
-  await page.goto(PAGE, { waitUntil: "domcontentloaded", timeout: 120000 });
+  await page.goto(url, { waitUntil: "domcontentloaded", timeout: 120000 });
   await page.waitForSelector("[data-orch]", { timeout: 120000 });
   await page.waitForTimeout(3000);
   return page;
@@ -43,7 +44,7 @@ const shot = async (page, name) => {
   await page.screenshot({ path: `${out}/${name}.png` });
 };
 const pane = (page, i) => page.locator("[data-pane]").nth(i);
-/** Each drawn pane: its view, focus, Home filter, whether an item is open, the open project. */
+/** Each drawn pane: its view, focus, whether an alert item is open, the open project, and the selected key row. */
 const panes = (page) =>
   page.evaluate(() =>
     [...document.querySelectorAll("[data-pane]")]
@@ -51,13 +52,12 @@ const panes = (page) =>
       .map((p) => ({
         view: p.getAttribute("data-pane-view"),
         focused: p.hasAttribute("data-focused"),
-        filter: p.querySelector("[data-home-body]")?.getAttribute("data-home-body") ?? (p.querySelector("[data-feed]") ? (p.querySelector("[data-home-header] h1")?.textContent ?? "all") : null),
-        item: !!p.querySelector("[data-feed-pane], .k-overlay"),
-        project: p.querySelector("[data-project-detail]")?.getAttribute("data-project-detail") ?? p.querySelector("[data-project-page]")?.getAttribute("data-project-page") ?? null,
-        selected: p.querySelector("[data-card][data-selected]")?.getAttribute("data-card") ?? null,
+        item: p.querySelector("[data-item]")?.getAttribute("data-item") ?? null,
+        project: p.querySelector("[data-project-detail]")?.getAttribute("data-project-detail") ?? p.querySelector("[data-project-page]")?.getAttribute("data-project-page") ?? p.querySelector("[data-project-expand]")?.getAttribute("data-project-expand") ?? null,
+        selected: p.querySelector("[data-key-row][data-selected]")?.getAttribute("data-key-row") ?? null,
       })),
   );
-const say = (ps) => ps.map((p) => `${p.view}${p.filter && p.filter.toLowerCase() !== "all" ? `/${p.filter.toLowerCase()}` : ""}${p.project ? `/${p.project}` : ""}${p.item ? "+item" : ""}${p.focused ? "*" : ""}`).join(" | ");
+const say = (ps) => ps.map((p) => `${p.view}${p.project ? `/${p.project}` : ""}${p.item ? `+${p.item}` : ""}${p.focused ? "*" : ""}`).join(" | ");
 async function focusPane(page, i) {
   // the header's free space: the title is inside the view control, which opens the picker
   const h = pane(page, i).locator("[data-pane-header]");
@@ -80,24 +80,25 @@ async function railBeside(page, view) {
   await page.locator(`[data-page-sidebar] [data-nav="${view}"]`).first().click({ modifiers: ["Control"] });
   await page.waitForTimeout(1200);
 }
-async function filter(page, f) {
-  await page.locator(`[data-page-sidebar] [data-feed-filter="${f}"]`).first().click();
-  await page.waitForTimeout(1200);
-}
-async function openItem(page, i) {
-  await pane(page, i).locator("[data-post] [data-open]").first().click();
+async function openItem(page, i, n = 0) {
+  await pane(page, i).locator("[data-alert] [data-open-alert]").nth(n).click();
   await page.waitForTimeout(1200);
 }
 /** A project in a narrow pane opens as the pane's own page (release 2); before, a row expanded and Timeline opened it. */
 async function openProject(page, i, n = 0) {
   const p = pane(page, i);
-  await p.locator("[data-select-project]").nth(n).click();
-  await page.waitForTimeout(1200);
-  const timeline = p.locator("[data-open-project]:visible");
-  if (!(await p.locator("[data-project-page]").count()) && (await timeline.count())) {
-    await timeline.first().click();
+  if (await p.locator("[data-select-project]").count()) {
+    await p.locator("[data-select-project]").nth(n).click();
     await page.waitForTimeout(1200);
+    const timeline = p.locator("[data-open-project]:visible");
+    if (!(await p.locator("[data-project-page]").count()) && (await timeline.count())) {
+      await timeline.first().click();
+      await page.waitForTimeout(1200);
+    }
+    return;
   }
+  await p.locator("[data-expand-toggle]").nth(n).click();
+  await page.waitForTimeout(1200);
 }
 async function dragDivider(page, dx) {
   const b = await page.locator("[data-divider], [role=separator][aria-orientation]").first().boundingBox();
@@ -109,28 +110,28 @@ async function dragDivider(page, dx) {
   await page.mouse.up();
   await page.waitForTimeout(600);
 }
-/** Tag Home's feed node: the same node later means the pane was never remounted. */
+/** Tag the Alerts root node: the same node later means the pane was never remounted. */
 const tag = (page) => page.evaluate(() => {
-  const el = document.querySelector('[data-pane-view="home"] [data-feed]');
+  const el = document.querySelector('[data-pane-view="alerts"] [data-alerts]');
   if (el) el.__mountTag = "kept";
   return !!el;
 });
-const tagged = (page) => page.evaluate(() => document.querySelector('[data-pane-view="home"] [data-feed]')?.__mountTag === "kept");
-const scrolled = (page) => page.evaluate(() => document.querySelector('[data-pane-view="home"] [data-feed-scroll]')?.scrollTop ?? 0);
+const tagged = (page) => page.evaluate(() => document.querySelector('[data-pane-view="alerts"] [data-alerts]')?.__mountTag === "kept");
+const scrolled = (page) => page.evaluate(() => document.querySelector('[data-pane-view="alerts"] [data-alerts-scroll]')?.scrollTop ?? 0);
 
 try {
-  // P5: no layout change remounts a pane, and Home's opened item stays open
+  // P5: no layout change remounts a pane, and the Alerts pane's opened item stays open
   {
     const page = await open();
     await openItem(page, 0);
-    must(await tag(page), "no Home pane");
-    await page.evaluate(() => document.querySelector('[data-pane-view="home"] [data-feed-scroll]')?.scrollTo({ top: 300 }));
+    must(await tag(page), "no Alerts pane");
+    await page.evaluate(() => document.querySelector('[data-pane-view="alerts"] [data-alerts-scroll]')?.scrollTo({ top: 300 }));
     must((await scrolled(page)) > 0, "the list does not scroll");
-    await check("P5 mount: split (Open beside) keeps the Home pane mounted, its item open", async () => {
+    await check("P5 mount: split (Open beside) keeps the Alerts pane mounted, its item open", async () => {
       await openBeside(page, "projects");
       const ps = await panes(page);
-      must(await tagged(page), `Home remounted: ${say(ps)}`);
-      must(ps.find((p) => p.view === "home")?.item, `item closed: ${say(ps)}`);
+      must(await tagged(page), `Alerts remounted: ${say(ps)}`);
+      must(ps.find((p) => p.view === "alerts")?.item, `item closed: ${say(ps)}`);
       must((await scrolled(page)) > 0, "the list scrolled back to the top");
       return say(ps);
     });
@@ -148,12 +149,12 @@ try {
       return st;
     });
     await shot(page, "two-panes-focus");
-    await check("P5 mount: a divider drag keeps the Home pane mounted", async () => {
+    await check("P5 mount: a divider drag keeps the Alerts pane mounted", async () => {
       await tag(page);
       await dragDivider(page, 120);
-      must(await tagged(page), `Home remounted: ${say(await panes(page))}`);
+      must(await tagged(page), `Alerts remounted: ${say(await panes(page))}`);
     });
-    await check("P5 mount: crossing 720 px and back keeps the Home pane mounted, its item open", async () => {
+    await check("P5 mount: crossing 720 px and back keeps the Alerts pane mounted, its item open", async () => {
       await tag(page);
       // a 1000 px window: bb keeps its sidebar docked, so the page crosses 720 px without bb switching to its phone layout
       await page.setViewportSize({ width: 1000, height: 900 });
@@ -162,17 +163,17 @@ try {
       await page.setViewportSize({ width: 1440, height: 900 });
       await page.waitForTimeout(1200);
       const ps = await panes(page);
-      must(await tagged(page), `Home remounted: ${say(ps)}`);
-      must(ps.find((p) => p.view === "home")?.item, `item closed: ${say(ps)}`);
+      must(await tagged(page), `Alerts remounted: ${say(ps)}`);
+      must(ps.find((p) => p.view === "alerts")?.item, `item closed: ${say(ps)}`);
       must((await scrolled(page)) > 0, "the list scrolled back to the top");
       return say(ps);
     });
-    await check("P5 mount: closing the sibling keeps the Home pane mounted, its item open", async () => {
+    await check("P5 mount: closing the sibling keeps the Alerts pane mounted, its item open", async () => {
       await tag(page);
       await pane(page, 1).locator("[data-close-pane]").click();
       await page.waitForTimeout(1000);
       const ps = await panes(page);
-      must(await tagged(page), `Home remounted: ${say(ps)}`);
+      must(await tagged(page), `Alerts remounted: ${say(ps)}`);
       must(ps.length === 1 && ps[0].item, `item closed: ${say(ps)}`);
       must((await scrolled(page)) > 0, "the list scrolled back to the top");
       return say(ps);
@@ -196,7 +197,7 @@ try {
   {
     const page = await open();
     await check("P5 mount: the Game Boy's iframe and the chat pane are never reloaded or remounted", async () => {
-      await page.goto(`${PAGE}/gameboy`, { waitUntil: "domcontentloaded" });
+      await page.goto(`${ROOT}/gameboy`, { waitUntil: "domcontentloaded" });
       await page.waitForSelector('[data-pane-view="gameboy"] iframe');
       await page.waitForTimeout(2500);
       const game = () => page.frames().find((f) => f.url().includes("/gameboy/play"));
@@ -224,7 +225,7 @@ try {
     await page.locator('[data-page-sidebar] [data-nav="chat"]').first().click();
     await page.waitForTimeout(1000);
     await openBeside(page, "projects");
-    await check("P2 nav target: a Sidebar filter changes the pane marked focused, and only it", async () => {
+    await check("P2 nav target: a Sidebar click changes the pane marked focused, and only it", async () => {
       const before = await panes(page);
       const marked = await page.evaluate(() => {
         const hs = [...document.querySelectorAll("[data-pane]")].map((p) => {
@@ -236,9 +237,10 @@ try {
       });
       must(marked, "no visible focus mark before the click");
       const target = before.findIndex((p) => p.focused);
-      await filter(page, "delivered");
+      await page.locator('[data-page-sidebar] [data-nav="deliverables"]').first().click();
+      await page.waitForTimeout(1200);
       const after = await panes(page);
-      must(after[target].view === "home" && after[target].filter === "delivered", `focused pane: ${say(after)}`);
+      must(after[target].view === "deliverables", `focused pane: ${say(after)}`);
       must(after[1 - target].view === before[1 - target].view, `the other pane changed: ${say(before)} → ${say(after)}`);
       return `${say(before)} → ${say(after)}`;
     });
@@ -248,18 +250,21 @@ try {
   // P4 + P12: the same page twice is two pages
   {
     const page = await open();
-    await openBeside(page, "home");
-    await filter(page, "delivered");
+    await openBeside(page, "alerts");
+    await openItem(page, 1, 0);
     await focusPane(page, 0);
-    await filter(page, "needs");
-    await check("P4 two Home panes hold different filters", async () => {
+    await openItem(page, 0, 1);
+    await check("P4 two Alerts panes hold different items", async () => {
       const ps = await panes(page);
-      must(ps[0].filter === "needs" && ps[1].filter === "delivered", say(ps));
+      must(ps[0].item && ps[1].item && ps[0].item !== ps[1].item, say(ps));
       return say(ps);
     });
-    await shot(page, "two-home-filters");
+    await shot(page, "two-alerts");
+    await page.locator('[data-page-sidebar] [data-nav="deliverables"]').first().click();
+    await page.waitForTimeout(1200);
     await focusPane(page, 1);
-    await filter(page, "needs");
+    await page.locator('[data-page-sidebar] [data-nav="deliverables"]').first().click();
+    await page.waitForTimeout(1200);
     await check("P12 J/K move only the focused pane's selection", async () => {
       await focusPane(page, 0);
       await page.keyboard.press("j");
@@ -296,13 +301,12 @@ try {
   // P9: a reload restores each pane's page and item
   {
     const page = await open();
-    await check("P9 reload restores each pane's page, filter, item and project", async () => {
-      await openBeside(page, "projects");
+    await check("P9 reload restores each pane's page and item", async () => {
+      await openBeside(page, "alerts");
       await focusPane(page, 0);
-      await filter(page, "alerts");
-      await openItem(page, 0);
+      await openItem(page, 0, 0);
       await focusPane(page, 1);
-      await openProject(page, 1, 0);
+      await openItem(page, 1, 1);
       const before = await panes(page);
       await shot(page, "reload-before");
       await page.reload({ waitUntil: "domcontentloaded" });
@@ -318,8 +322,8 @@ try {
 
   // P10: Back undoes one step, in the pane it happened in
   {
-    const page = await open();
-    await openBeside(page, "projects");
+    const page = await open("desktop", ROOT);
+    await openBeside(page, "alerts");
     await focusPane(page, 0);
     await page.locator('[data-page-sidebar] [data-nav="chat"]').first().click();
     await page.waitForTimeout(1000);
@@ -328,9 +332,9 @@ try {
     await shot(page, "back-before");
     await page.goBack();
     await page.waitForTimeout(2000);
-    await check("P10 Back undoes one step: the left pane goes back to Home, the right one stays", async () => {
+    await check("P10 Back undoes one step: the left pane goes back to Projects, the right one stays", async () => {
       const after = await panes(page);
-      must(after.length === 2 && after[0].view === "home" && after[0].focused && after[1].view === "projects", `${say(before)} → ${say(after)}`);
+      must(after.length === 2 && after[0].view === "projects" && after[0].focused && after[1].view === "alerts", `${say(before)} → ${say(after)}`);
       return `${say(before)} → ${say(after)}`;
     });
     await shot(page, "back-after");
@@ -338,16 +342,16 @@ try {
       await page.goForward();
       await page.waitForTimeout(2000);
       const after = await panes(page);
-      must(after[0].view === "chat" && after[1].view === "projects", say(after));
+      must(after[0].view === "chat" && after[1].view === "alerts", say(after));
       return say(after);
     });
-    await check("P10 Back after opening a project closes it, in its own pane", async () => {
-      await openProject(page, 1, 0);
+    await check("P10 Back after opening an alert closes it, in its own pane", async () => {
+      await openItem(page, 1, 0);
       const opened = await panes(page);
       await page.goBack();
       await page.waitForTimeout(2000);
       const after = await panes(page);
-      must(opened[1].project && !after[1].project && after[0].view === "chat", `${say(opened)} → ${say(after)}`);
+      must(opened[1].item && !after[1].item && after[0].view === "chat", `${say(opened)} → ${say(after)}`);
       return `${say(opened)} → ${say(after)}`;
     });
     await page.context().close();
@@ -355,10 +359,10 @@ try {
 
   // Back after a reload, and after leaving the page for another bb page and coming back
   {
-    const page = await open();
-    await openBeside(page, "projects");
+    const page = await open("desktop", ROOT);
+    await openBeside(page, "alerts");
     await check("P10 Back after a reload undoes the step from before the reload", async () => {
-      await openProject(page, 1, 0);
+      await openItem(page, 1, 0);
       const opened = await panes(page);
       await page.reload({ waitUntil: "domcontentloaded" });
       await page.waitForSelector("[data-orch]");
@@ -366,11 +370,11 @@ try {
       await page.goBack();
       await page.waitForTimeout(2000);
       const after = await panes(page);
-      must(opened[1].project && !after[1].project && after[0].view === "home", `${say(opened)} → ${say(after)}`);
+      must(opened[1].item && !after[1].item && after[0].view === "projects", `${say(opened)} → ${say(after)}`);
       return `${say(opened)} → ${say(after)}`;
     });
     await check("P10 leave for bb's settings, Back returns to both panes as they were, Back again undoes one step", async () => {
-      await openProject(page, 1, 0);
+      await openItem(page, 1, 0);
       const opened = await panes(page);
       await page.locator('a[href="/settings/mobile"]').first().click();
       await page.waitForTimeout(2000);
@@ -383,7 +387,7 @@ try {
       await page.goBack();
       await page.waitForTimeout(2000);
       const undone = await panes(page);
-      must(!undone[1]?.project && undone[0]?.view === "home", `then ${say(undone)}`);
+      must(!undone[1]?.item && undone[0]?.view === "projects", `then ${say(undone)}`);
       return `${say(opened)} → away → ${say(back)} → ${say(undone)}`;
     });
     await page.context().close();

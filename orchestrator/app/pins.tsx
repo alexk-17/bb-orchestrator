@@ -77,7 +77,7 @@ function PinCard({ p, slug, now, refetch, busy }: { p: PinView; slug: string; no
       </Button>
       <DropdownMenu modal={false}>
         <DropdownMenuTrigger asChild>
-          <Btn tone="ghost" size="sm" icon={<Ellipsis aria-hidden />} data-pin-more={p.id} aria-label={`More for ${p.title}`} />
+          <Btn tone="ghost" size="sm" className="[@media(pointer:coarse)]:size-11" icon={<Ellipsis aria-hidden />} data-pin-more={p.id} aria-label={`More for ${p.title}`} />
         </DropdownMenuTrigger>
         <DropdownMenuContent align="end" aria-label={p.title}>
           <DropdownMenuItem data-pin-menu-open={p.id} onSelect={open}>
@@ -115,7 +115,7 @@ export function PinForm({ slug, refetch, onClose, busy }: { slug: string; refetc
   return (
     <form className="flex flex-wrap items-center gap-2 rounded-lg border px-3 py-2" data-pin-form={slug} onSubmit={(e) => void submit(e)}>
       <Input
-        className="min-w-0 flex-[1_1_320px]"
+        className="min-w-0 flex-[1_1_220px] [@media(pointer:coarse)]:h-11"
         autoFocus
         value={target}
         onChange={(e) => setTarget(e.target.value)}
@@ -124,11 +124,11 @@ export function PinForm({ slug, refetch, onClose, busy }: { slug: string; refetc
         aria-label={`Pin a document to ${slug}`}
         data-pin-input={slug}
       />
-      <Btn type="submit" tone="primary" data-pin-submit={slug} disabled={busy || !target.trim()}>
+      <Btn type="submit" tone="primary" className="[@media(pointer:coarse)]:min-h-11" data-pin-submit={slug} disabled={busy || !target.trim()}>
         <Icon name="pin" />
         Pin
       </Btn>
-      <Btn tone="ghost" onClick={onClose}>
+      <Btn tone="ghost" className="[@media(pointer:coarse)]:min-h-11" onClick={onClose}>
         Cancel
       </Btn>
       <span className="basis-full text-xs text-muted-foreground">A file in the project's folders, a link, or a deliverable.</span>
@@ -162,7 +162,7 @@ export function PinStrip({ slug, pins, now, refetch, busy, adding, setAdding }: 
                 fewer
               </Btn>
             ) : null}
-            <Btn tone="ghost" size="sm" icon={<Plus aria-hidden />} data-pin-add={slug} aria-label="Pin a document" title="Pin a document" onClick={() => setAdding(true)} />
+            <Btn tone="ghost" size="sm" className="[@media(pointer:coarse)]:size-11" icon={<Plus aria-hidden />} data-pin-add={slug} aria-label="Pin a document" title="Pin a document" onClick={() => setAdding(true)} />
           </span>
         </div>
       ) : null}

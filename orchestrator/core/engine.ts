@@ -5,13 +5,28 @@ import { statusAskToFile } from "./status-ask.ts";
 // runs through bb's SDK. An item is written before it is sent, so a crash between the two re-sends it, marked
 // "(again)" — never loses it. Nothing here calls a model: escalation, resends and dead letters are the `tick`.
 import { agentOwnerAction, answerOwnerRecheck, changeOwnerAction, sweepOwnerActions } from "./owner-actions.ts";
-import { cosLine, feedPage, feedThread, leftOutCount, ownerMailPrint, type CosLineEntry, type FeedFilter, type FeedMsg, type FeedPage, type FeedPrompt, type FeedSource, type FeedThread } from "./feed.ts";
+import { cosLine, feedPage, feedThread, ownerMailPrint, type CosLineEntry, type FeedFilter, type FeedMsg, type FeedPage, type FeedPrompt, type FeedSource, type FeedThread } from "./feed.ts";
 import { BUSY_STATUSES } from "./attach-state.ts";
-import { BatchInbox, DROPPED, REARM_CAP, REARM_COOLDOWN_MS, REARM_WINDOW_MS, type MailPolicy } from "./batch-inbox.ts";
+import { BatchInbox, DROPPED, REARM_CAP, REARM_COOLDOWN_MS, REARM_WINDOW_MS, type HostOfflineReleaseResult, type MailPolicy, type WakeMeta } from "./batch-inbox.ts";
+import {
+  classifyWakeItem,
+  decideWakeRuleProposal,
+  listWakeRuleHistory,
+  listWakeRuleProposals,
+  loadWakeRules,
+  proposeWakeRuleChange,
+  resetWakeRules,
+  setWakeRuleTier,
+  setWakeWindowMinutes,
+  type UrgencyTier,
+  type WakeRuleHistoryEntry,
+  type WakeRuleProposal,
+  type WakeRulesState,
+} from "./wake-rules.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, realpathSync, statSync } from "node:fs";
 import { extname, isAbsolute, sep } from "node:path";
-import { type Db, migrate, prepareHinted, tx } from "./db.ts";
+import { type Db, isOpen, migrate, prepareHinted, tx } from "./db.ts";
 import { MON_POOLS, baseOf, builtInMon, familyThreads, formAt, levelFor, monByName, pickMon, pickPackThread, pickType, setPackLines, shownStage, specialtyLines, typeFamily, type Mon, type MonType, type PackLine } from "../mons.ts";
 import { agentPersona, assignPersonas, type AgentPersona, type Persona, type PersonaPack } from "../personas.ts";
 import { blocksSchema, pointsSchema, type Block, type Point } from "../blocks.ts";
@@ -24,10 +39,11 @@ import { cardRefusal } from "./caps.ts";
 import { type DerivedTable, FOLDER_FILES, LIVE, NEXT_MOVES, OWNER_MAIL } from "../change-notice.ts";
 import { type DirectImage, type ImageType, MAX_IMAGE_BYTES, MAX_IMAGES, withImages, wordsOf } from "./direct-images.ts";
 import { type BbPrReading, PR_URL_RE } from "./open-prs.ts";
+import { headWords, prKey, SIZE_READ_MS, SIZE_READS_AT_ONCE, sizeOf, unreadStamp, within, withSize } from "./merge-size.ts";
 import type { WaitView } from "./watchers.ts";
 import { canMarkOwnerBlocker, decodeStatus, type LeadStatus, normalizeStatus, sameWait, type StatusParams, STATUS_STALE_MS, statusLine } from "./status.ts";
 import { addressTask, assignTasks, linkCardPrs, linkDeliverablePrs, linkPr, resolveTaskRef, taskRow, TaskError, waitTask, type TaskRow as WorkTaskRow } from "./tasks.ts";
-import { BOARD_SHIPPED_MS, readBoard, settleColumns, shippedLog, type ShippedCursor, type ShippedLog } from "./work-board.ts";
+import { type Gathered, gatherForTick, readBoard, settleColumns, shippedLog } from "./work-board.ts";
 import { COLUMN_LABEL, type BoardColumn, type OwnerActionWrite, type WorkBoard } from "../contract.ts";
 import { confirmDrop, fileItem, type FileKind, markStaleFlagged, mergeTask, restoreTask, staleNotice, staleTasks, type StaleTask, type TidyAction, tidyList, TidyRefusal } from "./board-tidy.ts";
 import { backfillEvents, buildHistory, buildSummary, logEvent, logSince, SUMMARY_DONE_MS, type DecisionLite, type EventIn, type EventRow, type HistoryInput, type ProjectHistory, type ProjectSummary, type SummaryInput } from "./history.ts";
@@ -35,6 +51,20 @@ import { waitsOf } from "./status.ts";
 import { COPY_MAX, fileProof, folderFor, keepFile, keptCopy, listFolder, type Kept, writeReadme } from "./deliverable-files.ts";
 import { addPin, findPin, getPin, pinViews, unpin, type Pin, type PinTarget, type PinView } from "./pins.ts";
 import { SUMMARY_ANSWERED_SQL, projectBook, searchAnswered, type CardHit, type ProjectBook } from "./book.ts";
+import {
+  JOB_TYPE_RE,
+  PROFILE_NAME_RE,
+  matchPlanThreadSpec,
+  normalizeProfileInput,
+  normalizeSlug,
+  type AgentProfile,
+  type AgentProfileInput,
+  type JobMapping,
+  type PlanThreadSpec,
+  type ProfileHistoryEntry,
+} from "./profiles.ts";
+import type { PermissionMode } from "./provider.ts";
+import { buildRecoveryView, type InboxOptions } from "./recovery-view.ts";
 
 type HistoryAgent = HistoryInput["agents"][number];
 import { type RuleMatch, type Shape, TIMEOUT_PLAN_SOURCE, allowFrom, broadTimeoutPlanRule, matchRule, offerFor, ownerPick, shapeOf, timeoutPlanGo, timeoutPlanTextSafe, words } from "./rules.ts";
@@ -59,6 +89,13 @@ export const STALE_WAKE_MS = 24 * 3_600_000;
 export const UNHELD_GRACE_MS = 24 * 3_600_000;
 /** How far apart bb's two "no such thread" answers must be before an agent is retired for it (threadNotFound). */
 export const GONE_CONFIRM_MS = 5 * 60_000;
+/** How old a never-reported role must be before bb's not-found for its thread retires it on resolve: past any create bb could still roll back. */
+export const ORPHAN_SETTLE_MS = 15 * 60_000;
+export type IntentKind = "plan" | "start" | "cli" | "handoff" | "move";
+/** A thread create this plugin owes bb under an idempotency key, until it settles (core/keyed-spawn.ts). */
+export interface SpawnIntent { key: string; kind: IntentKind; body: Record<string, unknown>; address: string; slot: string | null; lead: string | null; context: Record<string, unknown>; createdAt: number; lastAttemptAt: number | null; state: string; threadId: string | null; firstSent: boolean; note: string | null }
+interface IntentRow { key: string; kind: IntentKind; body: string; address: string; slot: string | null; lead: string | null; context: string; created_at: number; last_attempt_at: number | null; state: string; thread_id: string | null; first_sent: number; note: string | null }
+const toIntent = (r: IntentRow): SpawnIntent => ({ key: r.key, kind: r.kind, body: JSON.parse(r.body), address: r.address, slot: r.slot, lead: r.lead, context: JSON.parse(r.context), createdAt: r.created_at, lastAttemptAt: r.last_attempt_at, state: r.state, threadId: r.thread_id, firstSent: r.first_sent === 1, note: r.note });
 /** A feed post by its key (Engine.post): `line` is where a reply to it goes, null when it only opens. */
 export interface Post { key: string; kind: string; id: string; title: string; project: string | null; line: string | null; rev: number | null }
 export interface DirectLine {
@@ -110,6 +147,13 @@ import {
   type ScopingTask,
   type ScopingTaskState,
 } from "./model.ts";
+import {
+  PROJECT_ORDER_MODES,
+  sanitizeProjectOrderSlugs,
+  sortProjects,
+  type ProjectOrderMode,
+  type ProjectOrderPref,
+} from "./project-order.ts";
 
 export interface Settings {
   ownerActionRecheckMs?: number;
@@ -131,6 +175,8 @@ export interface Settings {
   personas?: PersonaPack | { error: string } | null;
 }
 export const DEFAULT_SETTINGS: Settings = { escalateMs: 5 * 60_000, timeoutPlanRule: "", resendMs: 10 * 60_000, owner: "", pokemon: false, batchInbox: true, inboxDebounceMs: 2000, inboxGapMs: 120_000, inboxSteerAfterMs: 180_000, personas: null };
+// Hard ceiling grace past escalateMs so a dead or stopped CoS still escalates cards to the owner.
+export const TRIAGE_CEILING_GRACE_MS = 15 * 60_000;
 const packOf = (x: Settings["personas"]): PersonaPack | null => (x && !("error" in x) ? x : null);
 
 export type MovePrompt = "pending" | "sent" | "interrupted" | "resent";
@@ -166,6 +212,9 @@ export interface Ports {
   delivered?(d: Deliverable): void;
   /** Where deliverables keep their own files (core/deliverable-files.ts); none: proof stays where the lead filed it. */
   files?(): { dir: string; maxBytes?: number; kept?: string } | null;
+  /** One PR by URL with its size (gh pr view, read-only). Throws or comes back unavailable when no machine can read it. */
+  readPr?(url: string, signal?: AbortSignal): Promise<PrResult | null>;
+  releaseHostOfflineWake?(a: Agent, queuedMessageId: string, onConnected: () => boolean): Promise<HostOfflineReleaseResult>;
   log(msg: string): void;
 }
 
@@ -262,6 +311,8 @@ interface AgentRow {
   mon_stage: number | null;
   mon_stage_level: number | null;
   flags: string;
+  stage?: string | null;
+  stage_at?: number | null;
 }
 const toAgent = (r: AgentRow, pokemon: boolean): Agent => ({
   threadId: r.thread_id,
@@ -276,6 +327,8 @@ const toAgent = (r: AgentRow, pokemon: boolean): Agent => ({
   mon: pokemon ? (r.mon ?? null) : null,
   monPin: pokemon && r.mon_stage != null && r.mon_stage_level != null ? { stage: r.mon_stage, level: r.mon_stage_level } : null,
   flags: r.flags ?? "",
+  stage: r.stage === "planning" ? "planning" : null,
+  stageAt: r.stage === "planning" ? (r.stage_at ?? null) : null,
 });
 
 export interface ProjectRow {
@@ -413,13 +466,24 @@ function parsePoints(points: unknown): { points?: Point[] } {
   return { points: r.data };
 }
 
-/** A plan's go and thread count: exactly one go option (the recommended one unless another is marked), 1 to 10 threads. */
-function planOf(options: Opt[], threads: number): { threads: number; go: string } {
+function planOf(
+  options: Opt[],
+  threads: number,
+  planThreads?: readonly { title?: string; profile?: string | null; job?: string | null }[],
+): { threads: number; go: string; specs?: PlanThreadSpec[] } {
   const gos = options.filter((o) => o.go);
   if (gos.length > 1) throw new EngineError("invalid", "a plan has exactly one go option");
   if (gos.length === 0) options[0]!.go = true;
   if (!Number.isInteger(threads) || threads < 1 || threads > 10) throw new EngineError("invalid", "a plan starts 1 to 10 threads");
-  return { threads, go: options.find((o) => o.go)!.id };
+  const specs = planThreads?.length
+    ? planThreads.map((t) => {
+        const profile = t.profile ? normalizeSlug(t.profile, PROFILE_NAME_RE, "profile") : null;
+        const job = t.job ? normalizeSlug(t.job, JOB_TYPE_RE, "job") : null;
+        if (profile && job) throw new EngineError("invalid", "a plan thread takes either profile or job, not both");
+        return { title: (t.title ?? "").trim().slice(0, 120), profile, job };
+      })
+    : [];
+  return { threads, go: options.find((o) => o.go)!.id, ...(specs.length ? { specs } : {}) };
 }
 
 export interface AskInput {
@@ -428,8 +492,8 @@ export interface AskInput {
   context?: string;
   options: { label: string; detail?: string; go?: boolean }[];
   kind?: "question" | "plan";
-  /** A plan: how many threads its go lets the lead start (1-10). */
   threads?: number;
+  planThreads?: { title?: string; profile?: string | null; job?: string | null }[];
   action?: "merge" | null;
   key?: string | null;
   blocks?: Block[];
@@ -768,6 +832,7 @@ export class Engine {
 
   private db: Db;
   private ports: Ports;
+  private shut = false;
 
   constructor(db: Db, ports: Ports, settings: Partial<Settings> = {}) {
     this.db = db;
@@ -775,10 +840,15 @@ export class Engine {
     this._settings = { ...DEFAULT_SETTINGS, ...settings };
     this.usePackLines(this.pack?.lines ?? null);
     migrate(db);
-    this.batch = new BatchInbox(db, () => this.now(), (id) => {
-      const it = this.item(id);
-      return it ? this.renderInDigest(it) : null;
-    });
+    this.batch = new BatchInbox(
+      db,
+      () => this.now(),
+      (id) => {
+        const it = this.item(id);
+        return it ? this.renderInDigest(it) : null;
+      },
+      (refs, at) => this.markTriageDelivered(refs, at),
+    );
     if (this.settings.batchInbox) this.batch.sync();
     // the Pokémon families: it must never stop the plugin from starting (its transaction rolls back on a failure). A
     // pack that failed its checks moves nothing: a typo in it is not its removal.
@@ -792,6 +862,17 @@ export class Engine {
     } catch (e) {
       this.ports.log(`events: backfill failed, the log starts empty: ${e instanceof Error ? e.message : String(e)}`);
     }
+  }
+
+  /** Disposed, or the database closed under it: deferred entry points then do nothing and never throw. */
+  get closed(): boolean {
+    return this.shut || !isOpen(this.db);
+  }
+
+  close(): void {
+    this.shut = true;
+    this.flushAgain = false;
+    this.batch.close();
   }
 
   private event(e: Omit<EventIn, "at"> & { at?: number }): void {
@@ -1122,7 +1203,7 @@ export class Engine {
    * Give a thread a role. Leads and threads need a project; one CoS, one Steward and one lead per project. `startedBy`:
    * who pressed Start (registerStarted), kept on the spawn event.
    */
-  register(threadId: string, role: Role, project: string | null, parentThreadId: string | null = null, startedBy: StartedBy | null = null): Agent {
+  register(threadId: string, role: Role, project: string | null, parentThreadId: string | null = null, startedBy: StartedBy | null = null, reserved: number | null = null): Agent {
     if (!ROLES.includes(role)) throw new EngineError("invalid", `unknown role ${role}`);
     if (project !== null && !PROJECT_RE.test(project)) throw new EngineError("invalid", `bad project slug ${project}`);
     return tx(this.db, () => {
@@ -1135,7 +1216,8 @@ export class Engine {
       // the next number is one past the highest ever given in the project, retired ones included (items and history
       // name them), read before this thread's own retired row goes; thread_numbers keeps that highest when its row is gone.
       let n: number | undefined;
-      if (role === "thread") {
+      if (role === "thread" && reserved !== null) n = reserved;
+      else if (role === "thread") {
         const prefix = `thread:${proj}:`;
         const m = this.db
           .prepare(`SELECT MAX(CAST(substr(address, ?) AS INTEGER)) AS m FROM agents WHERE role = 'thread' AND project = ? AND substr(address, 1, ?) = ?`)
@@ -1275,6 +1357,7 @@ export class Engine {
     const address = addressFor(role, role === "lead" ? project : null);
     const live = this.liveAt(address);
     if (live) throw new EngineError("conflict", `${address} is already running (${live.status}, thread ${live.threadId})`);
+    if (this.pendingIntentFor(address)) throw new EngineError("conflict", `${address} is already starting`);
     return address;
   }
 
@@ -1331,6 +1414,7 @@ export class Engine {
   private recordRetirement(a: Agent, at: number, kind: RetirementKind): void {
     this.db.prepare(`UPDATE agents SET retired_at = ?, retirement_kind = ? WHERE thread_id = ? AND retired_at IS NULL`)
       .run(at, kind, a.threadId);
+    this.clearSilentFlag(a.threadId);
     this.event({ at, kind: "retire", project: a.project, address: a.address, threadId: a.threadId });
   }
 
@@ -1383,6 +1467,7 @@ export class Engine {
         wake_recovery_pending=CASE WHEN ? IN ('error','unknown') THEN 1 WHEN ? IN ('active','starting','pending') THEN wake_recovery_pending ELSE 0 END,
         active_at=CASE WHEN ?='active' THEN COALESCE(active_at,?) ELSE NULL END
         WHERE thread_id=?`).run(status, idle, idle, status, status, status, this.now(), threadId);
+      if (status !== "active") this.clearSilentFlag(threadId);
       return status === "idle" && cur.status !== "idle" && (prev.wake_recovery_pending || cur.status === "error" || cur.status === "unknown")
         && this.settings.batchInbox && !(cur.project && this.project(cur.project)?.heldAt)
         && this.batch.rearmOnIdle(cur, (id) => this.importPaused(id));
@@ -1425,11 +1510,12 @@ export class Engine {
     if (!this.db.prepare(`SELECT 1 FROM agents WHERE thread_id = ? AND retirement_kind IN ('missing','observed_archive')`).get(threadId)) return;
     const now = this.now();
     const restored = this.db.prepare(`UPDATE agents AS a SET retired_at = NULL, retirement_kind = NULL,
-      status = ?, idle_at = CASE WHEN ? = 'idle' THEN ? ELSE NULL END
+      status = ?, idle_at = CASE WHEN ? = 'idle' THEN ? ELSE NULL END,
+      active_at = CASE WHEN ? = 'active' THEN COALESCE(active_at, ?) ELSE NULL END
       WHERE a.thread_id = ? AND a.role = 'thread' AND a.retirement_kind IN ('missing','observed_archive')
       AND NOT EXISTS (SELECT 1 FROM agents b WHERE b.address = a.address AND (b.rowid > a.rowid OR b.retired_at IS NULL))
       AND NOT EXISTS (SELECT 1 FROM projects p WHERE p.slug = a.project AND p.archived_at IS NOT NULL)
-      RETURNING address, project`).get(status, status, now, threadId) as { address: string; project: string } | undefined;
+      RETURNING address, project`).get(status, status, now, status, now, threadId) as { address: string; project: string } | undefined;
     if (restored) this.boardAdd("notice", "orchestrator", restored.project, `${restored.address} is reachable again`,
       "The CoS can resend its dead letters.", threadId);
   }
@@ -1587,7 +1673,7 @@ export class Engine {
   private renderDirect(it: Item, again: boolean): string {
     const o = this.owner;
     const re = this.reLine(it.about);
-    const head = `[orchestrator] direct message ${it.id} from ${o.Name} (the owner, ${re ? `replying in the feed to ${re}` : "from the Projects tab"})${it.ref ? `, a follow-up of ${it.ref}` : ""}${again ? " (again)" : ""}:`;
+    const head = `[orchestrator] direct message ${it.id} from ${o.Name} (the owner, ${re ? `re ${re}` : "from the Projects tab"})${it.ref ? `, a follow-up of ${it.ref}` : ""}${again ? " (again)" : ""}:`;
     return [
       `${head} ${it.body}`,
       `(How to answer: orch_ack(id=${it.id}, outcome, note). The note is what ${o.name} reads on the Projects row, and the CoS gets a copy. An ack means taken, not finished: say in the note what you will do, and ack at once even for long work. Don't message ${o.name} any other way.`,
@@ -1600,7 +1686,7 @@ export class Engine {
   private renderCos(it: Item, again: boolean): string {
     const o = this.owner;
     const re = this.reLine(it.about);
-    return `${it.body}\n\n[orchestrator] ${o.Name}'s message ${it.id}${re ? `, re ${re}` : ""}${it.ref ? `, a follow-up of ${it.ref}` : ""}${again ? " (again)" : ""}. Answer it with orch_reply_owner(ref=${it.id}, text): your reply shows under it in ${o.name}'s feed. If a lead must answer, send the lead orch_send with ref=${it.id} first. Post progress here, then the outcome with final=true. It approves nothing.`;
+    return `${it.body}\n\n[orchestrator] ${o.Name}'s message ${it.id}${re ? `, re ${re}` : ""}${it.ref ? `, a follow-up of ${it.ref}` : ""}${again ? " (again)" : ""}. Answer it with orch_reply_owner(ref=${it.id}, text): your reply shows in ${o.name}'s Chat tab. If a lead must answer, send the lead orch_send with ref=${it.id} first. Post progress here, then the outcome with final=true. It approves nothing.`;
   }
 
   /** The last flush stopped at its pass limit with a deadline crossed in its last pass: flush again at once. */
@@ -1608,7 +1694,8 @@ export class Engine {
 
   /** When the wake timer must next flush (batched inbox): a pending wake or an unread deadline still to come, or null. */
   nextWakeAt(): number | null {
-    return this.batch.nextDue(this.now(), (itemId) => this.importPaused(itemId), (recipient) => this.steerAt(recipient), this.steerCheckedAt);
+    if (this.closed) return null;
+    return this.batch.nextDue(this.now(), (itemId) => this.importPaused(itemId), (recipient) => this.steerAt(recipient), this.steerCheckedAt, undefined, this.settings.inboxDebounceMs);
   }
 
   /** The end of the window the last flush's passes checked for crossed nudge thresholds. */
@@ -1616,6 +1703,7 @@ export class Engine {
 
   /** A claimed nudge, just before bb gets it: the agent is still mid-turn, unheld and unfenced, and the mail still waits. */
   nudgeDue(threadId: string, token: string): boolean {
+    if (this.closed) return false;
     const a = this.agentByThread(threadId);
     if (!a || a.status !== "active" || this.fenced.has(threadId) || (a.project && this.project(a.project)?.heldAt)) return false;
     return this.batch.nudgeStillDue(a, token);
@@ -1629,6 +1717,7 @@ export class Engine {
 
   /** Send every pending item whose recipient can take it. Safe to call often. */
   async flush(): Promise<void> {
+    if (this.closed) return;
     if (this.settings.batchInbox) {
       const paused = (itemId: string) => this.importPaused(itemId);
       const pass = () => this.batch.flush({
@@ -1639,10 +1728,11 @@ export class Engine {
         owner: this.owner.name,
         agent: (address) => this.agentByAddress(address),
         held: (a) => this.fenced.has(a.threadId) || !!(a.project && this.project(a.project)?.heldAt),
-        deliver: (a, text, token, bare) => this.ports.deliver(a.threadId, text, { id: `wake:${token}`, sender: "orchestrator", recipient: a.address, kind: "notice", body: bare } as Item),
+        deliver: (a, text, token, bare, meta) => this.ports.deliver(a.threadId, text, { id: `wake:${token}`, sender: "orchestrator", recipient: a.address, kind: "notice", body: bare, ...(meta ? { wake: meta } : {}) } as Item & { wake?: WakeMeta }),
         nudge: (a, text, token) => this.ports.deliver(a.threadId, text, { id: `nudge:${token}`, sender: "orchestrator", recipient: a.address, kind: "notice" } as Item),
         log: (text) => this.ports.log(text),
         dead: (recipient, token, note) => this.wakeDead(recipient, note, token),
+        releaseHostOfflineWake: this.ports.releaseHostOfflineWake,
         paused,
       });
       // A pass waits on each delivery; a deadline or a wake that came due meanwhile was judged with the time from before
@@ -1654,8 +1744,9 @@ export class Engine {
       let crossed = false;
       for (let i = 0, since = this.now(); i < 5; i++) {
         await pass();
+        if (this.closed) return;
         const now = this.now();
-        crossed = this.batch.cameDue(since, now, paused, (recipient) => this.steerAt(recipient));
+        crossed = this.batch.cameDue(since, now, paused, (recipient) => this.steerAt(recipient), undefined, this.settings.inboxDebounceMs);
         this.steerCheckedAt = now;
         if (!crossed) break;
         since = now;
@@ -1666,6 +1757,7 @@ export class Engine {
     }
     const rows = (this.db.prepare(`SELECT * FROM items WHERE state = 'pending' ORDER BY created_at`).all() as ItemRow[]).map(toItem);
     for (const it of rows) {
+      if (this.closed) return;
       if (this.inflight.has(it.id)) continue;
       if (it.sender === "orchestrator" && it.sendKey?.startsWith(ROLE_TOOLS_NOTICE)) {
         this.closeItems(`id = ?`, [it.id], "superseded", "role-tools notices go only with a batch wake");
@@ -1680,6 +1772,7 @@ export class Engine {
       this.inflight.add(it.id);
       try {
         const res = await this.ports.deliver(to.threadId, this.render(it, it.attempts > 0), it);
+        if (this.closed) return;
         const t = this.now();
         if (res.delivery === "sent") {
           this.db.prepare(`UPDATE items SET state = 'delivered', delivered_at = ?, attempts = attempts + 1 WHERE id = ? AND recipient = ? AND state = 'pending'`).run(t, it.id, it.recipient);
@@ -1691,6 +1784,7 @@ export class Engine {
         // held: stays pending until the thread starts again
         this.closeUnacked(it.id);
       } catch (e) {
+        if (this.closed) return;
         this.ports.log(`deliver ${it.id} to ${it.recipient} failed: ${String(e)}`);
       } finally {
         this.inflight.delete(it.id);
@@ -2254,8 +2348,14 @@ export class Engine {
     return tx(this.db, () => {
       const { copies, retired } = this.route(from, to);
       const retry = key ? this.db.prepare(`SELECT 1 FROM items WHERE sender = ? AND send_key = ?`).get(from.address, key) : null;
-      const it = this.put({ recipient: to, sender: from.address, kind: "message", ref, body, key, needsAck: true });
-      if (!retry && this.settings.batchInbox) this.batch.policy(it.id, policy);
+      const isRelay = Boolean(ref?.startsWith("d-"));
+      const explicitSeverity = policy.severity !== undefined;
+      const defaultTier = this.settings.batchInbox ? this.batch.wakeRules().tiers.message_default : "high";
+      const effectiveSeverity = policy.severity ?? (policy.needsReply || policy.dueAt != null || isRelay || defaultTier === "high" ? "ACTION" : "INFO");
+      const needsAck = !this.settings.batchInbox || effectiveSeverity === "ACTION" || policy.needsReply === true || policy.dueAt != null || isRelay;
+      const effectivePolicy: MailPolicy = { ...policy, severity: effectiveSeverity, explicitSeverity };
+      const it = this.put({ recipient: to, sender: from.address, kind: "message", ref, body, key, needsAck, policy: effectivePolicy });
+      if (!retry && this.settings.batchInbox) this.batch.policy(it.id, effectivePolicy);
       if (retired) {
         if (retry) return it;
         if (retired.retirement_kind === "cleared") this.dead(it, clearedReason(to));
@@ -2374,12 +2474,13 @@ export class Engine {
    * The sender gets the reply itself, so no ack note goes back.
    */
   private replyCloses(from: Agent, to: string, ref: string | null, reply: { id: string; body: string }): Item | null {
-    const open = (r: ItemRow | undefined) => !!r && r.kind === "message" && r.needs_ack === 1 && r.recipient === from.address && r.sender === to && ["pending", "queued", "delivered", "dead"].includes(r.state);
+    const open = (r: ItemRow | undefined, allowPassive = false) =>
+      !!r && r.kind === "message" && (allowPassive || r.needs_ack === 1) && r.recipient === from.address && r.sender === to && ["pending", "queued", "delivered", "dead"].includes(r.state);
     let it: Item | null = null;
     let how: string;
     if (ref?.startsWith("i-")) {
       const r = this.db.prepare(`SELECT * FROM items WHERE id = ?`).get(ref) as ItemRow | undefined;
-      if (!open(r)) return null;
+      if (!open(r, true)) return null;
       it = toItem(r!);
       how = `replied in ${reply.id}`;
     } else if (!ref) {
@@ -2576,8 +2677,9 @@ export class Engine {
       return { key, kind, id, title: r.title, project: r.project, line: r.kind === "dead" ? "cos" : null, rev: null };
     }
     if (kind === "msg") {
-      const it = this.item(id);
-      if (!it || (it.kind !== "owner.message" && it.kind !== "owner.cos")) return null;
+      const r = this.db.prepare(`SELECT * FROM items WHERE id = ? AND kind IN ('owner.message','owner.cos')`).get(id) as ItemRow | undefined;
+      if (!r) return null;
+      const it = toItem(r);
       return { key, kind, id, title: it.body.replace(/\s+/g, " ").slice(0, 80), project: it.recipient.startsWith("lead:") ? it.recipient.slice(5) : null, line: it.recipient, rev: null };
     }
     return null;
@@ -2704,13 +2806,8 @@ export class Engine {
     };
   }
 
-  /** One page of the Feed tab (core/feed.ts). `prompts`: the pending bb prompts the server last read for Needs you. */
   feed(opts: { cursor: string | null; filter: FeedFilter; limit?: number }, prompts: FeedPrompt[] = []): FeedPage {
     return feedPage(this.feedSource(prompts), opts);
-  }
-
-  feedLeftOut(since: number): number {
-    return leftOutCount(this.db, since);
   }
 
   cosLine(before: number | null, limit = 40): { entries: CosLineEntry[]; more: boolean } {
@@ -2983,7 +3080,7 @@ export class Engine {
         (res.pullRequest.state === "open" || res.pullRequest.state === "draft")) {
         for (const other of pending) if (other !== fresh) other.openedDuringRead = true;
       }
-      return res ? this.waitPrSeen(res, fresh) : [];
+      return res && !this.closed ? this.waitPrSeen(res, fresh) : [];
     } finally {
       pending.delete(fresh);
       if (!pending.size) this.prReadsInFlight.delete(key);
@@ -2995,6 +3092,7 @@ export class Engine {
     const pr = res.pullRequest;
     const url = pr.url.replace(/\/+$/, "");
     if (fresh && fresh.requestedUrl.replace(/\/+$/, "").toLowerCase() !== url.toLowerCase()) return [];
+    this.stampMergeSizes(url, res, fresh?.startedAt ?? this.now());
     if (fresh && pr.state === "closed" && (fresh.openedDuringRead ||
       this.db.prepare(`SELECT 1 FROM prs WHERE url = ? COLLATE NOCASE AND seen_at >= ?
         AND state IN ('open','draft') LIMIT 1`).get(url, fresh.startedAt))) return [];
@@ -3018,6 +3116,68 @@ export class Engine {
       if (fresh) this.mootPrCards(url, pr.state, fresh.startedAt);
       return this.checkWaits(url);
     });
+  }
+
+  /** The PRs of open merge cards, read each pass while the card is open so a moved head shows on it. */
+  mergeCardPrUrls(): string[] {
+    return (
+      this.db
+        .prepare(`SELECT DISTINCT json_extract(json, '$.orchestrator.pr_size.url') AS url FROM decisions WHERE action = 'merge' AND state IN ('open','asked') AND json_extract(json, '$.orchestrator.pr_size.url') IS NOT NULL ORDER BY 1`)
+        .all() as { url: string }[]
+    ).map((r) => r.url).filter((url) => PR_URL_RE.test(url));
+  }
+
+  private readonly sizeReads = new Set<Promise<void>>();
+  private readonly sizeQueue: { id: string; url: string; rev: number }[] = [];
+
+  /** Settles once every merge-card size read queued so far has stamped or given up. */
+  async prSizeReads(): Promise<void> {
+    while (this.sizeReads.size) await Promise.all([...this.sizeReads]);
+  }
+
+  /** Queues a read of a merge card's PR; the card is already filed, and a failed or slow read leaves it "size unread". */
+  private readMergeSize(id: string): void {
+    const st = this.decision(id)?.orchestrator.pr_size;
+    if (!st || !this.ports.readPr) return;
+    this.sizeQueue.push({ id, url: st.url, rev: st.rev });
+    this.nextSizeReads();
+  }
+
+  private nextSizeReads(): void {
+    const read = this.ports.readPr;
+    while (read && this.sizeReads.size < SIZE_READS_AT_ONCE && this.sizeQueue.length && !this.closed) {
+      const { id, url, rev } = this.sizeQueue.shift()!;
+      const at = this.now();
+      const p: Promise<void> = within(read(url, AbortSignal.timeout(SIZE_READ_MS)), SIZE_READ_MS)
+        .catch(() => null)
+        .then((res) => {
+          if (!this.closed) this.stampMergeSizes(url, res, at, { id, rev });
+        })
+        .catch((e: unknown) => this.ports.log(`merge-size ${id}: ${e instanceof Error ? e.message : String(e)}`))
+        .finally(() => {
+          this.sizeReads.delete(p);
+          this.nextSizeReads();
+        });
+      this.sizeReads.add(p);
+    }
+  }
+
+  /** Takes a reading into each open merge card on `url` (or only `only`), written beside the card so its revision stays the one the owner answers. */
+  private stampMergeSizes(url: string, res: PrResult | null, at: number, only?: { id: string; rev: number }): void {
+    const size = sizeOf(res, url, at);
+    if (!size) return;
+    const rows = this.db
+      .prepare(`SELECT id, json FROM decisions WHERE action = 'merge' AND state IN ('open','asked') AND lower(rtrim(json_extract(json, '$.orchestrator.pr_size.url'), '/')) = ?${only ? " AND id = ?" : ""}`)
+      .all(...(only ? [prKey(url), only.id] : [prKey(url)])) as { id: string; json: string }[];
+    let wrote = false;
+    for (const r of rows) {
+      const st = (JSON.parse(r.json) as Decision).orchestrator.pr_size;
+      const next = st ? withSize(st, size, only ? only.rev : null) : null;
+      if (!next) continue;
+      this.db.prepare(`UPDATE decisions SET json = json_set(json, '$.orchestrator.pr_size', json(?)) WHERE id = ?`).run(JSON.stringify(next), r.id);
+      wrote = true;
+    }
+    if (wrote) this.ports.changed(["decisions"]);
   }
 
   /**
@@ -3296,6 +3456,7 @@ export class Engine {
   }
 
   reconcileStatusAsks(): void {
+    if (this.closed) return;
     tx(this.db, () => {
       if (this.cursor("status-asks.backfilled") !== null) return;
       const rows = this.db.prepare("SELECT s.project, s.json FROM lead_status s JOIN projects p ON p.slug=s.project WHERE p.archived_at IS NULL").all() as { project: string; json: string }[];
@@ -3498,11 +3659,8 @@ export class Engine {
     return readBoard(this.db, this.now(), opts);
   }
 
-  /** `days(now)`: the starts of the days to chart, in the owner's zone. */
-  boardShipped(o: { since: number | null; project?: string | null; days: (now: number) => number[]; before?: ShippedCursor | null; limit?: number }): ShippedLog {
-    const now = this.now();
-    if (o.since !== null && o.since > now) throw new Error("since is later than now");
-    return shippedLog(this.db, now, { project: o.project ?? null, since: o.since ?? now - BOARD_SHIPPED_MS, days: o.days(now), before: o.before ?? null, limit: o.limit });
+  boardShipped(project: string) {
+    return shippedLog(this.db, project, this.now());
   }
 
   /**
@@ -3543,8 +3701,8 @@ export class Engine {
   }
 
   /** Log the work board's column changes since the last settle (task_moves); from the tick, once a minute. */
-  settleBoard(): number {
-    return tx(this.db, () => settleColumns(this.db, this.now(), { log: true, by: "engine" }));
+  settleBoard(shared?: Gathered): number {
+    return tx(this.db, () => settleColumns(this.db, this.now(), { log: true, by: "engine" }, shared));
   }
 
   /**
@@ -3600,11 +3758,11 @@ export class Engine {
    * listing its tasks that look finished but have a live thread idling on them, each task at most once a day. A
    * project with no lead is not stamped, so its lead hears once it starts.
    */
-  flagStaleTasks(): StaleTask[] {
+  flagStaleTasks(shared?: Gathered): StaleTask[] {
     return tx(this.db, () => {
       const now = this.now();
       const byProject = new Map<string, StaleTask[]>();
-      for (const t of staleTasks(this.db, now)) byProject.set(t.project, [...(byProject.get(t.project) ?? []), t]);
+      for (const t of staleTasks(this.db, now, shared)) byProject.set(t.project, [...(byProject.get(t.project) ?? []), t]);
       const sent: StaleTask[] = [];
       for (const [project, tasks] of byProject) {
         const lead = `lead:${project}`;
@@ -3630,6 +3788,23 @@ export class Engine {
       for (const r of rows) cols.set(r.id, r.col);
     }
     return cols;
+  }
+
+  private clearStepPlanning(project: string | null, taskId: string | null): void {
+    if (!project || !taskId) return;
+    const row = this.db.prepare(`SELECT json FROM lead_status WHERE project = ?`).get(project) as { json: string } | undefined;
+    if (!row) return;
+    const status = decodeStatus(row.json);
+    if (!status) return;
+    let changed = false;
+    for (const step of status.steps) {
+      if (step.id === taskId && step.stage) {
+        delete step.stage;
+        delete step.stageAt;
+        changed = true;
+      }
+    }
+    if (changed) this.db.prepare(`UPDATE lead_status SET json = ? WHERE project = ?`).run(JSON.stringify(status), project);
   }
 
   leadStatus(project: string): LeadStatus | null {
@@ -3826,20 +4001,22 @@ export class Engine {
       const options = this.options(input.options, 2);
       const tooLong = cardRefusal({ question: input.question, context: input.context, options, kind: d.kind });
       if (tooLong) throw new EngineError("invalid", tooLong);
-      if (d.kind === "plan") d.orchestrator.plan = planOf(options, input.threads ?? d.orchestrator.plan?.threads ?? 1);
+      const parsedBlocks = input.blocks !== undefined ? parseBlocks(input.blocks) : d.request.blocks;
+      if (d.kind === "plan") d.orchestrator.plan = planOf(options, input.threads ?? d.orchestrator.plan?.threads ?? 1, input.planThreads ?? d.orchestrator.plan?.specs);
       else if (options.some((o) => o.go)) throw new EngineError("invalid", "only a plan has a go option");
       const r = d.request;
       r.title = oneLine(input.title, 60, "title");
       r.question = oneLine(input.question, 600, "question");
       r.context = (input.context ?? "").slice(0, 8192);
       r.options = options;
-      if (input.blocks !== undefined) r.blocks = parseBlocks(input.blocks);
+      if (input.blocks !== undefined) r.blocks = parsedBlocks;
       if (input.task) d.orchestrator.task = this.workTask(by, input.task).id;
       // a merge card stays one: the owner's yes is read against its PR, so a revision can't drop it
       if (d.orchestrator.action === "merge" && !(r.blocks ?? []).some((b) => b.kind === "pr")) throw new EngineError("invalid", `${id} is a merge card: its revision needs a pr block (the PR's URL, and a one-line verdict as its note)`);
       if (d.orchestrator.at_level !== "lead") this.gate(d);
       const n = (d.orchestrator.revised?.count ?? 0) + 1;
       d.orchestrator.revised = { count: n, at: iso(this.now()), why };
+      if (d.orchestrator.action === "merge") d.orchestrator.pr_size = unreadStamp(d, this.now());
       // on the owner's screen: the asker's new wording replaces the CoS's; same place in the list, no new push
       if (d.ask) d.ask = { ...d.ask, title: r.title, question: r.question, context: r.context, options: options.map((o, i) => ({ ...o, recommended: i === 0 })) };
       // cards merged into it duplicated the old question: one answer to the new one mustn't settle them, so each goes
@@ -3872,6 +4049,12 @@ export class Engine {
 
   /** File a question. A thread's goes to its lead; a lead's or the Steward's to the CoS. Never blocks. */
   ask(by: Agent, input: AskInput): Decision {
+    const d = this.fileAsk(by, input);
+    if (d.orchestrator.pr_size && !d.orchestrator.pr_size.filed) this.readMergeSize(d.id);
+    return d;
+  }
+
+  private fileAsk(by: Agent, input: AskInput): Decision {
     if (by.role === "cos") throw new EngineError("forbidden", `the CoS asks ${this.owner.name} through triage(ask_person)`);
     if (input.revises) return this.revise(by, input.revises, input);
     const t = this.now();
@@ -3886,10 +4069,11 @@ export class Engine {
     const kind = input.kind ?? "question";
     const tooLong = cardRefusal({ question: input.question, context: input.context, options, kind });
     if (tooLong) throw new EngineError("invalid", tooLong);
-    let plan: { threads: number; go: string } | null = null;
+    const parsedBlocks = parseBlocks(input.blocks);
+    let plan: { threads: number; go: string; specs?: PlanThreadSpec[] } | null = null;
     if (kind === "plan") {
       if (by.role !== "lead") throw new EngineError("forbidden", "only a lead files a plan card");
-      plan = planOf(options, input.threads ?? 1);
+      plan = planOf(options, input.threads ?? 1, input.planThreads);
     } else if (options.some((o) => o.go)) throw new EngineError("invalid", "only a plan has a go option");
     const atCos = by.role !== "thread";
     const asker = by.address;
@@ -3922,7 +4106,7 @@ export class Engine {
           question: oneLine(input.question, 600, "question"),
           context: (input.context ?? "").slice(0, 8192),
           options,
-          blocks: parseBlocks(input.blocks),
+          blocks: parsedBlocks,
         },
         reply_to: { labels: { "orchestrator.address": asker }, terminal: null, machine: null },
         ask: null,
@@ -3951,6 +4135,8 @@ export class Engine {
         },
       };
       if (atCos) this.gate(d);
+      const size = unreadStamp(d, t);
+      if (size) d.orchestrator.pr_size = size;
       this.save(d, "add", by.address, null, null);
       if (scoping) {
         this.fileInScope(d, by.address);
@@ -4009,10 +4195,34 @@ export class Engine {
     const t = this.now();
     d.orchestrator.at_level = "cos";
     d.orchestrator.triage.filed_at = iso(t);
-    d.orchestrator.triage.due_at = iso(t + this.settings.escalateMs);
+    d.orchestrator.triage.delivered_at = null;
+    d.orchestrator.triage.due_at = iso(t + this.settings.escalateMs + (this.settings.batchInbox ? TRIAGE_CEILING_GRACE_MS : 0));
     const it = this.put({ recipient: "cos", sender: by, kind: "decision.new", ref: d.id, body: this.describe(d, "cos") + this.likelyMoot(d, t), needsAck: false });
     d.cos_notified_at = iso(t);
     this.save(d, "notify", "engine", `inbox ${it.id}`, null);
+  }
+
+  private markTriageDelivered(ids: string[], at: number): void {
+    if (!ids.length || this.closed || !this.settings.batchInbox) return;
+    let updated = false;
+    tx(this.db, () => {
+      for (const id of ids) {
+        const d = this.decision(id);
+        if (!d || d.state !== "open" || d.orchestrator.at_level !== "cos" || d.orchestrator.triage.triaged_at) continue;
+        const filedAt = d.orchestrator.triage.filed_at ? Date.parse(d.orchestrator.triage.filed_at) : at;
+        const ceiling = filedAt + this.settings.escalateMs + TRIAGE_CEILING_GRACE_MS;
+        const candidate = Math.min(ceiling, at + this.settings.escalateMs);
+        const currentDue = d.orchestrator.triage.due_at ? Date.parse(d.orchestrator.triage.due_at) : 0;
+        const nextDue = d.orchestrator.triage.delivered_at ? Math.max(currentDue, candidate) : candidate;
+        if (d.orchestrator.triage.delivered_at && nextDue === currentDue) continue;
+        d.orchestrator.triage.delivered_at = iso(at);
+        d.orchestrator.triage.due_at = iso(nextDue);
+        this.db.prepare(`UPDATE decisions SET triage_due_at = ?, json = ? WHERE id = ?`).run(nextDue, JSON.stringify(d), d.id);
+        this.ports.mirror(d);
+        updated = true;
+      }
+    });
+    if (updated) this.ports.changed(["decisions"]);
   }
 
   /**
@@ -4300,7 +4510,7 @@ export class Engine {
       sender: a.by === "person" ? "person" : a.by,
       kind: "decision.answer",
       ref: d.id,
-      body: `${JSON.stringify(d.ask?.title ?? d.request.title)} answered: ${what}.${detail}${relayHint} Close it with ack(id=${JSON.stringify(d.id)}, outcome) once acted on.`,
+      body: `${JSON.stringify(d.ask?.title ?? d.request.title)} answered: ${what}.${d.orchestrator.action === "merge" && d.orchestrator.pr_size ? headWords(d.orchestrator.pr_size, this.now(), ago) : ""}${detail}${relayHint} Close it with ack(id=${JSON.stringify(d.id)}, outcome) once acted on.`,
       key: `answer:${d.id}`,
       needsAck: true,
     });
@@ -4992,8 +5202,11 @@ export class Engine {
   }
 
   /** `ref`: the lead's message this report answers, which it closes as replied (a reply counts as the ack). */
-  report(by: Agent, title: string, body: string, pr: string | null, ref: string | null = null): string {
-    return tx(this.db, () => {
+  report(by: Agent, title: string, body: string, pr: string | null, ref: string | null = null, stage?: "planning" | null): string {
+    if (stage !== undefined && stage !== null && stage !== "planning") {
+      throw new EngineError("invalid", 'stage must be "planning"');
+    }
+    const out = tx(this.db, () => {
       this.boardAdd(pr ? "pr" : "report", by.address, by.project, oneLine(title, 120, "title"), body, pr);
       if (by.role === "lead" && ref && this.receiveFollowup(by, ref, `${title}\n${body}${pr ? `\n${pr}` : ""}`)) {
         this.closeItems("id = ?", [ref], "replied", title);
@@ -5004,14 +5217,69 @@ export class Engine {
         if (pending.length) return `On the board. The CoS is waiting on ${pending.map((row) => row.message).join(", ")}. If this report answers a request, send its outcome to the CoS with orch_send and that message id as ref.`;
       }
       if (by.role !== "thread") return "On the board.";
+      if (stage === "planning") {
+        this.db.prepare(`UPDATE agents SET stage = 'planning', stage_at = ? WHERE thread_id = ?`).run(this.now(), by.threadId);
+      } else if (stage === null || pr) {
+        this.db.prepare(`UPDATE agents SET stage = NULL, stage_at = NULL WHERE thread_id = ?`).run(by.threadId);
+      }
       // a reported PR belongs to the thread's task even if bb never reads it: unread, it keeps the task off Shipped
-      if (pr) linkPr(this.db, pr, addressTask(this.db, by.address), "report", by.address, this.now());
+      if (pr) {
+        const task = addressTask(this.db, by.address);
+        linkPr(this.db, pr, task, "report", by.address, this.now());
+        this.clearStepPlanning(by.project, task);
+      }
       const lead = `lead:${by.project}`;
       const it = this.put({ recipient: lead, sender: by.address, kind: "notice", ref: ref?.startsWith("i-") ? ref : null, body: `report: ${JSON.stringify(title)}${pr ? ` (${pr})` : ""}. It is on the board.`, needsAck: false });
       // a report wakes its lead: new threads' turn ends do not (parentNotifications "stuck")
       if (this.settings.batchInbox) this.batch.policy(it.id, { severity: "ACTION" });
       const closed = this.replyCloses(by, lead, ref?.trim() || null, { id: it.id, body: `report ${JSON.stringify(title)}${pr ? ` (${pr})` : ""}: ${body}` });
       return `On the board and sent to your lead.${closed ? ` It closes ${closed.id} as replied.` : ""}`;
+    });
+    if (by.role === "thread" && (stage !== undefined || pr)) this.ports.changed();
+    return out;
+  }
+
+  clearSilentFlag(threadId: string): void {
+    this.db.prepare(`DELETE FROM cursors WHERE name IN (?, ?)`).run(`silent.at:${threadId}`, `silent.seq:${threadId}`);
+  }
+
+  isSilentFlagged(threadId: string, activity: { at: number; seq: number | null }): boolean {
+    if (this.closed) return false;
+    const prevAt = this.cursor(`silent.at:${threadId}`);
+    if (prevAt === null || activity.at > prevAt) return false;
+    const prevSeq = this.cursor(`silent.seq:${threadId}`);
+    return activity.seq === null || prevSeq === null || prevSeq < 0 || activity.seq <= prevSeq;
+  }
+
+  recordSilentActivity(threadId: string, expectedAddress: string, activity: { at: number; seq: number | null }, now: number, thresholdMs: number): boolean {
+    if (this.closed) return false;
+    return tx(this.db, () => {
+      const a = this.agentByThread(threadId);
+      if (!a || a.role !== "thread" || a.address !== expectedAddress || a.status !== "active" || !a.project) return false;
+      const proj = this.project(a.project);
+      if (proj?.heldAt !== null && proj?.heldAt !== undefined) return false;
+      if (proj?.archivedAt !== null && proj?.archivedAt !== undefined) return false;
+      const lead = this.agentByAddress(`lead:${a.project}`);
+      if (!lead || lead.status === "archived") return false;
+      const age = now - activity.at;
+      if (age <= thresholdMs) {
+        this.clearSilentFlag(threadId);
+        return false;
+      }
+      if (this.isSilentFlagged(threadId, activity)) return false;
+      this.setCursor(`silent.at:${threadId}`, activity.at);
+      this.setCursor(`silent.seq:${threadId}`, activity.seq ?? -1);
+      const mins = Math.floor(age / 60_000);
+      const stampIso = iso(activity.at);
+      const sinceUtc =
+        stampIso.slice(0, 10) === iso(now).slice(0, 10)
+          ? `${stampIso.slice(11, 16)}Z`
+          : `${stampIso.slice(0, 16).replace("T", " ")}Z`;
+      const body = `${a.address} has been active with no output for ${mins} min (since ${sinceUtc}). Check it: a hung test or a stuck turn.`;
+      const key = `silent:${threadId}:${a.activeAt ?? 0}:${activity.at}:${activity.seq ?? "none"}`;
+      const it = this.put({ recipient: lead.address, sender: "orchestrator", kind: "notice", ref: null, body, key, needsAck: false });
+      if (this.settings.batchInbox) this.batch.policy(it.id, { severity: "ACTION" });
+      return true;
     });
   }
 
@@ -5069,6 +5337,7 @@ export class Engine {
 
 
   ensureProject(slug: string, bbProjectId: string | null): void {
+    if (this.closed) return;
     this.db.prepare(`INSERT OR IGNORE INTO projects (slug, bb_project_id, created_at) VALUES (?, ?, ?)`).run(slug, bbProjectId, this.now());
     if (bbProjectId) this.db.prepare(`UPDATE projects SET bb_project_id = ? WHERE slug = ? AND bb_project_id IS NULL`).run(bbProjectId, slug);
   }
@@ -5083,6 +5352,150 @@ export class Engine {
     return (this.db.prepare(`SELECT * FROM projects`).all() as ProjectDbRow[])
       .map(toProjectRow)
       .sort((a, b) => rank(a.priority) - rank(b.priority) || a.slug.localeCompare(b.slug));
+  }
+
+  projectOrderPref(): ProjectOrderPref {
+    const row = this.db.prepare(`SELECT mode, slugs FROM project_order WHERE id = 1`).get() as { mode: string; slugs: string } | undefined;
+    if (!row || !(PROJECT_ORDER_MODES as readonly string[]).includes(row.mode)) {
+      return { mode: "priority", slugs: [], saved: false };
+    }
+    const mode = row.mode as ProjectOrderMode;
+    if (mode !== "custom") return { mode, slugs: [], saved: true };
+    let parsed: unknown = [];
+    try {
+      parsed = JSON.parse(row.slugs);
+    } catch {
+      parsed = [];
+    }
+    const raw = Array.isArray(parsed) ? parsed.filter((s): s is string => typeof s === "string") : [];
+    const known = new Set((this.db.prepare(`SELECT slug FROM projects`).all() as { slug: string }[]).map((r) => r.slug));
+    return { mode, slugs: sanitizeProjectOrderSlugs(raw, known), saved: true };
+  }
+
+  setProjectOrder(mode: ProjectOrderMode, slugs: readonly string[] = []): ProjectOrderPref {
+    if (!(PROJECT_ORDER_MODES as readonly string[]).includes(mode)) {
+      throw new EngineError("invalid", `order mode is one of ${PROJECT_ORDER_MODES.join(", ")}`);
+    }
+    const known = new Set((this.db.prepare(`SELECT slug FROM projects`).all() as { slug: string }[]).map((r) => r.slug));
+    const clean = mode === "custom" ? sanitizeProjectOrderSlugs(slugs, known) : [];
+    this.db
+      .prepare(
+        `INSERT INTO project_order (id, mode, slugs, updated_at) VALUES (1, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET mode = excluded.mode, slugs = excluded.slugs, updated_at = excluded.updated_at`,
+      )
+      .run(mode, JSON.stringify(clean), this.now());
+    this.ports.changed(["project_order"]);
+    return { mode, slugs: clean, saved: true };
+  }
+
+  projectNeedsCounts(): Map<string, number> {
+    const counts = new Map<string, number>();
+    const add = (slug: string | null, n: number) => {
+      if (slug && n > 0) counts.set(slug, (counts.get(slug) ?? 0) + n);
+    };
+    for (const r of this.db
+      .prepare(
+        `SELECT project, COUNT(*) AS n FROM decisions
+         WHERE project IS NOT NULL AND state = 'asked' AND at_level != 'lead'
+           AND COALESCE(json_extract(json, '$.orchestrator.scope'), 0) = 0
+           AND json_extract(json, '$.orchestrator.held') IS NULL
+           AND json_extract(json, '$.deferred') IS NULL
+         GROUP BY project`,
+      )
+      .all() as { project: string | null; n: number }[]) {
+      add(r.project, r.n);
+    }
+    for (const r of this.db
+      .prepare(
+        `SELECT project, COUNT(*) AS n FROM owner_actions
+         WHERE project IS NOT NULL AND project != '' AND state IN ('requested', 'accepted')
+         GROUP BY project`,
+      )
+      .all() as { project: string | null; n: number }[]) {
+      add(r.project, r.n);
+    }
+    for (const r of this.db
+      .prepare(
+        `SELECT project, COUNT(*) AS n FROM deliverables
+         WHERE project IS NOT NULL AND state = 'review'
+           AND COALESCE(json_extract(json, '$.board'), 0) = 0
+           AND COALESCE(json_extract(json, '$.scope'), 0) = 0
+         GROUP BY project`,
+      )
+      .all() as { project: string | null; n: number }[]) {
+      add(r.project, r.n);
+    }
+    return counts;
+  }
+
+  projectActivity(): Map<string, number> {
+    const latest = new Map<string, number>();
+    const bump = (slug: string | null, at: number | null | undefined) => {
+      if (slug && typeof at === "number" && Number.isFinite(at) && at > (latest.get(slug) ?? 0)) {
+        latest.set(slug, at);
+      }
+    };
+    for (const r of this.db.prepare(`SELECT slug, created_at FROM projects`).all() as { slug: string; created_at: number }[]) {
+      bump(r.slug, r.created_at);
+    }
+    for (const r of this.db.prepare(`SELECT project, MAX(at) AS at FROM events WHERE project IS NOT NULL GROUP BY project`).all() as { project: string | null; at: number | null }[]) {
+      bump(r.project, r.at);
+    }
+    for (const r of this.db.prepare(`SELECT project, MAX(at) AS at FROM board WHERE project IS NOT NULL GROUP BY project`).all() as { project: string | null; at: number | null }[]) {
+      bump(r.project, r.at);
+    }
+    for (const r of this.db.prepare(`SELECT project, updated_at AS at FROM lead_status`).all() as { project: string | null; at: number | null }[]) {
+      bump(r.project, r.at);
+    }
+    for (const r of this.db.prepare(`SELECT project, MAX(updated_at) AS at FROM deliverables WHERE project IS NOT NULL GROUP BY project`).all() as { project: string | null; at: number | null }[]) {
+      bump(r.project, r.at);
+    }
+    for (const r of this.db.prepare(`SELECT project, MAX(updated_at) AS at FROM decisions WHERE project IS NOT NULL GROUP BY project`).all() as { project: string | null; at: number | null }[]) {
+      bump(r.project, r.at);
+    }
+    for (const r of this.db.prepare(`SELECT project, MAX(COALESCE(active_at, idle_at, created_at)) AS at FROM agents WHERE project IS NOT NULL GROUP BY project`).all() as { project: string | null; at: number | null }[]) {
+      bump(r.project, r.at);
+    }
+    return latest;
+  }
+
+  orderedProjects(extraNeeds?: ReadonlyMap<string, number>): ProjectRow[] {
+    const rows = this.projects();
+    const pref = this.projectOrderPref();
+    if (!pref.saved || pref.mode === "priority") return rows;
+    if (pref.mode === "alpha" || pref.mode === "custom") return sortProjects(rows, pref);
+    if (pref.mode === "needs_you") {
+      const counts = this.projectNeedsCounts();
+      if (extraNeeds) {
+        for (const [slug, n] of extraNeeds) {
+          if (n > 0) counts.set(slug, (counts.get(slug) ?? 0) + n);
+        }
+      }
+      return sortProjects(
+        rows.map((p) => ({ ...p, needsCount: counts.get(p.slug) ?? 0 })),
+        pref,
+      ).map(({ needsCount: _, ...p }) => p);
+    }
+    const activity = this.projectActivity();
+    return sortProjects(
+      rows.map((p) => ({ ...p, lastActivityAt: activity.get(p.slug) ?? p.createdAt })),
+      pref,
+    ).map(({ lastActivityAt: _, ...p }) => p);
+  }
+
+  projectOrderPreviews(): { needsYou: string[]; recent: string[] } {
+    const rows = this.projects();
+    const counts = this.projectNeedsCounts();
+    const activity = this.projectActivity();
+    const needsYou = sortProjects(
+      rows.map((p) => ({ ...p, needsCount: counts.get(p.slug) ?? 0 })),
+      { mode: "needs_you" },
+    ).map((p) => p.slug);
+    const recent = sortProjects(
+      rows.map((p) => ({ ...p, lastActivityAt: activity.get(p.slug) ?? p.createdAt })),
+      { mode: "recent" },
+    ).map((p) => p.slug);
+    return { needsYou, recent };
   }
 
   /**
@@ -5593,6 +6006,34 @@ export class Engine {
     return (this.db.prepare(`SELECT thread_id FROM agents WHERE project = ? UNION SELECT thread_id FROM events WHERE project = ? AND thread_id IS NOT NULL`).all(slug, slug) as { thread_id: string }[]).map((r) => r.thread_id);
   }
 
+  private attachReplyState(items: HistoryInput["items"]): HistoryInput["items"] {
+    const pairs = new Map<string, [string, string]>();
+    for (const it of items) {
+      if (it.state !== "dead" && it.inbox_acked_at != null && it.inbox_acked_at > 0) {
+        const k = `${it.recipient}\0${it.sender}`;
+        if (!pairs.has(k)) pairs.set(k, [it.recipient, it.sender]);
+      }
+    }
+    if (!pairs.size) return items;
+    const lastReply = new Map<string, number>();
+    const q = prepareHinted(
+      this.db,
+      "items_sender_recipient",
+      `SELECT created_at FROM items INDEXED BY items_sender_recipient
+       WHERE sender = ? AND recipient = ? AND kind = 'message' AND state <> 'dead' AND COALESCE(send_key, '') NOT LIKE 'acknote:%'
+       ORDER BY created_at DESC LIMIT 1`,
+    );
+    for (const [k, [from, to]] of pairs) {
+      const r = q.get(from, to) as { created_at: number } | undefined;
+      if (r) lastReply.set(k, r.created_at);
+    }
+    return items.map((it) => {
+      if (it.state === "dead" || !(it.inbox_acked_at != null && it.inbox_acked_at > 0)) return it;
+      const at = lastReply.get(`${it.recipient}\0${it.sender}`) ?? null;
+      return at === null ? it : { ...it, last_reply_at: at };
+    });
+  }
+
   /**
    * One project's history for its page (history.ts): every lead and thread that held one of its addresses, from the
    * events log and the current tables, and what waits on what. `providers`: bb's provider per thread id, where known.
@@ -5622,9 +6063,16 @@ export class Engine {
         heldBehind: d.orchestrator.held?.behind ?? null,
       };
     });
-    const items = (
-      this.db.prepare(`SELECT id, sender, recipient, kind, state, body, created_at FROM items WHERE needs_ack = 1 AND (state IN ('pending','queued','delivered') OR state = 'dead')`).all() as HistoryInput["items"]
+    const rawItems = (
+      this.db
+        .prepare(
+          `SELECT i.id, i.sender, i.recipient, i.kind, i.state, i.body, i.created_at, e.acked_at AS inbox_acked_at
+           FROM items i LEFT JOIN inbox_entries e ON e.item_id = i.id
+           WHERE i.needs_ack = 1 AND i.state IN ('pending','queued','delivered','dead')`,
+        )
+        .all() as HistoryInput["items"]
     ).filter((i) => ours(i.sender) || ours(i.recipient));
+    const items = this.attachReplyState(rawItems);
     const waits = (this.db.prepare(`SELECT id, owner, pr_url, cond, created_at FROM waits WHERE closed_at IS NULL`).all() as HistoryInput["waits"]).filter((w) => ours(w.owner));
     const prs = this.db.prepare(`SELECT thread_id, url, number, state, checks, sig, attention FROM prs`).all() as HistoryInput["prs"];
     const ids = new Set([...agents.map((a) => a.thread_id), ...events.map((e) => e.thread_id)]);
@@ -5654,9 +6102,19 @@ export class Engine {
         )
         .all() as { id: string; state: string; level: string; asker: string; origin: string; project: string | null; title: string; created: string; asked: string | null; deferred: number; held: string | null; question: string | null }[]
     ).map((d) => ({ id: d.id, state: d.state, level: d.level, asker: d.asker, origin: d.origin, title: d.title, createdAt: Date.parse(d.created), askedAt: Date.parse(d.asked ?? d.created), endedAt: null, deferred: !!d.deferred, heldBehind: d.held, question: d.question ?? undefined }) satisfies DecisionLite);
-    const items = this.db
-      .prepare(`SELECT id, sender, recipient, kind, state, substr(body, 1, 200) AS body, created_at FROM items WHERE needs_ack = 1 AND state IN ('pending','queued','delivered','dead') AND (sender LIKE 'lead:%' OR sender LIKE 'thread:%' OR recipient LIKE 'lead:%' OR recipient LIKE 'thread:%')`)
-      .all() as HistoryInput["items"];
+    const active = new Set(projects.map((p) => p.slug));
+    const activeAddresses = new Set(agents.filter((a) => active.has(a.project)).map((a) => a.address));
+    const rawSummaryItems = (
+      this.db
+        .prepare(
+          `SELECT i.id, i.sender, i.recipient, i.kind, i.state, substr(i.body, 1, 200) AS body, i.created_at, e.acked_at AS inbox_acked_at
+           FROM items i LEFT JOIN inbox_entries e ON e.item_id = i.id
+           WHERE i.needs_ack = 1 AND i.state IN ('pending','queued','delivered','dead')
+             AND (i.sender LIKE 'lead:%' OR i.sender LIKE 'thread:%' OR i.recipient LIKE 'lead:%' OR i.recipient LIKE 'thread:%')`,
+        )
+        .all() as HistoryInput["items"]
+    ).filter((i) => activeAddresses.has(i.sender) || activeAddresses.has(i.recipient));
+    const items = this.attachReplyState(rawSummaryItems);
     const waits = this.db.prepare(`SELECT id, owner, pr_url, cond, created_at FROM waits WHERE closed_at IS NULL`).all() as HistoryInput["waits"];
     const prs = this.db.prepare(`SELECT thread_id, url, number, state, checks, sig, attention, seen_at FROM prs`).all() as SummaryInput["prs"];
     const deliverables = this.db.prepare(`SELECT id, project, title, state, updated_at FROM deliverables WHERE state = 'review' OR (state = 'approved' AND updated_at >= ?)`).all(since) as { id: string; project: string | null; title: string; state: string; updated_at: number }[];
@@ -5679,7 +6137,6 @@ export class Engine {
     for (const r of this.db.prepare(`SELECT project, title, MAX(updated_at) AS at FROM deliverables WHERE state = 'approved' GROUP BY project`).all() as { project: string | null; title: string; at: number }[]) later(r.project, `Approved: ${r.title}`, r.at);
     for (const r of this.db.prepare(`SELECT m.project, (SELECT note FROM events WHERE kind = 'pr' AND value = 'merged' AND project = m.project AND at = m.at ORDER BY rowid LIMIT 1) AS note, m.at FROM (SELECT project, MAX(at) AS at FROM events WHERE kind = 'pr' AND value = 'merged' AND project IS NOT NULL GROUP BY project) m`).all() as { project: string; note: string | null; at: number }[]) later(r.project, `PR ${r.note ? `#${r.note} ` : ""}merged`, r.at);
     // the cards the leads' own waits and blockers name, in any state, to drop a wait that was answered
-    const active = new Set(projects.map((p) => p.slug));
     const named = [...statuses].filter(([slug]) => active.has(slug)).flatMap(([, s]) => [...waitsOf(s).filter((w) => w.kind === "owner" && w.ref?.startsWith("d-")).map((w) => w.ref!), ...s.blockers.flatMap((b) => b.match(/\bd-[0-9A-Za-z-]+/g) ?? [])]);
     const cards = new Map<string, { state: string; answeredAt: number | null }>();
     // a merged card has no answer until the card it went into is answered, which gives it that answer (triageMerge)
@@ -5687,6 +6144,17 @@ export class Engine {
     for (const id of named) {
       const r = card.get(id) as { state: string; at: string | null } | undefined;
       if (r) cards.set(id, { state: r.state, answeredAt: r.at ? Date.parse(r.at) : null });
+    }
+    const namedItems = [...statuses]
+      .filter(([slug]) => active.has(slug))
+      .flatMap(([, s]) => waitsOf(s).filter((w) => w.ref?.startsWith("i-")).map((w) => w.ref!));
+    const refItems = new Map<string, { state: string }>();
+    if (namedItems.length) {
+      const itemState = this.db.prepare(`SELECT state FROM items WHERE id = ?`);
+      for (const id of new Set(namedItems)) {
+        const r = itemState.get(id) as { state: string } | undefined;
+        if (r) refItems.set(id, r);
+      }
     }
     // cards answered after the oldest live status with a blocker: what can cover a blocker (history.ts blockerCovered);
     // archived projects' statuses don't widen it. The answer time's index (db.ts decisions_answer_at) reads only those answers.
@@ -5728,6 +6196,7 @@ export class Engine {
           cards,
           refPrs,
           refAgents,
+          refItems,
           answered: answered.filter((d) => d.project === p.slug || ours.has(d.asker) || ours.has(d.origin)).map((d) => ({ id: d.id, text: `${d.title} ${d.question ?? ""}`, answeredAt: d.answeredAt })),
           last: last.get(p.slug) ?? null,
           done: [
@@ -5761,16 +6230,8 @@ export class Engine {
    * `scopeTask` the thread is that open task's scoping thread: its spawn row names the task.
    */
   reserveSpawn(lead: Agent, planId: string, scopeTask: string | null = null, brief?: { title: string; prompt: string }): string {
-    if (lead.role !== "lead") throw new EngineError("forbidden", "only a lead starts threads");
     return tx(this.db, () => {
-      if (this.project(lead.project!)?.heldAt) throw new EngineError("bad_state", `${lead.project} is on hold`);
-      const d = this.approvedPlan(lead, planId);
-      if ((d.answer?.source?.startsWith(TIMEOUT_PLAN_SOURCE) || d.answer?.source?.startsWith("standing rule on timeout (")) &&
-        (!brief || !timeoutPlanTextSafe(brief.title, brief.prompt))) {
-        throw new EngineError("forbidden", `${planId} was settled on timeout and this thread brief does not pass the plan action gate. Ask again with the full brief for explicit approval.`);
-      }
-      const used = (this.db.prepare(`SELECT COUNT(*) AS c FROM spawns WHERE plan_id = ?`).get(planId) as { c: number }).c;
-      if (used >= d.orchestrator.plan!.threads) throw new EngineError("bad_state", `${planId} allows ${d.orchestrator.plan!.threads} thread(s); all started`);
+      const d = this.checkPlanSlot(lead, planId, brief);
       const task = scopeTask ? this.resolveTask(lead, scopeTask).id : null;
       // the plan's work-board task, while it isn't dropped: the thread is attached to it
       const work = d.orchestrator.task ? (this.db.prepare(`SELECT id FROM tasks WHERE id = ? AND state <> 'dropped'`).get(d.orchestrator.task) as { id: string } | undefined)?.id ?? null : null;
@@ -5778,6 +6239,20 @@ export class Engine {
       this.db.prepare(`INSERT INTO spawns (thread_id, plan_id, via, lead, created_at, scope_task, task) VALUES (?, ?, 'plan', ?, ?, ?, ?)`).run(token, planId, lead.address, this.now(), task, work);
       return token;
     });
+  }
+
+  /** Whether `lead` may start one more thread of `planId` now: refuses exactly as reserveSpawn does, without taking the slot. */
+  checkPlanSlot(lead: Agent, planId: string, brief?: { title: string; prompt: string }): Decision {
+    if (lead.role !== "lead") throw new EngineError("forbidden", "only a lead starts threads");
+    if (this.project(lead.project!)?.heldAt) throw new EngineError("bad_state", `${lead.project} is on hold`);
+    const d = this.approvedPlan(lead, planId);
+    if ((d.answer?.source?.startsWith(TIMEOUT_PLAN_SOURCE) || d.answer?.source?.startsWith("standing rule on timeout (")) &&
+      (!brief || !timeoutPlanTextSafe(brief.title, brief.prompt))) {
+      throw new EngineError("forbidden", `${planId} was settled on timeout and this thread brief does not pass the plan action gate. Ask again with the full brief for explicit approval.`);
+    }
+    const used = (this.db.prepare(`SELECT COUNT(*) AS c FROM spawns WHERE plan_id = ?`).get(planId) as { c: number }).c;
+    if (used >= d.orchestrator.plan!.threads) throw new EngineError("bad_state", `${planId} allows ${d.orchestrator.plan!.threads} thread(s); all started`);
+    return d;
   }
 
   confirmSpawn(token: string, threadId: string): void {
@@ -5792,10 +6267,196 @@ export class Engine {
     return !!this.db.prepare(`SELECT 1 FROM spawns WHERE thread_id = ?`).get(threadId);
   }
 
-  /** Reservations an earlier plugin instance left unconfirmed (it stopped mid-spawn): give their slots back. */
+  /** Reservations an earlier plugin instance left unconfirmed (it stopped mid-spawn): give their slots back. A pending start intent keeps its slot. */
   sweepStaleSpawns(before: number): number {
-    const r = this.db.prepare(`DELETE FROM spawns WHERE thread_id LIKE 'pending:%' AND created_at < ?`).run(before) as { changes: number | bigint };
+    const r = this.db.prepare(`DELETE FROM spawns WHERE thread_id LIKE 'pending:%' AND created_at < ?
+      AND thread_id NOT IN (SELECT slot FROM spawn_intents WHERE state = 'pending' AND slot IS NOT NULL)`).run(before) as { changes: number | bigint };
     return Number(r.changes);
+  }
+
+  /** The next thread number of a project, taken now for a thread whose bb create is still to come (register's `reserved`). */
+  reserveThreadNumber(project: string): number {
+    return tx(this.db, () => {
+      const prefix = `thread:${project}:`;
+      const m = this.db.prepare(`SELECT MAX(CAST(substr(address, ?) AS INTEGER)) AS m FROM agents WHERE role = 'thread' AND project = ? AND substr(address, 1, ?) = ?`)
+        .get(prefix.length + 1, project, prefix.length, prefix) as { m: number | null };
+      const last = this.db.prepare(`SELECT last FROM thread_numbers WHERE project = ?`).get(project) as { last: number } | undefined;
+      const n = Math.max(m.m ?? 0, last?.last ?? 0) + 1;
+      this.db.prepare(`INSERT INTO thread_numbers (project, last) VALUES (?, ?) ON CONFLICT (project) DO UPDATE SET last = excluded.last`).run(project, n);
+      return n;
+    });
+  }
+
+  /** Persist a start intent: the exact create body, its key, and the role address and plan slot it holds. Inside the caller's reservation transaction. */
+  intentBegin(i: { key: string; kind: IntentKind; body: unknown; address: string; slot: string | null; lead: string | null; context: unknown }): SpawnIntent {
+    return tx(this.db, () => {
+      if (this.pendingIntentFor(i.address)) throw new EngineError("conflict", `${i.address} is already starting`);
+      this.db.prepare(`INSERT INTO spawn_intents (key, kind, body, address, slot, lead, context, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(i.key, i.kind, JSON.stringify(i.body), i.address, i.slot, i.lead, JSON.stringify(i.context), this.now());
+      return this.intent(i.key)!;
+    });
+  }
+
+  /** A new thread role's intent (thread:<project>:<n> when `project` is given, else `address`), its number taken in the same transaction. */
+  intentForRole(target: { project: string } | { address: string }, i: { key: (address: string) => string; kind: IntentKind; body: unknown; lead: string | null; context: unknown }): SpawnIntent {
+    return tx(this.db, () => {
+      const address = "project" in target ? `thread:${target.project}:${this.reserveThreadNumber(target.project)}` : target.address;
+      return this.intentBegin({ key: i.key(address), kind: i.kind, body: i.body, address, slot: null, lead: i.lead, context: i.context });
+    });
+  }
+
+  /**
+   * The manual escape for a start held on a bb without create idempotency: give back its plan slot and close it as
+   * abandoned. bb may hold a thread from it; the answer says what to look for.
+   */
+  resolveHeldIntent(lead: Agent, it: SpawnIntent): string {
+    if (lead.role !== "lead" || it.lead !== lead.address) throw new EngineError("forbidden", "resolve only your own threads");
+    return this.abandonIntent(it, lead.address, lead.project);
+  }
+
+  /** The same escape from the CLI, for a held start no lead asked for (a lead, CoS or Steward start, a CLI spawn, a move). */
+  abandonHeldIntent(address: string): string {
+    const it = this.pendingIntentFor(address);
+    if (!it) throw new EngineError("not_found", `${address} has no start pending`);
+    return this.abandonIntent(it, "person", it.address.startsWith("thread:") || it.address.startsWith("lead:") ? it.address.split(":")[1]! : null);
+  }
+
+  private abandonIntent(it: SpawnIntent, by: string, project: string | null): string {
+    const meta = JSON.stringify((it.body as { pluginMetadata?: unknown }).pluginMetadata ?? {});
+    const note = "its start was held on a bb without create idempotency and resolved by hand";
+    if (!this.intentSettle(it.key, "abandoned", note, null)) throw new EngineError("conflict", `${it.address}'s start settled meanwhile; check it again`);
+    const freed = it.slot ? " Its plan slot is free." : "";
+    this.boardAdd("resolved", by, project, `${it.address} resolved: ${note}`, `${freed.trim()} bb may still hold a thread from it: look for one created around ${iso(it.createdAt)} with plugin metadata ${meta}.`, it.key);
+    return `Resolved ${it.address} (${note}).${freed} Check bb for a stray thread created around ${iso(it.createdAt)} with plugin metadata ${meta}${it.threadId ? ` (bb named ${it.threadId})` : ""}, and archive it if you find one.`;
+  }
+
+  /** A plan thread's intent: its plan slot, its address and the intent in one transaction. */
+  intentForPlan(lead: Agent, planId: string, scopeTask: string | null, brief: { title: string; prompt: string }, i: { key: (address: string) => string; body: unknown; context: unknown }): SpawnIntent {
+    return tx(this.db, () => {
+      const slot = this.reserveSpawn(lead, planId, scopeTask, brief);
+      const address = `thread:${lead.project}:${this.reserveThreadNumber(lead.project!)}`;
+      return this.intentBegin({ key: i.key(address), kind: "plan", body: i.body, address, slot, lead: lead.address, context: i.context });
+    });
+  }
+
+  intent(key: string): SpawnIntent | null {
+    const r = this.db.prepare(`SELECT * FROM spawn_intents WHERE key = ?`).get(key) as IntentRow | undefined;
+    return r ? toIntent(r) : null;
+  }
+
+  pendingIntents(): SpawnIntent[] {
+    return (this.db.prepare(`SELECT * FROM spawn_intents WHERE state = 'pending' ORDER BY created_at`).all() as IntentRow[]).map(toIntent);
+  }
+
+  pendingIntentFor(address: string, kind?: IntentKind): SpawnIntent | null {
+    const r = this.db.prepare(`SELECT * FROM spawn_intents WHERE state = 'pending' AND address = ? AND (? IS NULL OR kind = ?) LIMIT 1`).get(address, kind ?? null, kind ?? null) as IntentRow | undefined;
+    return r ? toIntent(r) : null;
+  }
+
+  intentAttempt(key: string): void {
+    this.db.prepare(`UPDATE spawn_intents SET last_attempt_at = ? WHERE key = ? AND state = 'pending'`).run(this.now(), key);
+  }
+
+  intentThread(key: string, threadId: string): void {
+    this.db.prepare(`UPDATE spawn_intents SET thread_id = ? WHERE key = ?`).run(threadId, key);
+  }
+
+  intentFirstSent(key: string): void {
+    this.db.prepare(`UPDATE spawn_intents SET first_sent = 1 WHERE key = ?`).run(key);
+  }
+
+  /**
+   * Settle an intent. `done`: its thread is registered. `failed` (bb refused the create), `released` (no thread holds
+   * its key past the window) and `abandoned` (resolved by hand) give back its plan slot. `tell` goes to its lead, or to the CoS for a start no lead asked for.
+   */
+  intentSettle(key: string, state: "done" | "failed" | "released" | "abandoned", note: string, tell: string | null): boolean {
+    return tx(this.db, () => {
+      const it = this.intent(key);
+      if (!it || it.state !== "pending") return false;
+      this.db.prepare(`UPDATE spawn_intents SET state = ?, settled_at = ?, note = ? WHERE key = ?`).run(state, this.now(), note, key);
+      if (state !== "done") {
+        if (it.slot) this.releaseSpawn(it.slot);
+        // a handoff or move hands over an address that was already live: only a role this start made goes with it
+        if (it.threadId && it.kind !== "handoff" && it.kind !== "move") {
+          this.releaseSpawn(it.threadId);
+          if (this.agentByThread(it.threadId)?.address === it.address) this.retire(it.threadId);
+        }
+      }
+      if (tell) this.put({ recipient: it.lead ?? "cos", sender: "orchestrator", kind: "notice", body: tell, key: `intent:${state}:${key}`, needsAck: false });
+      return true;
+    });
+  }
+
+  /** Tell a lead once (per key) about its start intents; no settle. */
+  intentNotice(lead: string, key: string, body: string): void {
+    this.put({ recipient: lead, sender: "orchestrator", kind: "notice", body, key, needsAck: false });
+  }
+
+  /** Batched spawn metadata (short title, model, provider, plan task id) bounded to the passed-in agents. */
+  spawnMeta(agents: readonly Agent[]): Map<string, { title: string | null; model: string | null; provider: string | null; taskId: string | null }> {
+    const out = new Map<string, { title: string | null; model: string | null; provider: string | null; taskId: string | null }>();
+    if (!agents.length) return out;
+    type MetaEntry = { title: string | null; model: string | null; provider: string | null };
+    type IntentRow = { key_col: string; created_at: number; title: string | null; model: string | null; provider: string | null };
+    const toEntry = (r: IntentRow): MetaEntry => ({
+      title: typeof r.title === "string" && r.title.trim() ? r.title.trim() : null,
+      model: typeof r.model === "string" && r.model.trim() ? r.model.trim() : null,
+      provider: typeof r.provider === "string" && r.provider.trim() ? r.provider.trim() : null,
+    });
+    const CHUNK = 400;
+    const threadIds = [...new Set(agents.map((a) => a.threadId))];
+    const byThread = new Map<string, { createdAt: number; entry: MetaEntry }>();
+    const taskByThread = new Map<string, string>();
+    for (let i = 0; i < threadIds.length; i += CHUNK) {
+      const slice = threadIds.slice(i, i + CHUNK);
+      const ph = slice.map(() => "?").join(",");
+      for (const r of this.db
+        .prepare(
+          `SELECT thread_id AS key_col, created_at,
+             json_extract(body, '$.title') AS title,
+             json_extract(body, '$.model') AS model,
+             COALESCE(json_extract(body, '$.providerId'), json_extract(body, '$.provider')) AS provider
+           FROM spawn_intents WHERE thread_id IN (${ph})`,
+        )
+        .all(...slice) as IntentRow[]) {
+        const prev = byThread.get(r.key_col);
+        if (!prev || r.created_at > prev.createdAt) byThread.set(r.key_col, { createdAt: r.created_at, entry: toEntry(r) });
+      }
+      for (const r of this.db.prepare(`SELECT thread_id, task FROM spawns WHERE thread_id IN (${ph}) AND task IS NOT NULL`).all(...slice) as { thread_id: string; task: string }[]) {
+        taskByThread.set(r.thread_id, r.task);
+      }
+    }
+    const missingAddresses = [...new Set(agents.filter((a) => !byThread.has(a.threadId)).map((a) => a.address))];
+    const byAddr = new Map<string, { createdAt: number; entry: MetaEntry }>();
+    for (let i = 0; i < missingAddresses.length; i += CHUNK) {
+      const slice = missingAddresses.slice(i, i + CHUNK);
+      const ph = slice.map(() => "?").join(",");
+      for (const r of this.db
+        .prepare(
+          `SELECT address AS key_col, created_at,
+             json_extract(body, '$.title') AS title,
+             json_extract(body, '$.model') AS model,
+             COALESCE(json_extract(body, '$.providerId'), json_extract(body, '$.provider')) AS provider
+           FROM spawn_intents WHERE address IN (${ph})`,
+        )
+        .all(...slice) as IntentRow[]) {
+        const prev = byAddr.get(r.key_col);
+        if (!prev || r.created_at > prev.createdAt) byAddr.set(r.key_col, { createdAt: r.created_at, entry: toEntry(r) });
+      }
+    }
+    for (const a of agents) {
+      const hit = byThread.get(a.threadId)?.entry ?? byAddr.get(a.address)?.entry;
+      const taskId = taskByThread.get(a.threadId) ?? null;
+      if (hit || taskId) {
+        out.set(a.threadId, {
+          title: hit?.title ?? null,
+          model: hit?.model ?? null,
+          provider: hit?.provider ?? null,
+          taskId,
+        });
+      }
+    }
+    return out;
   }
 
   /** The owner gave the role themselves (CLI): not a stray. */
@@ -5827,13 +6488,13 @@ export class Engine {
   }
 
   /** Every PR the plugin has read, with its project (through the thread that holds it): the links' PR numbers (refs.ts). */
-  knownPrs(): { project: string | null; number: number; url: string; state: string; checks: string | null; review: string | null; attention: string | null }[] {
+  knownPrs(): { project: string | null; number: number; url: string; state: string; checks: string | null; review: string | null; attention: string | null; seenAt: number }[] {
     const rows = this.db
-      .prepare(`SELECT p.url, p.number, p.state, p.checks, p.sig, p.attention, a.project FROM prs p LEFT JOIN agents a ON a.thread_id = p.thread_id WHERE p.url IS NOT NULL AND p.number IS NOT NULL ORDER BY p.seen_at DESC`)
-      .all() as { url: string; number: number; state: string | null; checks: string | null; sig: string; attention: string | null; project: string | null }[];
+      .prepare(`SELECT p.url, p.number, p.state, p.checks, p.sig, p.attention, p.seen_at, a.project FROM prs p LEFT JOIN agents a ON a.thread_id = p.thread_id WHERE p.url IS NOT NULL AND p.number IS NOT NULL ORDER BY p.seen_at DESC`)
+      .all() as { url: string; number: number; state: string | null; checks: string | null; sig: string; attention: string | null; seen_at: number; project: string | null }[];
     // several environments can have read one PR: its newest reading only
     const seen = new Set<string>();
-    return rows.filter((r) => !seen.has(r.url) && !!seen.add(r.url)).map((r) => ({ project: r.project, number: r.number, url: r.url, state: r.state ?? "open", checks: r.checks, review: r.sig.startsWith("v2|") ? r.sig.split("|")[4] || null : null, attention: r.attention }));
+    return rows.filter((r) => !seen.has(r.url) && !!seen.add(r.url)).map((r) => ({ project: r.project, number: r.number, url: r.url, state: r.state ?? "open", checks: r.checks, review: r.sig.startsWith("v2|") ? r.sig.split("|")[4] || null : null, attention: r.attention, seenAt: r.seen_at }));
   }
 
   /** One project's Decided, Done, merges since the page's day start and blockers' start (book.ts): for the project opened. */
@@ -5901,6 +6562,13 @@ export class Engine {
              attention = excluded.attention, checks = excluded.checks, sig = excluded.sig, seen_at = excluded.seen_at`,
         )
         .run(environmentId, a.threadId, pr.url, pr.number ?? null, pr.state, shown, checks, sig, this.now());
+      const opened =
+        (pr.state === "open" && old?.state !== "open") ||
+        (pr.state === "draft" && old?.state !== "draft" && old?.state !== "open");
+      if (opened && a.role === "thread") {
+        this.db.prepare(`UPDATE agents SET stage = NULL, stage_at = NULL WHERE thread_id = ?`).run(a.threadId);
+        this.clearStepPlanning(a.project, addressTask(this.db, a.address));
+      }
       // the log keeps the PR's state changes (opened, merged, closed), not its checks or review
       if (!linked && (!old || old.url !== pr.url || old.state !== pr.state))
         this.event({ kind: "pr", project: a.project, address: a.address, threadId: a.threadId, value: pr.state, ref: pr.url, note: pr.number != null ? String(pr.number) : null });
@@ -6017,6 +6685,41 @@ export class Engine {
       this.boardAdd("resolved", lead.address, lead.project, `${to} resolved: ${why}`, `Its worktree is clean (${w.why}); the thread is archived.`, t.threadId);
     });
     return `Resolved ${to} (${why === w.why ? why : `${why}; worktree clean: ${w.why}`}).`;
+  }
+
+  /** The address's newest holder when the missing-thread clock retired it and nobody holds the address since, or null. */
+  missingHolder(address: string): Agent | null {
+    const r = this.db.prepare(`SELECT * FROM agents a WHERE a.address = ? AND a.role = 'thread' AND a.retirement_kind = 'missing'
+      AND NOT EXISTS (SELECT 1 FROM agents b WHERE b.address = a.address AND (b.rowid > a.rowid OR b.retired_at IS NULL))`).get(address) as AgentRow | undefined;
+    return r ? this.toAgent(r) : null;
+  }
+
+  /**
+   * bb answered not-found for a thread that never reported: its start failed and bb rolled it back. Once the role is
+   * ORPHAN_SETTLE_MS old, it is retired (a clock-retired one becomes an explicit resolve) and its plan slot is freed.
+   */
+  resolveGone(lead: Agent, worker: Agent): string {
+    if (lead.role !== "lead") throw new EngineError("forbidden", "only a lead resolves threads");
+    if (worker.role !== "thread" || worker.project !== lead.project) throw new EngineError("forbidden", "resolve only your own threads");
+    const to = worker.address;
+    return tx(this.db, () => {
+      const live = this.agentByAddress(to);
+      if ((live ?? this.missingHolder(to))?.threadId !== worker.threadId)
+        throw new EngineError("conflict", `${to}'s holder changed while resolving it. Check the current thread before trying again.`);
+      if (this.lastReportAt(to) !== null) throw new EngineError("bad_state", `bb has no thread for ${to}, but it has reported: it isn't resolved as a failed start`);
+      const wait = Math.ceil((this.roleSince(worker.threadId)! + ORPHAN_SETTLE_MS - this.now()) / 1000);
+      if (wait > 0) throw new EngineError("bad_state", `bb has no thread for ${to}; still settling, try again in ${wait} s`);
+      if (live) this.retire(worker.threadId);
+      else {
+        this.db.prepare(`UPDATE agents SET retirement_kind = 'explicit' WHERE thread_id = ? AND retirement_kind = 'missing'`).run(worker.threadId);
+        this.closeRetiredMail(worker.threadId);
+      }
+      this.releaseSpawn(worker.threadId);
+      const why = "bb has no thread for it and it never reported";
+      this.event({ kind: "resolve", project: worker.project, address: to, threadId: worker.threadId, value: why });
+      this.boardAdd("resolved", lead.address, lead.project, `${to} resolved: ${why}`, "Its start failed in bb. The role is retired and its plan slot is free.", worker.threadId);
+      return `Resolved ${to} (${why}). Its role is retired and its plan slot is free.`;
+    });
   }
 
   /** Open PRs whose threads were resolved as handed off, newest first, per project (the project page's Handed off list). */
@@ -6227,8 +6930,8 @@ export class Engine {
     this.batch.handoff(old.address);
     this.db
       .prepare(
-        `INSERT INTO agents (thread_id, address, role, project, parent_thread_id, status, created_at, mon, mon_stage, mon_stage_level, environment_id)
-         SELECT ?, ?, ?, ?, ?, 'unknown', ?, mon, mon_stage, mon_stage_level, ? FROM agents WHERE thread_id = ?`,
+        `INSERT INTO agents (thread_id, address, role, project, parent_thread_id, status, created_at, mon, mon_stage, mon_stage_level, environment_id, stage, stage_at)
+         SELECT ?, ?, ?, ?, ?, 'unknown', ?, mon, mon_stage, mon_stage_level, ?, stage, stage_at FROM agents WHERE thread_id = ?`,
       )
       .run(newThreadId, old.address, old.role, old.project, old.parentThreadId, at, old.environmentId, old.threadId);
     // the old thread's undelivered mail now goes to the successor (delivered-but-unacked items are re-sent once)
@@ -6931,6 +7634,7 @@ export class Engine {
 
   /** Escalations, deferrals that came due, resends and dead letters. Runs every few seconds; no model involved. */
   tick(): void {
+    if (this.closed) return;
     const t = this.now();
     const rechecked = sweepOwnerActions(this.db, t, this.settings.ownerActionRecheckMs ?? 86_400_000, this.settings.ownerActionStaleMs ?? 43_200_000, row =>
       this.put({ recipient: row.recipient, sender: "orchestrator", kind: "message", ref: row.id,
@@ -7001,8 +7705,9 @@ export class Engine {
     // 10. the work board's column changes since the last settle are logged (task_moves), once a minute
     if (this.now() - this.boardSettledAt >= 60_000) {
       this.boardSettledAt = this.now();
-      this.settleBoard();
-      this.flagStaleTasks();
+      const g = gatherForTick(this.db);
+      this.settleBoard(g);
+      this.flagStaleTasks(g);
     }
     if (this.settings.batchInbox && this.now() - this.stuckCheckedAt >= 60_000) {
       this.stuckCheckedAt = this.now();
@@ -7112,82 +7817,54 @@ export class Engine {
     return this.batch.readItem(a, it, this.renderInDigest(it), this.render(it, false), part);
   }
 
-  /** An agent's recovery view: unread mail, its open asks, what it owes. */
-  inbox(a: Agent): { text: string; count: number } {
-    const items = (this.db.prepare(`SELECT * FROM items WHERE recipient = ? AND state IN ('pending','queued','delivered') ORDER BY created_at`).all(a.address) as ItemRow[]).map(toItem);
-    const mine = (this.db.prepare(`SELECT json FROM decisions WHERE (asker = ? OR origin = ?) AND state IN ('open','asked','answered','merged') ORDER BY id`).all(a.address, a.address) as { json: string }[]).map((r) => JSON.parse(r.json) as Decision);
-    const owed: Decision[] =
-      a.role === "cos"
-        ? (this.db.prepare(`SELECT json FROM decisions WHERE state = 'open' AND at_level = 'cos' ORDER BY id`).all() as { json: string }[]).map((r) => JSON.parse(r.json))
-        : a.role === "lead"
-          ? (this.db.prepare(`SELECT json FROM decisions WHERE state = 'open' AND at_level = 'lead' AND project = ? ORDER BY id`).all(a.project) as { json: string }[]).map((r) => JSON.parse(r.json))
-          : [];
-    const lines: string[] = [`You are ${a.address}.`];
-    const proj = a.project ? this.project(a.project) : null;
-    if (proj && a.role === "lead")
-      lines.push(
-        `Project ${proj.slug}: priority ${proj.priority}${proj.heldAt ? `, ON HOLD since ${iso(proj.heldAt)} (mail waits; no new threads)` : ""}${proj.mode === "scoping" ? `, SCOPING with ${this.owner.name}: your cards and deliverables go only to ${this.owner.name}'s Scope pane (no CoS triage, no standing rule); ask ${this.owner.name} there, start no build threads (read-only investigation is fine), and when the goal, constraints and first plan are in PROJECT.md, propose the end with orch_ask(scoping_done={summary, project_md})` : ""}.`,
-      );
-    const tasks = proj && a.role === "lead" ? this.openTasks(proj.slug) : [];
-    if (tasks.length)
-      lines.push(
-        `Open scoping tasks (${tasks.length}): ${tasks
-          .map((t) => {
-            // its planner, as the owner's Scope tab names it
-            const by = this.taskPlanner(t.id);
-            return `${t.id} ${JSON.stringify(t.name)} (planned by ${by ? `its scoping thread ${by.address}` : "you"})`;
-          })
-          .join(", ")}. What you file with scope_task=<id> (orch_ask, orch_forward, orch_deliver) goes only to ${this.owner.name}'s Scope pane under it; orch_ask(scoping_done={summary, doc, task}) proposes closing one.`,
-      );
-    lines.push(items.length ? `Open items (${items.length}); use orch_inbox(id=<item id>) for full text and references:` : "No open items.");
-    for (const it of items) {
-      const preview = this.importPreview(it.id, 300) ?? it.body.slice(0, 300);
-      lines.push(
-        it.kind === "owner.message"
-          ? `- direct message ${it.id} from ${this.owner.Name}${it.ref ? ` (a follow-up of ${it.ref})` : ""} [needs ack with a note; not an approval]: ${it.body}`
-          : it.kind === "owner.cos"
-          ? `- ${this.owner.Name}'s message ${it.id} [answer with orch_reply_owner(ref=${it.id}, text)]: ${it.body}`
-          : `- ${it.kind} ${it.ref && it.kind.startsWith("decision") ? it.ref : it.id}${it.ref && !it.kind.startsWith("decision") ? ` (re ${it.ref})` : ""} from ${it.sender}${it.needsAck ? " [needs ack]" : ""}: ${preview}`,
-      );
-    }
-    if (a.role === "lead") {
-      const force = this.directInForce(a.address);
-      if (force.length) {
-        lines.push(`${this.owner.Name}'s direct messages still in force (48 h; each wins on its point over a CoS instruction, earlier or later, until ${this.owner.name}'s own later word changes it; none is an approval) (${force.length}):`);
-        for (const it of force)
-          lines.push(`- ${it.id}${it.ref ? ` (a follow-up of ${it.ref})` : ""}, ${ago(this.now() - it.createdAt)} ago, ${it.state === "closed" ? `acked ${it.outcome}${it.note ? `: ${JSON.stringify(it.note.slice(0, 200))}` : ""}` : `${it.state}, not acked`}: ${JSON.stringify(it.body)}`); // whole: a restriction past character 300 still binds
-      }
-    }
-    if (owed.length) {
-      lines.push(a.role === "cos" ? `Waiting for your triage (${owed.length}):` : `Your threads' questions waiting for you (${owed.length}):`);
-      for (const d of owed) lines.push(`- ${d.id} ${JSON.stringify(d.request.title)} from ${d.orchestrator.origin}${d.orchestrator.action === "merge" ? " [merge card]" : ""}${d.orchestrator.triage.due_at ? `, goes to ${this.owner.name} at ${d.orchestrator.triage.due_at}` : ""}`);
-    }
-    if (a.role === "cos") lines.push(...this.scopeLines());
-    if (mine.length) {
-      lines.push(`Your own decisions (${mine.length}):`);
-      for (const d of mine) lines.push(`- ${d.id} ${JSON.stringify(d.request.title)}: ${d.state}${d.state === "answered" ? ` (${d.answer?.label ?? d.answer?.text})${d.orchestrator.asker === a.address ? " — ack it" : ""}` : ""}`);
-    }
-    const waits = this.openWaits(a.address);
-    if (waits.length) {
-      lines.push(`Waiting on PRs (${waits.length}):`);
-      for (const w of waits) lines.push(`- ${w.ref}: until ${w.prUrl} is ${WHEN_WORDS[w.when]} (bound ${ago(this.now() - w.createdAt)} ago)`);
-    }
-    if (a.role === "lead" || a.role === "cos") {
-      const rules = this.liveRules(a.project).filter((r) => !isPractice(r));
-      if (rules.length) {
-        lines.push(`Standing rules you may cite:`);
-        for (const r of rules) lines.push(`- ${r.id} (${r.project ?? "all projects"}; ${r.kinds.join("/")}${r.match ? "; settles the cards it matches by itself" : ""}): ${JSON.stringify(r.text)}`);
-      }
-    }
-    if (a.role === "lead" || a.role === "cos" || a.role === "thread") {
-      // the CoS reminds every lead of theirs, so it sees every project's practices; a lead or thread sees its project's
-      const practices = (a.role === "cos" ? this.allLiveRules() : this.liveRules(a.project)).filter(isPractice);
-      if (practices.length) {
-        lines.push(`Standing practices from ${this.owner.name} (follow each one that applies to your work; they settle no card):`);
-        for (const r of practices) lines.push(`- ${r.id} (${r.project ?? "all projects"}): ${JSON.stringify(r.text)}`);
-      }
-    }
-    return { text: lines.join("\n"), count: items.length + owed.length };
+  compactCursor(threadId: string): number | null {
+    return this.cursor(`compact.seq:${threadId}`);
+  }
+
+  setCompactCursor(threadId: string, seq: number): void {
+    this.setCursor(`compact.seq:${threadId}`, seq);
+  }
+
+  compactPushedFrom(threadId: string): number | null {
+    return this.cursor(`compact.pushed_from:${threadId}`);
+  }
+
+  setCompactPushedFrom(threadId: string, seq: number): void {
+    this.setCursor(`compact.pushed_from:${threadId}`, seq);
+  }
+
+  clearCompactPushedFrom(threadId: string): void {
+    this.db.prepare(`DELETE FROM cursors WHERE name = ?`).run(`compact.pushed_from:${threadId}`);
+  }
+
+  inbox(a: Agent, opts?: InboxOptions): { text: string; count: number } {
+    return buildRecoveryView(
+      {
+        db: this.db,
+        now: () => this.now(),
+        owner: this.owner,
+        ago,
+        whenWord: (when) => WHEN_WORDS[when as WaitWhen] ?? when,
+        wakeRules: () => this.batch.wakeRules(),
+        importPreview: (id, max) => this.importPreview(id, max),
+        project: (slug) => this.project(slug),
+        projects: () => this.projects(),
+        agents: () => this.agents(),
+        openTasks: (slug) => this.openTasks(slug),
+        taskPlanner: (taskId) => this.taskPlanner(taskId),
+        directInForce: (address) => this.directInForce(address),
+        scopeLines: () => this.scopeLines(),
+        openWaits: (address) => this.openWaits(address),
+        liveRules: (project) => this.liveRules(project),
+        allLiveRules: () => this.allLiveRules(),
+        leadStatus: (project) => this.leadStatus(project),
+        leadStatuses: () => this.leadStatuses(),
+        spawnMeta: (agents) => this.spawnMeta(agents),
+        openItems: (address) => (this.db.prepare(`SELECT * FROM items WHERE recipient = ? AND state IN ('pending','queued','delivered') ORDER BY created_at`).all(address) as ItemRow[]).map(toItem),
+      },
+      a,
+      opts,
+    );
   }
 
   needsYou(): { cards: Decision[]; deferred: Decision[]; triaging: Decision[]; held: Decision[] } {
@@ -7278,5 +7955,257 @@ export class Engine {
   decisionByRequestKey(asker: string, key: string): Decision | null {
     const row = this.db.prepare(`SELECT json FROM decisions WHERE asker = ? AND json_extract(json, '$.request_key') = ? AND state IN ('open','asked') ORDER BY id DESC LIMIT 1`).get(asker, key) as { json: string } | undefined;
     return row ? JSON.parse(row.json) as Decision : null;
+  }
+
+  planThreadSpec(planId: string, title: string): PlanThreadSpec | null {
+    const d = this.decision(planId);
+    if (!d || d.kind !== "plan" || !d.orchestrator.plan?.specs?.length) return null;
+    const used = (this.db.prepare(`SELECT COUNT(*) AS c FROM spawns WHERE plan_id = ?`).get(planId) as { c: number }).c;
+    return matchPlanThreadSpec(d.orchestrator.plan.specs, title, used, d.orchestrator.plan.threads);
+  }
+
+  profiles(): AgentProfile[] {
+    type Row = {
+      name: string;
+      provider: string;
+      model: string;
+      reasoning: string | null;
+      permission_mode: string | null;
+      cache_policy: string | null;
+      read_only: number;
+      created_at: number;
+      updated_at: number;
+      updated_by: string;
+    };
+    const rows = this.db.prepare(`SELECT * FROM agent_profiles ORDER BY name`).all() as Row[];
+    return rows.map((r) => ({
+      name: r.name,
+      provider: r.provider,
+      model: r.model,
+      reasoning: r.reasoning,
+      permissionMode: (r.permission_mode as PermissionMode | null) ?? null,
+      cachePolicy: r.cache_policy,
+      readOnly: r.read_only === 1,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      updatedBy: r.updated_by,
+    }));
+  }
+
+  profile(name: string): AgentProfile | null {
+    const key = normalizeSlug(name, PROFILE_NAME_RE, "profile");
+    type Row = {
+      name: string;
+      provider: string;
+      model: string;
+      reasoning: string | null;
+      permission_mode: string | null;
+      cache_policy: string | null;
+      read_only: number;
+      created_at: number;
+      updated_at: number;
+      updated_by: string;
+    };
+    const r = this.db.prepare(`SELECT * FROM agent_profiles WHERE name = ?`).get(key) as Row | undefined;
+    if (!r) return null;
+    return {
+      name: r.name,
+      provider: r.provider,
+      model: r.model,
+      reasoning: r.reasoning,
+      permissionMode: (r.permission_mode as PermissionMode | null) ?? null,
+      cachePolicy: r.cache_policy,
+      readOnly: r.read_only === 1,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      updatedBy: r.updated_by,
+    };
+  }
+
+  saveProfile(input: AgentProfileInput, by: string): AgentProfile {
+    const clean = normalizeProfileInput(input);
+    const at = this.now();
+    return tx(this.db, () => {
+      const prev = this.profile(clean.name);
+      const createdAt = prev?.createdAt ?? at;
+      this.db
+        .prepare(
+          `INSERT INTO agent_profiles (name, provider, model, reasoning, permission_mode, cache_policy, read_only, created_at, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON CONFLICT(name) DO UPDATE SET
+             provider = excluded.provider,
+             model = excluded.model,
+             reasoning = excluded.reasoning,
+             permission_mode = excluded.permission_mode,
+             cache_policy = excluded.cache_policy,
+             read_only = excluded.read_only,
+             updated_at = excluded.updated_at,
+             updated_by = excluded.updated_by`,
+        )
+        .run(clean.name, clean.provider, clean.model, clean.reasoning, clean.permissionMode, clean.cachePolicy, clean.readOnly ? 1 : 0, createdAt, at, by);
+      const next = this.profile(clean.name)!;
+      this.db
+        .prepare(`INSERT INTO agent_profile_history (kind, action, name, prev_json, next_json, by_address, at) VALUES ('profile', 'set', ?, ?, ?, ?, ?)`)
+        .run(clean.name, prev ? JSON.stringify(prev) : null, JSON.stringify(next), by, at);
+      this.boardAdd(
+        "notice",
+        by,
+        null,
+        `Profile ${clean.name} ${prev ? "updated" : "created"}`,
+        `${clean.provider}/${clean.model}${clean.reasoning ? ` (${clean.reasoning})` : ""}${clean.permissionMode ? ` [${clean.permissionMode}]` : ""}${clean.readOnly ? " [read-only]" : ""}`,
+        clean.name,
+      );
+      this.ports.changed();
+      return next;
+    });
+  }
+
+  deleteProfile(name: string, by: string): AgentProfile {
+    const key = normalizeSlug(name, PROFILE_NAME_RE, "profile");
+    const at = this.now();
+    return tx(this.db, () => {
+      const prev = this.profile(key);
+      if (!prev) throw new EngineError("not_found", `unknown profile ${key}`);
+      const mapped = (this.db.prepare(`SELECT job FROM job_profile_map WHERE profile = ? ORDER BY job`).all(key) as { job: string }[]).map((r) => r.job);
+      if (mapped.length) throw new EngineError("bad_state", `profile ${key} is mapped to job(s): ${mapped.join(", ")}; unmap them first`);
+      this.db.prepare(`DELETE FROM agent_profiles WHERE name = ?`).run(key);
+      this.db
+        .prepare(`INSERT INTO agent_profile_history (kind, action, name, prev_json, next_json, by_address, at) VALUES ('profile', 'delete', ?, ?, NULL, ?, ?)`)
+        .run(key, JSON.stringify(prev), by, at);
+      this.boardAdd("notice", by, null, `Profile ${key} deleted`, `${prev.provider}/${prev.model}`, key);
+      this.ports.changed();
+      return prev;
+    });
+  }
+
+  jobMappings(): JobMapping[] {
+    type Row = { job: string; profile: string; updated_at: number; updated_by: string };
+    const rows = this.db.prepare(`SELECT * FROM job_profile_map ORDER BY job`).all() as Row[];
+    return rows.map((r) => ({ job: r.job, profile: r.profile, updatedAt: r.updated_at, updatedBy: r.updated_by }));
+  }
+
+  jobMapping(job: string): JobMapping | null {
+    const key = normalizeSlug(job, JOB_TYPE_RE, "job");
+    type Row = { job: string; profile: string; updated_at: number; updated_by: string };
+    const r = this.db.prepare(`SELECT * FROM job_profile_map WHERE job = ?`).get(key) as Row | undefined;
+    return r ? { job: r.job, profile: r.profile, updatedAt: r.updated_at, updatedBy: r.updated_by } : null;
+  }
+
+  profileForJob(job: string): AgentProfile | null {
+    const m = this.jobMapping(job);
+    return m ? this.profile(m.profile) : null;
+  }
+
+  setJobMapping(job: string, profile: string, by: string): JobMapping {
+    const jobKey = normalizeSlug(job, JOB_TYPE_RE, "job");
+    const profileKey = normalizeSlug(profile, PROFILE_NAME_RE, "profile");
+    const at = this.now();
+    return tx(this.db, () => {
+      if (!this.profile(profileKey)) throw new EngineError("not_found", `unknown profile ${profileKey}`);
+      const prev = this.jobMapping(jobKey);
+      this.db
+        .prepare(
+          `INSERT INTO job_profile_map (job, profile, updated_at, updated_by)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(job) DO UPDATE SET
+             profile = excluded.profile,
+             updated_at = excluded.updated_at,
+             updated_by = excluded.updated_by`,
+        )
+        .run(jobKey, profileKey, at, by);
+      const next = this.jobMapping(jobKey)!;
+      this.db
+        .prepare(`INSERT INTO agent_profile_history (kind, action, name, prev_json, next_json, by_address, at) VALUES ('mapping', 'set', ?, ?, ?, ?, ?)`)
+        .run(jobKey, prev ? JSON.stringify(prev) : null, JSON.stringify(next), by, at);
+      this.boardAdd("notice", by, null, `Job ${jobKey} -> ${profileKey}`, prev ? `was ${prev.profile}` : "new mapping", jobKey);
+      this.ports.changed();
+      return next;
+    });
+  }
+
+  deleteJobMapping(job: string, by: string): JobMapping {
+    const jobKey = normalizeSlug(job, JOB_TYPE_RE, "job");
+    const at = this.now();
+    return tx(this.db, () => {
+      const prev = this.jobMapping(jobKey);
+      if (!prev) throw new EngineError("not_found", `no mapping for job ${jobKey}`);
+      this.db.prepare(`DELETE FROM job_profile_map WHERE job = ?`).run(jobKey);
+      this.db
+        .prepare(`INSERT INTO agent_profile_history (kind, action, name, prev_json, next_json, by_address, at) VALUES ('mapping', 'delete', ?, ?, NULL, ?, ?)`)
+        .run(jobKey, JSON.stringify(prev), by, at);
+      this.boardAdd("notice", by, null, `Job ${jobKey} unmapped`, `was ${prev.profile}`, jobKey);
+      this.ports.changed();
+      return prev;
+    });
+  }
+
+  profileHistory(limit = 50): ProfileHistoryEntry[] {
+    type Row = {
+      seq: number;
+      kind: "profile" | "mapping";
+      action: "set" | "delete";
+      name: string;
+      prev_json: string | null;
+      next_json: string | null;
+      by_address: string;
+      at: number;
+    };
+    const rows = this.db.prepare(`SELECT * FROM agent_profile_history ORDER BY seq DESC LIMIT ?`).all(limit) as Row[];
+    return rows.map((r) => ({
+      seq: r.seq,
+      kind: r.kind,
+      action: r.action,
+      name: r.name,
+      prev: r.prev_json ? JSON.parse(r.prev_json) : null,
+      next: r.next_json ? JSON.parse(r.next_json) : null,
+      by: r.by_address,
+      at: r.at,
+    }));
+  }
+
+  wakeRules(): WakeRulesState {
+    return loadWakeRules(this.db);
+  }
+
+  setWakeRuleTier(kind: string, tier: UrgencyTier, by = "person"): WakeRulesState {
+    const next = setWakeRuleTier(this.db, kind, tier, by, this.now());
+    this.batch.refreshRules();
+    this.ports.changed();
+    return next;
+  }
+
+  setWakeWindowMinutes(minutes: number, by = "person"): WakeRulesState {
+    const next = setWakeWindowMinutes(this.db, minutes, by, this.now());
+    this.batch.refreshRules();
+    this.ports.changed();
+    return next;
+  }
+
+  resetWakeRules(by = "person"): WakeRulesState {
+    const next = resetWakeRules(this.db, by, this.now());
+    this.batch.refreshRules();
+    this.ports.changed();
+    return next;
+  }
+
+  wakeRuleHistory(limit = 30): WakeRuleHistoryEntry[] {
+    return listWakeRuleHistory(this.db, limit);
+  }
+
+  wakeRuleProposals(includeDecided = false): WakeRuleProposal[] {
+    return listWakeRuleProposals(this.db, includeDecided);
+  }
+
+  proposeWakeRuleChange(target: string, proposedValue: string, reason: string, by: string): WakeRuleProposal {
+    const p = proposeWakeRuleChange(this.db, target, proposedValue, reason, by, this.now());
+    this.ports.changed();
+    return p;
+  }
+
+  decideWakeRuleProposal(id: string, decision: "apply" | "dismiss", by = "person"): { proposal: WakeRuleProposal; rules: WakeRulesState } {
+    const res = decideWakeRuleProposal(this.db, id, decision, by, this.now());
+    if (decision === "apply") this.batch.refreshRules();
+    this.ports.changed();
+    return res;
   }
 }

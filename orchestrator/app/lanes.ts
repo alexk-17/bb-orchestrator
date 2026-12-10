@@ -19,13 +19,23 @@ export interface Lane {
   wait: WaitOn;
 }
 
-/** The model as a word: Opus, Sonnet, Haiku, Fable or Codex; else the provider's family; null when neither is known. */
+/** The model as a word: Opus, Sonnet, Haiku, Fable, Neon, Carbon, Gemini or Codex; else the provider's family; null when neither is known. */
 export function modelLabel(model: string | null, provider: string | null): string | null {
   const m = (model ?? "").toLowerCase();
-  for (const [re, word] of [[/opus/, "Opus"], [/sonnet/, "Sonnet"], [/haiku/, "Haiku"], [/fable/, "Fable"], [/gpt|codex|\bo\d/, "Codex"]] as const) if (re.test(m)) return word;
+  for (const [re, word] of [
+    [/opus/, "Opus"],
+    [/sonnet/, "Sonnet"],
+    [/haiku/, "Haiku"],
+    [/fable/, "Fable"],
+    [/neon/, "Neon"],
+    [/carbon/, "Carbon"],
+    [/gemini/, "Gemini"],
+    [/gpt|codex|\bo\d/, "Codex"],
+  ] as const) if (re.test(m)) return word;
   const p = (provider ?? "").toLowerCase();
   if (p.includes("codex")) return "Codex";
   if (p.includes("claude")) return "Claude";
+  if (p.includes("agy") || p.includes("antigravity")) return "Antigravity";
   return null;
 }
 

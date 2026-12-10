@@ -33,7 +33,7 @@ function setup(lead: Partial<Lead>) {
 }
 
 const urls = (s: string) => [...s.matchAll(/url\("([^"]+)"\)/g)].map((m) => m[1]).sort();
-const face = (html: string) => html.match(/<span class="move-face"[^>]*>([\s\S]*?)<\/span><span class="min-w-0">/)?.[0] ?? null;
+const face = (html: string) => html.match(/<span class="move-face"[^>]*>([\s\S]*?)<\/span>(?=<div class="p-title-wrap">|<span class="min-w-0">)/)?.[0] ?? null;
 const srcs = (html: string) => [...(face(html) ?? "").matchAll(/<img[^>]* src="([^"]+)"/g)].map((m) => m[1]!.replaceAll("&amp;", "&")).sort();
 
 test("Pokémon on, an evolved lead: the row draws the form the sidebar draws, not the base Pokémon", () => {
@@ -55,13 +55,15 @@ test("a persona with a partner: the row draws the person and the partner, as the
   assert.deepEqual(srcs(html), sidebar);
 });
 
-test("Pokémon off: no face at all, so a row never shows a face the user didn't set", () => {
+test("Pokémon off: desktop and phone both render the monogram tile without images", () => {
   const { row, html } = setup({});
   assert.deepEqual(rowIconCss([row]), [], "the sidebar keeps bb's own icon");
-  assert.equal(face(html), null, "no face element and no backplate");
   assert.doesNotMatch(html, /<img/);
-  assert.doesNotMatch(html, /data-slot="avatar/, "no letter tile");
-  assert.match(html, /<button[^>]*class="[^"]*move-name[^"]*"[^>]*><span class="min-w-0">garden<\/span><\/button>/, "the name alone, where it sat before faces");
+  assert.match(face(html) ?? "", />GA</);
+  const phoneHtml = draw({ phone: true, roster: [row] });
+  assert.match(face(phoneHtml) ?? "", />GA</);
+  assert.doesNotMatch(phoneHtml, /<img/);
+  assert.match(phoneHtml, /data-move-row="garden"/);
 });
 
 test("the backplate is the project's sidebar section colour", () => {
@@ -81,18 +83,40 @@ function setupProps() {
   return { projects: [project], queue: [] as OwnerAsk[], reviews: [], now: 1, cos: "CoS", after() {}, openProject() {}, picked: null, onPick() {}, scopeChildren: new Map(), onScope() {}, roster: [] };
 }
 
-test("each collapsed project has one lead input or its existing ask field", () => {
-  assert.match(plain, /<input[^>]*aria-label="Message to lead:garden"/);
-  assert.match(plain, /data-direct-send="garden"/);
-  const card = { kind: "card", id: "d", at: 1, project: "garden", title: "Choose a path", card: { statusAsk: true, id: "d", rev: 1 } };
-  const ask = draw({ queue: [card] });
-  assert.equal((ask.match(/<(?:textarea|input)\b/g) ?? []).length, 1);
-  assert.match(ask, /Reply to the status ask/);
+test("desktop and phone cards drop repeated inline row composers in favour of Talk to lead", () => {
+  assert.doesNotMatch(plain, /<input[^>]*aria-label="Message to lead:garden"/);
+  assert.match(plain, /data-talk="garden"/);
+  const phoneAsk = draw({ phone: true, queue: [{ kind: "card", id: "d", at: 1, project: "garden", title: "Choose a path", card: { statusAsk: true, id: "d", rev: 1, options: [], blocks: [], prs: [] } }] });
+  assert.match(phoneAsk, /data-ask-item="d"/, "a phone status ask renders in Needs a word");
+  assert.match(phoneAsk, /data-talk="garden"/);
 });
 
 test("open scoping tasks can be reached directly from a collapsed project", () => {
   const row = draw({ scopeChildren: new Map([["garden", [{ entry: { key: "garden/trails", slug: "garden", task: { id: "trails", name: "Trail map" } }, waiting: 2, deliverables: 1 }]]]) });
   assert.match(row, /Open Scope/);
   assert.match(row, /Trail map/);
-  assert.match(row, /2 waiting in Scope/);
+});
+
+test("an agent prompt, rule offer and open action are reachable with or without a project on phone", () => {
+  const prompt = {kind: "interaction", id: "permission", title: "Allow the simulator?", prompt: {id: "permission", threadId: "worker", address: "thread:garden:1", title: "Allow the simulator?", questions: []}};
+  const action = {kind: "action", id: "booking", title: "Confirm the room", action: { id: "booking", rev: 1, state: "requested", requester: "steward", project: "", title: "Confirm the room", updated: 1 }};
+  const rule = {kind: "card", id: "offer", title: "Make this a rule?", card: {id: "offer", rev: 1, title: "Make this a rule?", question: "Make this a rule?", origin: "cos", asker: "cos", options: [], blocks: [], prs: [], askedAt: new Date(0).toISOString()}};
+  for (const item of [prompt, action, rule]) {
+    const grouped = draw({phone: true, queue: [{...item, project: "garden", at: 1}]});
+    assert.ok(grouped.includes(`data-ask-item="${item.id}"`), "rendered in collapsible Needs a word");
+    const other = draw({phone: true, queue: [{...item, project: null, at: 1}]});
+    assert.ok(other.includes(`data-ask-item="${item.id}"`), "loose item rendered in Needs a word");
+    assert.ok(other.includes("No project"), "loose item grouped under No project");
+    assert.ok(other.includes(item.title));
+  }
+});
+
+test("on a phone Projects renders the single-column desktop view with collapsible Needs a word and Talk to lead", () => {
+  const phone = draw({ phone: true });
+  assert.doesNotMatch(phone, /<(?:input|textarea)\b/, "no inline row composer");
+  assert.match(phone, /data-desktop-projects=""/);
+  assert.doesNotMatch(phone, /data-wide="true"/);
+  assert.match(phone, /data-needs-section-toggle=""/);
+  assert.match(phone, /data-talk="garden"/);
+  assert.match(draw({ phone: false }), /data-talk="garden"/);
 });

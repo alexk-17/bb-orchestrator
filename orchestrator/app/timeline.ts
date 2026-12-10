@@ -29,6 +29,32 @@ export function scale(start: number, now: number, range: Range, width: number, n
   return { t0, t1, x0, x1, x: (t) => x0 + ((Math.min(t1, Math.max(t0, t)) - t0) / span) * (x1 - x0) };
 }
 
+export const MARK_HIT = 44;
+export type Hit = { x: number; y: number; w: number; h: number } | null;
+
+/**
+ * Touch hit boxes for one lane's marks, in drawing order: MARK_HIT wide where there is room, from `top` down to `bottom`.
+ * A box stays between the lanes' ends and stops halfway to each neighbouring mark, so it never covers another glyph;
+ * marks on one spot get none (the glyph is the target). Unlinked marks get none.
+ */
+export function markHits(marks: { x: number; linked: boolean }[], o: { x0: number; x1: number; top: number; bottom: number }): Hit[] {
+  const xs = marks.map((m) => m.x);
+  return marks.map((m, i) => {
+    if (!m.linked) return null;
+    const start = Math.max(o.x0, Math.min(m.x - MARK_HIT / 2, o.x1 - MARK_HIT));
+    const prev = Math.max(...xs.filter((x, j) => j !== i && x <= m.x), -Infinity);
+    const next = Math.min(...xs.filter((x, j) => j !== i && x >= m.x), Infinity);
+    const left = Math.max(start, (prev + m.x) / 2);
+    const right = Math.min(start + MARK_HIT, (m.x + next) / 2);
+    return right - left < 1 ? null : { x: left, y: o.top, w: right - left, h: o.bottom - o.top };
+  });
+}
+
+/** How far down the lowest box reaches: the svg grows to it on touch; 0 without one. */
+export function hitsBottom(rows: Hit[][]): number {
+  return Math.max(0, ...rows.flat().map((b) => (b ? b.y + b.h : 0)));
+}
+
 /** A bar from..to on the scale, at least MIN_BAR wide and never past the canvas. */
 export function span(s: Scale, from: number, to: number): { x: number; w: number } {
   const a = s.x(from);

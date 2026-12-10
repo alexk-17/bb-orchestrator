@@ -6,7 +6,7 @@ const argv = process.argv.slice(2);
 const live = argv.includes("--live");
 const [given, out] = argv.filter((a) => a !== "--live");
 const base = checkBase(given, live);
-const PAGE = `${base}/plugins/orchestrator/home`;
+const PAGE = `${base}/plugins/orchestrator/home/alerts`;
 // Playwright loads only after the base passed the guard
 const { chromium } = await import("playwright-core");
 const browser = await chromium.launch({ args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"] });
@@ -151,7 +151,7 @@ try {
         await page.mouse.up();
         await page.waitForTimeout(500);
         const after = (await panes(page))[0].w;
-        must(Math.abs(after - before - dx) <= 12, `Home ${before} → ${after}, wanted ${dx > 0 ? "+" : ""}${dx}`);
+        must(Math.abs(after - before - dx) <= 12, `Left ${before} → ${after}, wanted ${dx > 0 ? "+" : ""}${dx}`);
         must(mid.state === "active" && !clear(mid.line), `while dragging: ${mid.state}, line ${mid.line}`);
         must(mid.grip.fill !== rest.grip.fill, `grip not lit: ${rest.grip.fill} → ${mid.grip.fill}`);
         return { before, after, grip: mid.grip.fill };

@@ -3,7 +3,8 @@
 // without JSX, so node --test checks it. Every line carries its age and its source (the lead's word or a live read);
 // a stale or contradicted status is flagged, never drawn as current.
 import type { NeedsYou, ProjectBook, Projects, SummaryWait } from "../contract.ts";
-import { blockersOf, nowText } from "./command-center.ts";
+import { stripMarkdown } from "../core/owner.ts";
+import { blockersOf, nowText, waitWhoName } from "./command-center.ts";
 import type { Lane } from "./lanes.ts";
 
 type Project = Projects[number];
@@ -85,7 +86,7 @@ export const fold = (s: string) => s.normalize("NFKD").replace(/[̀-ͯ]/g, "").t
  * title), its open cards, its waits and blockers. "#4475" and "4475" both find PR 4475. Each word must appear (in any
  * order); the project's own line comes first.
  */
-export function searchLoaded(projects: Project[], lanes: Map<string, Lane[]>, cards: Card[], q: string, waitText: (w: SummaryWait) => string): Hit[] {
+export function searchLoaded(projects: Project[], lanes: Map<string, Lane[]>, cards: Card[], q: string, waitText: (w: SummaryWait) => string, cos = "CoS"): Hit[] {
   const words = fold(q.replace(/#(\d)/g, "$1")).split(" ").filter(Boolean);
   if (!words.length) return [];
   const has = (s: string | null | undefined) => {
@@ -106,6 +107,11 @@ export function searchLoaded(projects: Project[], lanes: Map<string, Lane[]>, ca
     for (const x of p.prs ?? []) if (has(String(x.number)) || has(x.url)) out.push({ project: p.slug, kind: "pr", text: `PR #${x.number}`, ref: x.url });
     for (const c of cards) if (c.project === p.slug) push("card", c.question || c.title, c.id, `${c.title} ${c.id}`);
     for (const w of p.summary?.waits ?? []) push("wait", waitText(w), w.ref, w.ref ?? "");
+    for (const w of p.summary?.staleWaits ?? []) {
+      const who = waitWhoName(w.who, cos);
+      const label = stripMarkdown(w.label);
+      push("wait", `${who}: ${label}`, w.id, `${w.who} ${w.id}`);
+    }
     for (const b of blockersOf(p)) push("blocker", b);
   }
   return out;

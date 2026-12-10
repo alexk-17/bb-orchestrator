@@ -1,4 +1,7 @@
-import { ownerQueue, projectReviews } from "./app/owner-queue.ts";
+import { useDetailQuery } from "./app/detail-query.ts";
+import { actions } from "./app/action-cache.ts";
+import { useActionQuery } from "./app/action-query.ts";
+import { ownerQueue, projectReviews, tabBadges } from "./app/owner-queue.ts";
 import { styleHref } from "./app/style-href.ts";
 import { VisualBlocksStyle } from "./app/visual-blocks.tsx";
 import { CloudView } from "./cloud/app.tsx";
@@ -18,14 +21,16 @@ import { withPlans } from "./app/command-center.ts";
 import { touches } from "./change-notice.ts";
 import { DEFAULT_IDENTITY, IdentityContext } from "./app/identity.ts";
 import { CosChat } from "./app/cos-chat.tsx";
-import { FeedView, type FeedFilter } from "./app/feed.tsx";
+import { AlertsView } from "./app/alerts.tsx";
+import { StartHere } from "./app/start-here.tsx";
 import { ARCHIVE_PROJECT_ICON, ArchiveProjectIcon, archiveProjectAction } from "./app/archive-action.tsx";
 import { PRIORITY_ICON, PriorityIcon, priorityAction } from "./app/priority-action.tsx";
-import { BoardView, RulesView } from "./app/board.tsx";
-import { NeedsYouView, ZONE } from "./app/needs-you.tsx";
+import { BoardView } from "./app/board.tsx";
+import { SettingsView, settingsSectionOf } from "./app/settings.tsx";
+import { ZONE } from "./app/needs-you.tsx";
 import { ProjectsView } from "./app/projects.tsx";
 import type { SharedRefs } from "./app/ref-text.tsx";
-import { DeliverablesView, inReview, inScope } from "./app/deliverables.tsx";
+import { DeliverablesView } from "./app/deliverables.tsx";
 import { expand } from "./app/deliverable-data.ts";
 import { ReviewsView } from "./app/reviews.tsx";
 import { ReviewQueueView } from "./app/review-queue.tsx";
@@ -34,22 +39,25 @@ import { pointerPressed } from "./app/store.ts";
 import { beside, besideOf, close, dock, dropAt, findPane, fits, fitSizes, land, panes, parse, setRoute, setSizes, single, split, type Edge, type Layout } from "./app/layout.ts";
 import { dragFrom } from "./app/drag.ts";
 import { fromPath, rootOf, samePlace, toPath, canonical, type Route } from "./app/route.ts";
-import { arrive, fresh, push, readJournal, replace, type Journal } from "./app/journal.ts";
+import { arrive, backOf, fresh, push, readJournal, replace, retarget, type Journal } from "./app/journal.ts";
 import { PaneLayout, focusQuietly, paneCss, useSize, type Settle } from "./app/panes.tsx";
 import { Btn, EmptyState, Look, ReadState } from "./app/ui.tsx";
+import { useMotionPausedAttr } from "./app/motion.ts";
 import { RowMeta, useRowData } from "./app/row-meta.tsx";
-import { decide, where, type TargetLike } from "./app/keys.ts";
-import { dropPane, emitKeys, handlerFor, keyState, say } from "./app/key-state.ts";
+import { digitGates, layerAction, where, type TargetLike } from "./app/keys.ts";
+import { clearGate, dropPane, emitKeys, handlerFor, keyState, onKeys, say } from "./app/key-state.ts";
+import { markAll, paneEl as paneOf, paneKey, selectedRow } from "./app/key-layer.ts";
 import { ShortcutUi } from "./app/shortcut-help.tsx";
 import { HowItWorks } from "./app/how-it-works.tsx";
 import { HOW_IT_WORKS } from "./app/guide.ts";
-import { setupLanding } from "./app/start-steps.ts";
+import { showStartHere } from "./app/start-steps.ts";
 import { TooltipProvider } from "./app/ui/tooltip.tsx";
 import { OverlayBoundary } from "./app/ui/utils.ts";
 import { PANEL_PATH } from "./app/open-proof.ts";
 import { shownTabs } from "./app/hidden-tabs.ts";
-import { MAIN, filterOfPath, navOf, placeOf } from "./app/nav.ts";
-import { BottomBar, HOME_FILTERS, ICONS, PageSidebar, PlaceLinks } from "./app/page-nav.tsx";
+import { MAIN, WATCH, navOf, placeOf } from "./app/nav.ts";
+import { BottomBar, ICONS, MorePage, PageSidebar, PlaceLinks } from "./app/page-nav.tsx";
+import { loadRail, railKind, saveRail } from "./app/sidebar-choice.ts";
 import { ViewPicker } from "./app/view-picker.tsx";
 import { pickerRowsOf } from "./app/picker-rows.ts";
 import { Button } from "./app/ui/button.tsx";
@@ -58,14 +66,14 @@ import { Settings } from "lucide-react";
 import { useChangeNotice } from "./app/change-listener.ts";
 import { freshRead, turnDelay } from "./app/fresh-read.ts";
 import { DeliverableIndexProvider, DeliverablePrefetch } from "./app/deliverable-prefetch.tsx";
+import { TwoPaneDelivered, TwoPaneProjects } from "./app/two-pane.tsx";
+import { isTwoPane } from "./app/two-pane-model.ts";
 
 const cssSupports = (property: string, value: string) => typeof CSS !== "undefined" && CSS.supports(property, value);
 
-// Deliverables first (what the owner reviews); the Board is "Activity", last (process, for when they want to look). Its id
-// and sub-path stay "board", so links keep working.
 const VIEWS = [
-  // the Feed is Home, at the bare page on web and phone; "feed" links redirect (RENAMED_VIEWS)
-  { id: "home", subPath: "", label: "Home" },
+  { id: "alerts", subPath: "alerts", label: "Alerts" },
+  { id: "deliverables", subPath: "deliverables", label: "Delivered" },
   { id: "chat", subPath: "chat", label: "Chat" },
   // Scope (its Scoping group) and Pathways (a section of a project's page) are in Projects (RENAMED_VIEWS)
   { id: "projects", subPath: "projects", label: "Projects" },
@@ -77,12 +85,12 @@ const VIEWS = [
   // without a cloud config it says what to set up
   { id: "cloud", subPath: "cloud", label: "Cloud" },
   { id: "gameboy", subPath: "gameboy", label: "Game Boy" },
-  { id: "rules", subPath: "rules", label: "Rules" },
+  { id: "settings", subPath: "settings", label: "Settings" },
   { id: "board", subPath: "board", label: "Activity" },
+  { id: "more", subPath: "more", label: "More" },
   { ...HOW_IT_WORKS, subPath: HOW_IT_WORKS.id },
 ] as const;
-/** The four places (app/nav.ts): hiddenTabs never hides them */
-const PLACES = new Set(MAIN.map((m) => m.id));
+const PLACES = new Set([...MAIN.map((m) => m.id), "alerts", "open-prs"]);
 type ViewId = (typeof VIEWS)[number]["id"];
 
 function viewOf(subPath: string): ViewId {
@@ -90,15 +98,15 @@ function viewOf(subPath: string): ViewId {
 }
 
 function useNeedsYou() {
-  return experimental_useRpcQuery({ contract: rpcContract, method: "needsYou", input: { zone: ZONE } });
+  return useActionQuery("needs", useDetailQuery({ contract: rpcContract, method: "needsYou", input: { zone: ZONE } }), actions.needs);
 }
 
 function useDeliverables() {
-  return experimental_useRpcQuery({ contract: rpcContract, method: "deliverables", input: null });
+  return useActionQuery("deliverables", useDetailQuery({ contract: rpcContract, method: "deliverables", input: null }), actions.deliverables);
 }
 
 function useScope() {
-  return experimental_useRpcQuery({ contract: rpcContract, method: "scope", input: null });
+  return useActionQuery("scope", useDetailQuery({ contract: rpcContract, method: "scope", input: null }), actions.scope);
 }
 
 function useOrchestratorBadge(): ExperimentalBadge | null {
@@ -111,25 +119,7 @@ function useOrchestratorBadge(): ExperimentalBadge | null {
 const LAYOUT_KEY = "orchestrator.layout.v2";
 /** The layout before split panes, one view per pane: read once, as that view's root. */
 const LAYOUT_KEY_V1 = "orchestrator.layout.v1";
-const JOURNAL_KEY = "orchestrator.journal.v1";
-/** The Sidebar open or as its icon rail, per browser. */
-const SIDEBAR_KEY = "orchestrator.sidebar.v1";
-function loadRail(): boolean {
-  try {
-    // the Sidebar is the page's navigation, open until the owner collapses it
-    return localStorage.getItem(SIDEBAR_KEY) === "rail";
-  } catch {
-    return false;
-  }
-}
-function saveRail(rail: boolean) {
-  try {
-    localStorage.setItem(SIDEBAR_KEY, rail ? "rail" : "open");
-  } catch {
-    // blocked storage: the choice lasts this visit only
-  }
-}
-
+const JOURNAL_KEY = "orchestrator.journal.v2";
 /** The saved layout (per viewer, in the browser); unreadable or stale gives null, and the page starts with one pane. */
 function loadLayout(): Layout | null {
   try {
@@ -162,13 +152,11 @@ function saveJournal(j: Journal) {
     // blocked storage: Back still works until a reload
   }
 }
-/** A pane header's title: the page, or what it holds (Home's filter, the open project). */
 const HINT_KEY = "orchestrator.hint.drag.v1";
 
 function titleOf(r: Route): string {
-  if (r.view === "home" && r.params.filter) return HOME_FILTERS.find((f) => f.id === r.params.filter)?.label ?? "Home";
   if (r.view === "projects" && r.path[0]) return r.path[0];
-  return MAIN.find((m) => m.id === r.view)?.label ?? VIEWS.find((v) => v.id === r.view)?.label ?? r.view;
+  return MAIN.find((m) => m.id === r.view)?.label ?? WATCH.find((w) => w.id === r.view)?.label ?? VIEWS.find((v) => v.id === r.view)?.label ?? r.view;
 }
 
 /** The open view picker: a split's new pane (drawn, never saved, until a pick) or a change of a pane's page. */
@@ -185,9 +173,12 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   // the URL as toPath writes it, so our own URLs, links and old spellings compare equal
   const here = canonical(subPath, VIEWS);
   // a ref, so each change in one event reads the last; a link lands in a pane, the bare page keeps the saved layout
+  const landed = useRef(false);
   const lay = useRef<Layout | null>(null);
   if (!lay.current) {
-    const saved = loadLayout() ?? single(fromPath(subPath, VIEWS));
+    const restored = loadLayout();
+    landed.current = restored !== null || subPath !== "";
+    const saved = restored ?? single(fromPath(subPath, VIEWS));
     lay.current = subPath === "" ? saved : land(saved, fromPath(subPath, VIEWS), VIEWS).layout;
   }
   const jr = useRef<Journal | null>(null);
@@ -203,7 +194,6 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     draw();
   }, []);
   const layout = lay.current;
-  const landed = useRef(false);
   // feel spec 1.5: the pending pane lives here beside the layout; storage, the URL and Back see the layout alone
   const [picking, setPicking] = useState<Picking | null>(null);
   const pickRef = useRef(picking);
@@ -240,7 +230,10 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     if (how === "push" && url !== hereRef.current && !samePlace(from, route, VIEWS)) {
       journal(push(jr.current!, url, { pane: paneId, from, to: route }));
       write(url, "push");
-    } else followFocus();
+    } else {
+      journal(retarget(jr.current!, paneId, route));
+      followFocus();
+    }
   };
   const focusPane = (id: string) => {
     if (lay.current!.focus === id || !findPane(lay.current!, id)) return;
@@ -283,11 +276,12 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   // the bare page, or a saved focus elsewhere: the URL says the focused pane from the start
   useEffect(() => {
     const f = findPane(lay.current!, lay.current!.focus);
-    if (f && toPath(f.route, VIEWS) !== hereRef.current) followFocus();
+    if (subPath && f && toPath(f.route, VIEWS) !== hereRef.current) followFocus();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const root = useRef<HTMLDivElement>(null);
+  useMotionPausedAttr(root);
   const { w: width, h: height } = useSize(root);
   // bb's phone layout: the shared phone spacing (ui.tsx LOOK) keys on it
   const phone = useTouchPhone();
@@ -295,38 +289,39 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const compact = width > 0 && width < 720;
   const [panel, setPanel] = useState<HTMLDivElement | null>(null);
   useEffect(() => setPanel(root.current), []);
-  // The fit rule (spec §5): the Sidebar is a rail
-  // only by its toggle, never by itself, so its labels, Home's filters and Tools stay in view. Panes that don't fit
-  // beside it show one at a time
-  const [railChoice, setRailChoice] = useState(loadRail);
+  const [railChoice, setRailChoice] = useState(() => ({ fine: loadRail(undefined, false), touch: loadRail(undefined, true) }));
   const sideW = useRef({ open: 256, rail: 48 });
-  const rail = !compact && railChoice;
+  const kind = railKind(touch, phone);
+  const rail = !compact && railChoice[kind];
   const sideNow = () => sideW.current[rail ? "rail" : "open"];
   const solo = compact || !fits(drawn, width - sideNow(), height);
   // a new pane refused for room: the one line says how to get more while the Sidebar is open
   const noRoom = () => say(rail ? "No room for another pane" : "No room for another pane. Collapse the Sidebar for more");
+  // read when the Sidebar can have changed width, never after every commit: each read restyles bb's whole page
   useLayoutEffect(() => {
     const w = root.current?.querySelector("[data-page-sidebar]")?.getBoundingClientRect().width;
     if (!w || Math.round(w) === sideW.current[rail ? "rail" : "open"]) return;
     sideW.current = { ...sideW.current, [rail ? "rail" : "open"]: Math.round(w) };
     draw();
-  });
+  }, [rail, compact]);
   const shown = new Set(solo ? [findPane(layout, layout.focus)?.route.view] : panes(layout.root).map((p) => p.route.view));
 
   const needs = useNeedsYou();
   const readBoard = shown.size !== 1 || !shown.has("chat");
-  const chatNav = experimental_useRpcQuery({ contract: rpcContract, method: "chatNav", input: null, enabled: shown.has("chat") });
-  const board = experimental_useRpcQuery({ contract: rpcContract, method: "board", input: null, enabled: readBoard });
-  const config = experimental_useRpcQuery({ contract: rpcContract, method: "config", input: null });
-  const feed = experimental_useRpcQuery({ contract: rpcContract, method: "feed", input: { cursor: null, filter: "all" } });
-  const setupVisible = shown.has("home") && feed.data?.posts.length === 0;
-  const readProjects = shown.has("projects") || setupVisible;
-  const projectsRead = experimental_useRpcQuery({ contract: rpcContract, method: "projects", input: null, enabled: readProjects });
-  const plans = experimental_useRpcQuery({ contract: rpcContract, method: "plans", input: null, enabled: readProjects });
+  const chatNav = useDetailQuery({ contract: rpcContract, method: "chatNav", input: null, enabled: shown.has("chat") });
+  const board = useDetailQuery({ contract: rpcContract, method: "board", input: null, enabled: readBoard });
+  const profiles = useDetailQuery({ contract: rpcContract, method: "profiles", input: null, enabled: shown.has("settings") });
+  const profileCatalog = useDetailQuery({ contract: rpcContract, method: "profileCatalog", input: null, enabled: shown.has("settings") });
+  const wakeRules = useDetailQuery({ contract: rpcContract, method: "wakeRules", input: null, enabled: shown.has("settings") });
+  const config = useDetailQuery({ contract: rpcContract, method: "config", input: null });
+  const alerts = useDetailQuery({ contract: rpcContract, method: "feed", input: { cursor: null, filter: "alerts" } });
+  const readProjects = shown.has("projects");
+  const projectsRead = useActionQuery("projects", useDetailQuery({ contract: rpcContract, method: "projects", input: null, enabled: readProjects }), actions.projects, readProjects);
+  const plans = useDetailQuery({ contract: rpcContract, method: "plans", input: null, enabled: readProjects });
   const projectsData = useMemo(() => withPlans(projectsRead.data, plans.data), [projectsRead.data, plans.data]);
   const projects = useMemo(() => ({ ...projectsRead, data: projectsData }), [projectsRead, projectsData]);
   // the Projects tab's lanes read the agents too
-  const agents = experimental_useRpcQuery({ contract: rpcContract, method: "projectAgents", input: null, enabled: shown.has("projects") });
+  const agents = useDetailQuery({ contract: rpcContract, method: "projectAgents", input: null, enabled: shown.has("projects") });
   const deliverables = useDeliverables();
   // the list's slim rows as Deliverables (app/deliverable-data.ts): a card opened reads its deliverable whole
   const deliverablesAll = useMemo(() => expand(deliverables.data), [deliverables.data]);
@@ -347,37 +342,36 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     }
     return f;
   };
-  // the feed's first page: its own debounced refetch, paused while the page is in the background
-  const feedNow = useRef(feed);
-  feedNow.current = feed;
-  const [feedReads] = useState(() => freshRead(() => feedNow.current.refetch(), undefined, () => feedNow.current.data === undefined && feedNow.current.isFetching));
+  const alertsNow = useRef(alerts);
+  alertsNow.current = alerts;
+  const [alertsReads] = useState(() => freshRead(() => alertsNow.current.refetch(), undefined, () => alertsNow.current.data === undefined && alertsNow.current.isFetching));
   useRealtime(
     CHANGED_CHANNEL,
-    useCallback((n: unknown) => void (touches(n, "feed") && feedReads.notice()), [feedReads]),
+    useCallback((n: unknown) => void (touches(n, "feed") && alertsReads.notice()), [alertsReads]),
   );
   useEffect(() => {
     const back = () => {
-      if (document.visibilityState === "visible") feedReads.now();
+      if (document.visibilityState === "visible") alertsReads.now();
     };
     document.addEventListener("visibilitychange", back);
     return () => {
       document.removeEventListener("visibilitychange", back);
-      feedReads.stop();
+      alertsReads.stop();
     };
-  }, [feedReads]);
-  const turnsIn = turnDelay(feed.data);
+  }, [alertsReads]);
+  const turnsIn = turnDelay(alerts.data);
   useEffect(() => {
-    feedReads.turnsIn(turnsIn);
-  }, [feed.data, turnsIn, feedReads]);
-  const cloud = experimental_useRpcQuery({ contract: pageContract, method: "cs.available", input: null, enabled: shown.has("cloud") });
+    alertsReads.turnsIn(turnsIn);
+  }, [alerts.data, turnsIn, alertsReads]);
+  const cloud = useDetailQuery({ contract: pageContract, method: "cs.available", input: null, enabled: shown.has("cloud") });
   const cloudOn = cloud.data?.available === true;
   const queue = ownerQueue(needs.data);
   const reviews = projectReviews(deliverablesAll);
-  const reviewCount = reviews.length;
+  const reviewCount = (deliverablesAll ?? []).filter(d => d.state === "review" && !d.board).length;
   const scopeWaiting = (scope.data?.projects ?? []).reduce((total, p) =>
     total + p.cards.length + (deliverablesAll ?? []).filter(d => d.project === p.slug && d.scope && d.state === "review" && !d.board).length, 0);
-  const latest = useRef({ needs, board, projects, plans, agents, shown, readProjects, readBoard, chatNav, deliverables, config, scope });
-  latest.current = { needs, board, projects, plans, agents, shown, readProjects, readBoard, chatNav, deliverables, config, scope };
+  const latest = useRef({ needs, board, profiles, profileCatalog, wakeRules, projects, plans, agents, shown, readProjects, readBoard, chatNav, deliverables, config, scope });
+  latest.current = { needs, board, profiles, profileCatalog, wakeRules, projects, plans, agents, shown, readProjects, readBoard, chatNav, deliverables, config, scope };
   // a change notice refetches the reads it touches (change-notice.ts); a write's own refresh (refetchAll) all of them
   const refetchBadge = useCallback((n: unknown) => {
     const l = latest.current;
@@ -390,6 +384,8 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     if (touches(n, "config")) void l.config.refetch();
     if (l.shown.has("chat") && touches(n, "board")) void l.chatNav.refetch();
     if (l.readBoard && touches(n, "board")) void l.board.refetch();
+    if (l.shown.has("settings") && touches(n, "profiles")) void l.profiles.refetch();
+    if (l.shown.has("settings") && touches(n, "wakeRules")) void l.wakeRules.refetch();
     if (l.readProjects && touches(n, "projects")) void l.projects.refetch();
     if (l.readProjects && touches(n, "plans")) void l.plans.refetch();
     if (l.shown.has("projects") && touches(n, "projectAgents")) void l.agents.refetch();
@@ -413,7 +409,8 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   // the cheat sheet does not also go back a page).
   // a Ctrl/Cmd+click inside a pane: the navigation it causes opens in the pane beside (read by render's `to`)
   const besideNext = useRef(0);
-  const keyCtx = useRef({ views: [] as { id: string }[], act: (_p: string, _r: Route, _h: "push" | "replace") => {}, onFilter: (_f: FeedFilter) => {}, step: (_d: 1 | -1) => {}, splitKey: (_d: "row" | "col"): boolean => false, cancelPick: (_restore: boolean) => {} });
+  const twoPaneLatch = useRef<Map<string, boolean>>(new Map());
+  const keyCtx = useRef({ views: [] as { id: string }[], act: (_p: string, _r: Route, _h: "push" | "replace") => {}, focusPane: (_id: string) => {}, step: (_d: 1 | -1) => {}, splitKey: (_d: "row" | "col"): boolean => false, cancelPick: (_restore: boolean) => {} });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const el = root.current;
@@ -429,11 +426,23 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
         }
         return;
       }
+      // after a number key, Enter and Space never press the focused button: only the pick, until focus moves
+      const { gated, a } = layerAction(keyState.gate, e, targetOf(e.target), keyState.help);
+      if (gated) {
+        e.preventDefault();
+        e.stopPropagation();
+      }
       const active = document.activeElement;
-      // focus is elsewhere in bb (the cheat sheet is a dialog drawn outside the panel: its keys are still ours)
-      if (active && active !== document.body && !el.contains(active) && !active.closest("[data-key-help]")) return;
-      const a = decide(e, targetOf(e.target), keyState.help);
-      if (!a) return;
+      // focus is elsewhere in bb (the cheat sheet is a dialog drawn outside the panel: its keys are still ours); a number
+      // in one of our dialogs or popovers (drawn outside the panel) picks nothing but still gates Enter
+      if (active && active !== document.body && !el.contains(active) && !active.closest("[data-key-help]")) {
+        if (!gated && active.closest("[data-orch-portal]") && digitGates(e, targetOf(e.target))) keyState.gate = { pane: "", pick: null };
+        return;
+      }
+      if (!a) {
+        if (!gated && digitGates(e, targetOf(e.target))) keyState.gate = { pane: "", pick: null };
+        return;
+      }
       const ctx = keyCtx.current;
       if (a.t !== "approve") keyState.arm = null;
       let done = true;
@@ -441,31 +450,76 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
       else if (a.t === "close") keyState.help = false;
       else if (a.t === "blur") (document.activeElement as HTMLElement | null)?.blur();
       else if (a.t === "tab") {
-        const f = filterOfPath(a.view);
-        if (f) ctx.onFilter(f);
-        else if (ctx.views.some((v) => v.id === a.view)) ctx.act(lay.current!.focus, rootOf(a.view), "push");
+        if (ctx.views.some((v) => v.id === a.view)) ctx.act(lay.current!.focus, rootOf(a.view), "push");
       } else if (a.t === "pane") ctx.step(a.dir);
       else if (a.t === "split") done = ctx.splitKey(a.dir);
       else if (a.t === "cos") {
-        const box = el.querySelector<HTMLElement>("[data-cos-text]");
-        if (box && !(box as HTMLTextAreaElement).disabled) box.focus();
-      } else done = handlerFor(lay.current!.focus)?.(a) ?? false; // the focused pane's view, and only it
+        const chatPane = panes(lay.current!.root).find((p) => p.route.view === "chat");
+        if (chatPane) {
+          ctx.focusPane(chatPane.id);
+          const at = paneOf(el, chatPane.id);
+          const box =
+            at?.querySelector<HTMLElement>('[data-app-composer] textarea, [data-app-composer] [contenteditable="true"]') ??
+            at?.querySelector<HTMLElement>("[data-app-composer]");
+          box?.focus();
+        } else if (ctx.views.some((v) => v.id === "chat")) {
+          ctx.act(lay.current!.focus, rootOf("chat"), "push");
+        }
+      } else {
+        const pane = lay.current!.focus;
+        const at = paneOf(el, pane);
+        done = a.t === "move" || a.t === "pick" || a.t === "send" ? paneKey(at, pane, a) : (handlerFor(pane)?.(a, at && selectedRow(at, pane)) ?? false);
+      }
       if (!done) return;
       e.preventDefault();
       e.stopPropagation();
       emitKeys();
     };
+    // a Space press fires its button on keyup
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (keyState.gate === null || e.key !== " ") return;
+      e.preventDefault();
+      e.stopPropagation();
+    };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    window.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("focusin", clearGate, true);
+    window.addEventListener("pointerdown", clearGate, true);
+    window.addEventListener("blur", clearGate, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("keyup", onKeyUp, true);
+      window.removeEventListener("focusin", clearGate, true);
+      window.removeEventListener("pointerdown", clearGate, true);
+      window.removeEventListener("blur", clearGate, true);
+    };
+  }, []);
+
+  // the key layer's selection and 1–4 badges, drawn again whenever a pane's rows change
+  useEffect(() => {
+    const el = root.current;
+    if (!el) return;
+    let frame = 0;
+    const mark = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => markAll(el));
+    };
+    const seen = new MutationObserver(mark);
+    seen.observe(el, { childList: true, subtree: true });
+    const unkeys = onKeys(mark);
+    mark();
+    return () => {
+      seen.disconnect();
+      unkeys();
+      cancelAnimationFrame(frame);
+    };
   }, []);
 
   const threads = useMemo(() => new Map((board.data?.agents ?? []).map((a) => [a.address, a.threadId] as const)), [board.data]);
-  // what references in the Projects rows resolve against (app/refs.ts): known PRs, loaded cards and deliverables, live
-  // threads, the Linear settings; anything else stays plain text
   const refs = useMemo((): SharedRefs => {
     const cards = new Map<string, "open" | "answered">();
     for (const d of board.data?.decisions ?? []) cards.set(d.id, d.state === "open" || d.state === "asked" ? "open" : "answered");
-    for (const c of needs.data?.cards ?? []) cards.set(c.id, "open");
+    for (const c of [...(needs.data?.cards ?? []), ...(needs.data?.deferred ?? []), ...(needs.data?.triaging ?? [])]) cards.set(c.id, "open");
     const live = new Map((board.data?.agents ?? []).filter((a) => a.status !== "archived").map((a) => [a.address, a.threadId] as const));
     return {
       allPrs: (projects.data ?? []).flatMap((p) => p.prs ?? []),
@@ -486,17 +540,23 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     const stale = panes(cur.root).filter((p) => !visible.some((v) => v.id === p.route.view));
     if (stale.length) commit({ ...stale.reduce((l, p) => setRoute(l, p.id, rootOf(visible[0]!.id)), cur), focus: cur.focus });
   });
+  useEffect(() => {
+    if (width === 0 || compact) return;
+    const cur = lay.current!;
+    const more = panes(cur.root).filter((p) => p.route.view === "more");
+    if (!more.length) return;
+    commit({ ...more.reduce((l, p) => setRoute(l, p.id, rootOf("projects")), cur), focus: cur.focus });
+    followFocus();
+  });
   const views = visible.map((v) => ({ id: v.id, label: v.label }));
-  // the nav's counts: Home's filters from the feed read, the rest as the tabs had them
-  const filterCounts = { needs: queue.length || undefined, delivered: reviewCount || undefined, alerts: feed.data?.counts.alerts || undefined };
+  const badges = tabBadges(phone, queue, reviews, needs.data, reviewCount);
   const counts: Record<string, number | string | undefined> = {
-    // what waits in its Scoping group (every unanswered card and deliverable to review, whole projects and tasks alike), else
-    // a lead's note you haven't opened (PLAN 3.4); never a phone notification
-    projects: scopeWaiting || ((readBoard ? board.data?.directUnread?.length : chatNav.data?.directUnread) ? "•" : undefined),
+    alerts: alerts.data?.counts.alerts || undefined,
+    deliverables: badges.delivered || undefined,
+    projects: badges.projects || ((readBoard ? board.data?.directUnread?.length : chatNav.data?.directUnread) ? "•" : undefined),
   };
   const focused = findPane(layout, layout.focus) ?? panes(layout.root)[0]!;
   const focusedView = focused.route.view;
-  const focusedFilter = (focusedView === "home" ? focused.route.params.filter : undefined) as FeedFilter | undefined;
   // the Sidebar, the bottom bar and Tools: the focused pane goes there; "Open beside" puts it in a second pane
   const go = (view: string) => (pickRef.current?.mode === "split" ? pick(rootOf(view)) : act(lay.current!.focus, rootOf(view), "push"));
   // a new pane only where every pane keeps its minimum beside the Sidebar as drawn; else one line says why
@@ -544,7 +604,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   };
   const canDock = (paneId: string, target: string, edge: Edge) => roomFor(dock(lay.current!, paneId, target, edge));
   const pendingId = () => (pickRef.current?.mode === "split" ? pickRef.current.id : null);
-  const routeOfNav = (id: string): Route => (id.startsWith("home/") ? { view: "home", path: [], params: id === "home/all" ? {} : { filter: id.slice(5) } } : id === "home" ? rootOf("home") : rootOf(id));
+  const routeOfNav = (id: string): Route => rootOf(id);
   const onNavDrag = (e: React.PointerEvent, id: string) => {
     const route = routeOfNav(id);
     const name = titleOf(route);
@@ -585,31 +645,8 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     if (all.length > 1) focusPane(all[(i + d + all.length) % all.length]!.id);
   };
   const splitKey = (d: "row" | "col") => openSplit(lay.current!.focus, d, null);
-  const filterRoute = (f: FeedFilter): Route => ({ view: "home", path: [], params: f === "all" ? {} : { filter: f } });
-  const openBesideFilter = (f: FeedFilter) => (pickRef.current?.mode === "split" ? pick(filterRoute(f)) : grow(beside(lay.current!, filterRoute(f))));
-  // a Home filter: the focused pane goes to Home with it (a new step only when it was on another page)
-  const onFilter = (f: FeedFilter) => {
-    if (pickRef.current?.mode === "split") return pick(filterRoute(f));
-    const p = findPane(lay.current!, lay.current!.focus)!;
-    act(p.id, { view: "home", path: [], params: f === "all" ? {} : { filter: f } }, p.route.view === "home" ? "replace" : "push");
-  };
-  const landing = setupLanding(feed.data);
-  useEffect(() => {
-    if (landed.current || !compact) return;
-    if (hereRef.current !== "") {
-      landed.current = true;
-      return;
-    }
-    if (!landing) return;
-    landed.current = true;
-    const p = findPane(lay.current!, lay.current!.focus);
-    const route = filterRoute(landing);
-    if (p && !samePlace(p.route, route, VIEWS)) act(p.id, route, "replace");
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [compact, landing]);
 
-  // The view picker (feel spec part 1). Its rows are the Sidebar's: nav.main with its icons, then Tools without "Set up"
-  const pickerRows = pickerRowsOf(nav, ICONS, HOME_FILTERS);
+  const pickerRows = pickerRowsOf(nav, ICONS);
   /** The row a page is on: its own, else its place's (Multiplayer: Reviews), else none. */
   const rowOf = (view: string): string | null => {
     const ids = [...pickerRows.main, ...pickerRows.tools].map((r) => r.id);
@@ -704,16 +741,14 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
       })()
     : null;
 
-  keyCtx.current = { views, act, onFilter, step, splitKey, cancelPick };
+  keyCtx.current = { views, act, focusPane, step, splitKey, cancelPick };
   const phoneNav = compact && !itemOpen.current.has(layout.focus);
 
-  // a lane's "waits on you": Needs you in the focused pane, then that card scrolled into sight once it is drawn. A
-  // scoping project's card waits on its scoping entry's page in Projects instead.
   const openCard = (selector: string) => {
     const id = /data-card="([^"]+)"/.exec(selector)?.[1];
     const scoping = id ? scope.data?.projects.find((p) => p.cards.some((c) => c.id === id)) : undefined;
     if (scoping) act(lay.current!.focus, { view: "projects", path: [], params: { scope: scopeEntryOf(scoping, scoping.cards.find((c) => c.id === id)?.scopeTask) } }, "push");
-    else act(lay.current!.focus, { view: "home", path: [], params: { filter: "needs" } }, "push");
+    else act(lay.current!.focus, { view: "projects", path: [], params: id ? { item: id } : {} }, "push");
     let tries = 0;
     const find = () => {
       const el = root.current?.querySelector(`[data-pane="${CSS.escape(lay.current!.focus)}"]`)?.querySelector<HTMLElement>(selector);
@@ -723,38 +758,85 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     setTimeout(find, 0);
   };
 
-  // each pane's view, from its own route: Home's filter and item, the open project or board are the pane's, not the page's
-  const render = ({ id, route, width }: { id: string; route: Route; width: number }) => {
+  const render = ({ id, route, width, height = 0, editing = false }: { id: string; route: Route; width: number; height?: number; editing?: boolean }) => {
     const to = (r: Route, how: "push" | "replace" = "push") => (how === "push" && besideNext.current && Date.now() - besideNext.current < 1000 ? ((besideNext.current = 0), openInBeside(id, r)) : act(id, r, how));
+    const twoPane = isTwoPane(touch, width, height, { wasOn: twoPaneLatch.current.get(id) ?? false, editing });
+    twoPaneLatch.current.set(id, twoPane);
     switch (route.view) {
-      case "home": {
-        const filter = (route.params.filter ?? "all") as FeedFilter;
+      case "deliverables":
+        if (twoPane) {
+          return (
+            <TwoPaneDelivered
+              width={width}
+              q={deliverables}
+              item={route.params.item}
+              files={route.params.files === "1"}
+              refetchAll={refetchAll}
+              onSelectItem={(item, how) => to({ view: "deliverables", path: [], params: { item } }, how)}
+              onClearItem={() => to(rootOf("deliverables"), "replace")}
+              onScope={(slug, task) => to({ view: "projects", path: [], params: { scope: task ? `${slug}/${task}` : slug } })}
+            />
+          );
+        }
+        return <div className={phone ? "flex min-h-0 flex-1 flex-col" : touch ? "flex min-h-0 flex-1 flex-col p-4" : "p-4"}><h1 className={phone ? "sr-only" : "mb-3 text-base font-semibold"}>Delivered</h1><DeliverablesView q={deliverables} onItem={(id) => to({ view: "deliverables", path: [], params: { item: id } }, "replace")} onBoard={board => to({ view: "multiplayer", path: [board], params: {} })} refetchAll={refetchAll} item={route.params.item} files={route.params.files === "1"} onScope={(slug, task) => to({view: "projects", path: [], params: {scope: task ? `${slug}/${task}` : slug}})} onStep={(item) => to({ view: "deliverables", path: [], params: { item } })} onBack={() => (backOf(jr.current!, id) === "history" ? window.history.back() : act(id, rootOf("deliverables"), "replace"))} /></div>;
+      case "alerts":
         return (
-          <FeedView ownerCount={queue.length}
-            q={feed}
-            filter={filter}
+          <AlertsView
+            q={alerts}
             item={route.params.item ?? null}
-            onItem={(key) => to({ view: "home", path: [], params: { ...(route.params.filter ? { filter: route.params.filter } : {}), ...(key ? { item: key } : {}) } })}
-            body={filter === "needs" ? <NeedsYouView queue={queue} q={needs} refetchAll={refetchAll} mons={mons} threads={threads} accents={accents} /> : filter === "delivered" ? <DeliverablesView q={deliverables} refetchAll={refetchAll} files={route.params.files === "1"} /> : undefined}
+            onItem={(key) => to({ view: "alerts", path: [], params: key ? { item: key } : {} })}
             onItemOpen={onItemOpen(id)}
             width={width}
             agents={board.data?.agents}
-            projects={projects.data}
-            needs={needs.data}
-            deliverables={deliverablesAll}
-            refetch={() => void feed.refetch()}
+            refetch={() => void alerts.refetch()}
             refetchAll={refetchAll}
             onOpenProject={(slug) => to({ view: "projects", path: [slug], params: {} })}
-            onChat={() => to(rootOf("chat"))}
-            onProjects={() => to(rootOf("projects"))}
-            onGuide={(section) => to({ ...rootOf(HOW_IT_WORKS.id), path: section ? [section] : [] })}
           />
         );
-      }
       case "chat":
-        return <CosChat cos={chatNav.data?.cos} width={width} />;
+        return <CosChat cos={chatNav.data?.cos} width={width} agents={board.data?.agents} refetchAll={refetchAll} />;
       case "projects":
-        return <ProjectsView queue={queue} reviews={reviews} showBoard={config.data?.showBoard === true} q={projects} refetchAll={refetchAll} agents={board.data?.agents} moves={board.data?.moves} lanesFrom={agents.data} needs={needs.data} needsFailed={!!needs.error} openCard={openCard} detail={route.path[0] ?? null} picked={route.params.open ?? null} onPick={(slug) => to({ view: "projects", path: [], params: slug ? { open: slug } : {} })} onDetail={(slug) => to({ view: "projects", path: slug ? [slug] : [], params: {} })} refs={refs} scope={scope} scopeOpen={route.params.scope ?? null} onScope={(key) => to({ view: "projects", path: [], params: key ? { scope: key } : {} })} pathwaysOpen={route.params.pathways === "1"} deliverables={deliverablesAll} mons={mons} accents={accents} board={route.params.board ? { project: route.params.in ?? null, task: route.params.task ?? null } : null} onBoard={(b, how) => to({ view: "projects", path: [], params: b ? { board: "1", ...(b.project ? { in: b.project } : {}), ...(b.task ? { task: b.task } : {}) } : {} }, how)} left={route.params.left === "1"} onLeft={(how) => to({ view: "projects", path: [], params: { left: "1" } }, how)} />;
+        if (!route.path[0] && !route.params.item && !route.params.scope && !route.params.board && !route.params.left && !route.params.open && showStartHere(projects.data, queue.length, needs.data)) {
+          return (
+            <StartHere
+              agents={board.data?.agents}
+              projects={projects.data}
+              phone={phone}
+              onChat={() => to(rootOf("chat"))}
+              onProjects={() => to(rootOf("projects"))}
+              onGuide={(section) => to({ ...rootOf(HOW_IT_WORKS.id), path: section ? [section] : [] })}
+              refetchAll={refetchAll}
+            />
+          );
+        }
+        if (twoPane && config.data?.showBoard !== true && !route.params.scope && !route.params.board && !route.params.left) {
+          return (
+            <TwoPaneProjects
+              width={width}
+              target={route.params.item}
+              detail={route.path[0] ?? null}
+              picked={route.params.open ?? null}
+              threads={threads}
+              queue={queue}
+              reviews={reviews}
+              q={projects}
+              refetchAll={refetchAll}
+              lanesFrom={agents.data}
+              needs={needs.data}
+              openCard={openCard}
+              refs={refs}
+              scope={scope}
+              deliverables={deliverablesAll}
+              boardData={board.data}
+              onPick={(slug, how) => to({ view: "projects", path: [], params: slug ? { open: slug } : {} }, how)}
+              onSelectAsk={(item, how) => to({ view: "projects", path: [], params: { item } }, how)}
+              onSelectProject={(slug, how) => to({ view: "projects", path: [slug], params: {} }, how)}
+              onClearSelection={() => to(rootOf("projects"), "replace")}
+              onScope={(key) => to({ view: "projects", path: [], params: { scope: key } })}
+            />
+          );
+        }
+        return <ProjectsView queue={queue} onAsks={() => to({ ...rootOf("projects"), params: {item: "all"} })} target={route.params.item} threads={threads} reviews={reviews} showBoard={config.data?.showBoard === true} q={projects} refetchAll={refetchAll} agents={board.data?.agents} moves={board.data?.moves} lanesFrom={agents.data} needs={needs.data} needsFailed={!!needs.error} openCard={openCard} detail={route.path[0] ?? null} picked={route.params.open ?? null} onPick={(slug, how) => to({ view: "projects", path: [], params: slug ? { open: slug } : {} }, how)} onDetail={(slug, how) => to({ view: "projects", path: slug ? [slug] : [], params: {} }, how)} onTarget={(item, how) => to({ view: "projects", path: [], params: item ? { item } : {} }, how)} refs={refs} scope={scope} scopeOpen={route.params.scope ?? null} onScope={(key) => to({ view: "projects", path: [], params: key ? { scope: key } : {} })} pathwaysOpen={route.params.pathways === "1"} deliverables={deliverablesAll} boardData={board.data} mons={mons} accents={accents} board={route.params.board ? { project: route.params.in ?? null, task: route.params.task ?? null } : null} onBoard={(b, how) => to({ view: "projects", path: [], params: b ? { board: "1", ...(b.project ? { in: b.project } : {}), ...(b.task ? { task: b.task } : {}) } : {} }, how)} left={route.params.left === "1"} onLeft={(how) => to({ view: "projects", path: [], params: { left: "1" } }, how)} onClearTarget={() => to(rootOf("projects"), "replace")} />;
       case "open-prs":
         return <ReviewsView shown={new Set(visible.map((v) => v.id))} multiplayer={() => <TeamBoards onOpen={(board) => to({ view: "multiplayer", path: [board], params: {} })} />} coderabbit={() => <ReviewQueueView />} />;
       case "multiplayer": {
@@ -766,10 +848,25 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
         return <ReviewQueueView />;
       case "board":
         return <BoardView q={board} refetchAll={refetchAll} />;
-      case "rules":
-        return <RulesView q={board} refetchAll={refetchAll} />;
+      case "more":
+        return <MorePage nav={nav} counts={{ alerts: alerts.data?.counts.alerts || undefined }} onGo={go} />;
+      case "settings":
+        return (
+          <SettingsView
+            section={settingsSectionOf(route.path[0])}
+            onSection={(s) => to({ view: "settings", path: [s], params: {} }, "replace")}
+            board={board}
+            wakeRules={wakeRules}
+            profiles={profiles}
+            profileCatalog={profileCatalog}
+            inUse={inUse}
+            reviewQueueDryRun={config.data?.reviewQueueDryRun !== false}
+            onOpenRoute={(r) => to(r)}
+            refetchAll={refetchAll}
+          />
+        );
       case HOW_IT_WORKS.id:
-        return <HowItWorks section={route.path[0]} />;
+        return <HowItWorks section={route.path[0]} onOpenRoute={(r) => to(r)} />;
       case "gameboy":
         return <GameView />;
       case "cloud":
@@ -803,10 +900,10 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
       <ShortcutUi onGo={go} />
       <DeliverablePrefetch />
       <div className="flex min-h-0 flex-1">
-        {!compact ? <PageSidebar nav={nav} view={picking?.mode === "split" ? "" : focusedView} filter={focusedFilter ?? "all"} filterCounts={filterCounts} counts={counts} rail={rail} onToggle={() => {
-              setRailChoice(!rail);
-              saveRail(!rail);
-            }} onGo={go} onFilter={onFilter} onBeside={openBeside} onBesideFilter={openBesideFilter} onDrag={onNavDrag} /> : null}
+        {!compact ? <PageSidebar nav={nav} view={picking?.mode === "split" ? "" : focusedView} counts={counts} rail={rail} onToggle={() => {
+              setRailChoice({ ...railChoice, [kind]: !rail });
+              saveRail(!rail, kind === "touch");
+            }} onGo={go} onBeside={openBeside} onDrag={onNavDrag} /> : null}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {phoneNav ? <PlaceLinks nav={nav} view={focusedView} onGo={go} /> : null}
           <div className="flex min-h-0 flex-1">
@@ -815,7 +912,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
               solo={solo}
               title={titleOf}
               render={render}
-              fill={(v) => v === "home" || v === "chat" || v === "cloud" || v === "gameboy"}
+              fill={(v) => v === "alerts" || v === "chat" || v === "cloud" || v === "gameboy"}
               wide={(v) => v === "projects" || v === "deliverables" || v === "open-prs" || v === "multiplayer" || v === "coderabbit"}
               onFocus={focusPane}
               onClose={(id) => {
@@ -841,7 +938,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
               onHintDone={hintDone}
             />
           </div>
-          {phoneNav ? <BottomBar nav={nav} view={focusedView} filter={focusedFilter ?? "all"} counts={{ needs: queue.length, delivered: reviewCount, projects: scopeWaiting }} onGo={go} onFilter={onFilter} /> : null}
+          {phoneNav ? <BottomBar nav={nav} view={focusedView} counts={{ delivered: badges.delivered, projects: counts.projects }} onGo={go} /> : null}
         </div>
       </div>
     </div>
@@ -852,10 +949,9 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   );
 }
 
-/** bb's title bar names the place: "Orchestrator Home" (the SDK's page title). */
 function usePageTitle({ subPath }: PluginNavPanelProps) {
   const view = viewOf(subPath);
-  return { title: MAIN.find((m) => m.id === view)?.label ?? VIEWS.find((v) => v.id === view)?.label ?? "Home" };
+  return { title: MAIN.find((m) => m.id === view)?.label ?? WATCH.find((w) => w.id === view)?.label ?? VIEWS.find((v) => v.id === view)?.label ?? "Projects" };
 }
 
 export default definePluginApp((app) => {

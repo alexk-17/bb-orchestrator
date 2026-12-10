@@ -1,14 +1,13 @@
-// The owner, 2026-11-20 ~20:00Z: "wait where did all the other tabs go for the orchestrator plugin". Three panes side
-// by side had folded the Sidebar into its icon rail by itself, which hid every label, Home's filters and Tools. The
-// Sidebar is now a rail only by its own toggle; panes that don't fit beside it show one at a time instead.
+// Panes that don't fit beside the Sidebar show one at a time; the Sidebar never folds into its rail to make room, which
+// would hide every label, Home's filters and Tools.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const app = readFileSync(new URL("../app.tsx", import.meta.url), "utf8");
 
-test("the Sidebar becomes the rail only by its toggle, never to make room for panes", () => {
-  assert.match(app, /const rail = !compact && railChoice;/, "rail must follow the owner's toggle alone");
+test("the Sidebar becomes the rail only by its toggle or the touch default, never to make room for panes", () => {
+  assert.match(app, /const rail = !compact && railChoice\[kind\];/, "rail must follow the owner's toggle and the touch default alone");
   assert.doesNotMatch(app, /fitsRail|!fitsOpen/, "the old rule that collapsed the Sidebar by itself is back");
 });
 

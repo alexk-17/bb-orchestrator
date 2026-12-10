@@ -26,7 +26,7 @@ export function cn(...inputs: ClassValue[]) {
  * bb compiles the plugin's Tailwind under [data-bb-plugin="orchestrator"], so a Radix portal (rendered into body, outside
  * the panel) carries the same marks bb's own portaled overlays do.
  */
-export const PORTAL = { "data-bb-portaled-overlay": "", "data-bb-plugin-root": "", "data-bb-plugin": "orchestrator" } as const
+export const PORTAL = { "data-bb-portaled-overlay": "", "data-bb-plugin-root": "", "data-bb-plugin": "orchestrator", "data-orch-portal": "" } as const
 
 /**
  * Where a portaled menu, select or popover may sit. On a touch screen it is the panel, which bb already keeps inside the

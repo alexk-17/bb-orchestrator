@@ -41,7 +41,6 @@ test("each control that opens a past card names it, and the prefetcher is mounte
   // without the name, a press reads nothing and the card draws loading again
   const openers: [string, RegExp][] = [
     ["app/past-view.tsx", new RegExp(`data-past=\\{n\\.d\\.id\\}\\s+${PREFETCH_ATTR}=\\{n\\.d\\.id\\}`)],
-    ["app/feed.tsx", new RegExp(`${PREFETCH_ATTR}=\\{p\\.kind === "deliverable" \\? p\\.deliverable\\?\\.id`)],
     ["app/project-book.tsx", new RegExp(`${PREFETCH_ATTR}=\\{open\\.panel\\?\\.deliverable\\}`, "g")],
     ["app/ref-text.tsx", new RegExp(`${PREFETCH_ATTR}=\\{t\\.kind === "deliverable" \\? t\\.open\\.panel\\?\\.deliverable`)],
     ["multiplayer/app.tsx", new RegExp(`data-record=\\{r\\.id\\}\\s+${PREFETCH_ATTR}=\\{r\\.deliverable\\?\\.id\\}`, "g")],
@@ -49,7 +48,6 @@ test("each control that opens a past card names it, and the prefetcher is mounte
   for (const [f, re] of openers) assert.ok(re.test(src(f)), f);
   assert.equal(src("app/project-book.tsx").match(new RegExp(`${PREFETCH_ATTR}=`, "g"))?.length, 2, "OpenRef's link and its button");
   assert.equal(src("multiplayer/app.tsx").match(new RegExp(`${PREFETCH_ATTR}=`, "g"))?.length, 4, "Multiplayer's working and done records, and the buttons that open them (a key reads only on its opener)");
-  assert.equal(src("app/feed.tsx").match(new RegExp(`${PREFETCH_ATTR}=`, "g"))?.length, 2, "a Feed post, and its title button");
   assert.match(src("app.tsx"), /<DeliverablePrefetch \/>/);
   // the index Delivered first draws with, read at idle so a first visit finds it (and again only when a deliverable changes)
   assert.match(src("app.tsx"), /<DeliverableIndexProvider>/);

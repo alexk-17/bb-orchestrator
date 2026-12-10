@@ -25,7 +25,7 @@ type BbThread = { id: string; projectId: string; environmentId: string | null; s
 const HOUR = 3_600_000;
 
 /** The real server against a fake bb with a lead (two children in their own worktrees) and the CoS, all idle. */
-async function server({ batchInbox = true, pluginHooks = true }: { batchInbox?: boolean; pluginHooks?: boolean } = {}) {
+async function server({ batchInbox = true, pluginHooks = true, keyed = false, settings = {} }: { batchInbox?: boolean; pluginHooks?: boolean; keyed?: boolean; settings?: Record<string, unknown> } = {}) {
   const root = realpathSync(mkdtempSync(join(SCRATCH, "move-")));
   roots.push(root);
   const projects = join(root, "projects");
@@ -79,9 +79,50 @@ async function server({ batchInbox = true, pluginHooks = true }: { batchInbox?: 
   const noop: any = new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : noop), apply: () => noop });
   const rpc: Record<string, () => Promise<any>> = {};
   const warns: string[] = [];
+  const logs: unknown[][] = [];
+  const available = new Map([["claude-code", true], ["codex", true], ["pi", true]]);
+  const usage = new Map<string, number | Error>();
+  const modelErrors = new Map<string, string>();
+  /** status: account-pool's status.get answer (null: no pool). list: what plugins.list does instead of listing the pool enabled. */
+  const pool: { status: unknown; list?: unknown; signals: (AbortSignal | undefined)[] } = { status: null, signals: [] };
+  const plugins = {
+    list: ({ signal }: { signal?: AbortSignal } = {}) => {
+      pool.signals.push(signal);
+      if (pool.list === "throws") throw new Error("plugins are reloading");
+      if (pool.list instanceof Error) return Promise.reject(pool.list);
+      if (pool.list !== undefined) return Promise.resolve(pool.list);
+      return Promise.resolve({ plugins: pool.status === null ? [] : [{ id: "account-pool", enabled: true }] });
+    },
+    callRpc: async ({ pluginId, method, outputSchema, signal }: { pluginId: string; method: string; outputSchema: { parse: (v: unknown) => unknown }; signal?: AbortSignal }) => {
+      pool.signals.push(signal);
+      if (pluginId !== "account-pool" || method !== "status.get" || pool.status === null) throw new Error(`no rpc ${pluginId}.${method}`);
+      if (pool.status instanceof Error) throw pool.status;
+      return outputSchema.parse(pool.status);
+    },
+  };
   const sdk = {
+    get plugins() {
+      return pool.list === "absent" ? undefined : plugins;
+    },
+    system: {
+      version: async () => (keyed ? { capabilities: { threadCreateIdempotency: true } } : {}),
+      usageLimits: async ({ providerId }: { providerId: string }) => {
+        const used = usage.get(providerId);
+        if (used instanceof Error) throw used;
+        return used === undefined ? {} : { [providerId]: { status: "ok", accountEmail: null, planLabel: null, windows: [{ label: "5h", resetsAt: null, usedPercent: used }] } };
+      },
+    },
     environments: { get: async ({ environmentId }: { environmentId: string }) => ({ id: environmentId, ...envs.get(environmentId) }) },
-    providers: { models: async () => ({ modelLoadError: null, providers: [{ id: "claude-code", available: true }, { id: "codex", available: true }], models: ["claude-opus-5-5", "gpt-6-astra"].map((model) => ({ id: model, model, reasoningDiscovery: "known", supportedReasoningEfforts: [{ reasoningEffort: "high" }, { reasoningEffort: "xhigh" }, { reasoningEffort: "medium" }] })) }) },
+    providers: {
+      models: async ({ providerId }: { providerId: string }) => ({
+        modelLoadError: modelErrors.has(providerId) ? { code: modelErrors.get(providerId), detail: null, providerId } : null,
+        providers: [...available].map(([id, ok]) => ({ id, available: ok })),
+        models:
+          providerId === "pi"
+            ? [{ id: "baseten/zai-org/GLM-5.4", model: "baseten/zai-org/GLM-5.4", routeProviderId: "baseten", isDefault: true, reasoningDiscovery: "known", defaultReasoningEffort: "medium", supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({ reasoningEffort })) }]
+            : ["claude-opus-5-5", "gpt-6-astra"].map((model) => ({ id: model, model, reasoningDiscovery: "known", supportedReasoningEfforts: [{ reasoningEffort: "high" }, { reasoningEffort: "xhigh" }, { reasoningEffort: "medium" }] })),
+      }),
+    },
     hosts: { list: async () => [{ id: "host-1", status: "connected", lifecycle: { phase: "active" } }] },
     projects: { list: async () => [{ id: "bbp-1", name: "repo", sources: [{ hostId: "host-1", path: repo }] }], create: noop, get: async () => ({ id: "bbp-home", sources: [{ hostId: "host-1", path: state, isDefault: true }] }) },
     threads: {
@@ -176,7 +217,7 @@ async function server({ batchInbox = true, pluginHooks = true }: { batchInbox?: 
           return {
             define: (schema: Record<string, { default: unknown }>) => {
               const v: any = Object.fromEntries(Object.entries(schema).map(([key, d]) => [key, d.default]));
-              Object.assign(v, { batchInbox, stateDir: state, projectsDir: projects, projectRecord: "record.json", memoryConfig: "", diskPath: root, ownerName: "", homeProjectId: "bbp-home" });
+              Object.assign(v, { batchInbox, stateDir: state, projectsDir: projects, projectRecord: "record.json", memoryConfig: "", diskPath: root, ownerName: "", homeProjectId: "bbp-home" }, settings);
               return { get: async () => v, onChange: () => {} };
             },
           };
@@ -185,9 +226,9 @@ async function server({ batchInbox = true, pluginHooks = true }: { batchInbox?: 
         if (k === "http") return { route: (_m: string, path: string, h: Route) => routes.set(path, h) };
         if (k === "rpc") return new Proxy({ register: (_c: unknown, h: Record<string, () => Promise<any>>) => void Object.assign(rpc, h) }, { get: (r: any, n) => r[n] ?? noop });
         if (k === "events") return { on: (name: string, fn: (ev: any) => unknown) => handlers.set(name, fn) };
-        if (k === "sdk") return new Proxy(sdk, { get: (s: any, n) => s[n] ?? noop });
+        if (k === "sdk") return new Proxy(sdk, { get: (s: any, n) => (n in s ? s[n] : noop) });
         if (k === "background") return { service: (name: string, def: { start: (signal: AbortSignal) => Promise<void> }) => services.set(name, def) };
-        if (k === "log") return { info: () => {}, warn: (m: string) => void warns.push(m), error: () => {} };
+        if (k === "log") return { info: (...a: unknown[]) => void logs.push(a), warn: (m: string) => void warns.push(m), error: (...a: unknown[]) => void logs.push(a) };
         if (k === "experimental_hooks" && !pluginHooks) return undefined;
         if (k === "experimental_hooks")
           return {
@@ -230,7 +271,7 @@ async function server({ batchInbox = true, pluginHooks = true }: { batchInbox?: 
   };
   /** bb asks the plugin before it starts a turn on `threadId`. */
   const dispatches = (threadId: string) => dispatch.handler!({ thread: { id: threadId } }).action;
-  return { root, lead, cosFolder, repo, db, engine, threads, envs, calls, spawns, sends, failUpdate, failStop, failDelete, queued, dispatch, dispatches, warns, ran, hooks, unqueued, services, handlers, rpc, move, call, handoff, event, events, turnRequested, running };
+  return { available, usage, modelErrors, pool, logs, root, lead, cosFolder, repo, db, engine, threads, envs, calls, spawns, sends, failUpdate, failStop, failDelete, queued, dispatch, dispatches, warns, ran, hooks, unqueued, services, handlers, rpc, move, call, handoff, event, events, turnRequested, running };
 }
 
 const touched = (calls: { op: string; threadId: string }[], op: string) => calls.filter((c) => c.op === op).map((c) => c.threadId);
@@ -322,6 +363,17 @@ test("a move is refused without a fresh handoff file, while the lead is mid-turn
   assert.equal(s.engine.agentByAddress("lead:demo")!.threadId, "T-lead");
 });
 
+test("on a bb with create idempotency a move's create carries a key for the moving address, and the move completes the same way", async () => {
+  const s = await server({ keyed: true });
+  s.handoff(s.lead);
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(s.spawns.length, 1);
+  assert.match(s.spawns[0]!.idempotencyKey, /^orch:lead:demo:[0-9a-f-]{36}$/);
+  assert.equal(s.engine.agentByAddress("lead:demo")!.threadId, "T-new1");
+  assert.equal(s.engine.pendingIntents().length, 0);
+});
+
 test("moving a lead starts the successor in the same folder with the lead's settings, re-parents its threads, and stops the old one without archiving", async () => {
   const s = await server();
   const file = s.handoff(s.lead);
@@ -375,14 +427,245 @@ test("moving a lead starts the successor in the same folder with the lead's sett
 });
 
 test("a lead moved to Codex on purpose stays on Codex with its model and reasoning, whatever the configured default", async () => {
+  for (const keyed of [false, true])
+    for (const used of [undefined, 40, new Error("usage unreadable")]) {
+      const s = await server({ keyed });
+      s.threads.get("T-lead")!.providerId = "codex";
+      s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+      if (used !== undefined) s.usage.set("codex", used);
+      s.handoff(s.lead);
+      const r = await s.move("T-lead");
+      assert.ok(r.ok, JSON.stringify(r));
+      const sp = s.spawns[0]!;
+      assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel], ["codex", "gpt-6-astra", "xhigh"], `keyed ${keyed}, usage ${used}`);
+    }
+});
+
+// A successor on a capped or missing provider couldn't run, so the move starts on the configured provider instead.
+for (const reason of ["at cap", "missing", "disabled", "missing its executable", "signed out"]) {
+  test(`a Codex lead whose provider is ${reason} moves to the configured provider with its model and reasoning`, async () => {
+    for (const keyed of [false, true]) {
+      const s = await server({ keyed });
+      s.threads.get("T-lead")!.providerId = "codex";
+      s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+      if (reason === "at cap") s.usage.set("codex", 100);
+      if (reason === "missing") s.available.delete("codex");
+      if (reason === "disabled") s.available.set("codex", false);
+      if (reason === "missing its executable") s.modelErrors.set("codex", "missing_executable");
+      if (reason === "signed out") s.modelErrors.set("codex", "auth_required");
+      s.handoff(s.lead);
+      const r = await s.move("T-lead");
+      assert.ok(r.ok, JSON.stringify(r));
+      const sp = s.spawns[0]!;
+      assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel], ["claude-code", "claude-opus-5-5", "high"], `keyed ${keyed}`);
+      assert.equal(s.engine.agentByAddress("lead:demo")!.threadId, "T-new1");
+    }
+  });
+}
+
+test("a retried move that takes the successor an interrupted fallback started records that successor's provider", async () => {
   const s = await server();
   s.threads.get("T-lead")!.providerId = "codex";
   s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+  s.usage.set("codex", 100);
   s.handoff(s.lead);
-  const r = await s.move("T-lead");
-  assert.ok(r.ok, JSON.stringify(r));
-  const sp = s.spawns[0]!;
-  assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel], ["codex", "gpt-6-astra", "xhigh"]);
+  s.hooks.spawn = () => void (s.threads.get("T-lead")!.status = "active");
+  assert.equal((await s.move("T-lead")).ok, false);
+  s.hooks.spawn = undefined;
+  s.threads.get("T-lead")!.status = "idle";
+  s.usage.set("codex", 40);
+  const again = await s.move("T-lead");
+  assert.ok(again.ok, JSON.stringify(again));
+  assert.equal(s.spawns.length, 1);
+  const moved = s.db.prepare(`SELECT value, note FROM events WHERE kind = 'handoff'`).all();
+  assert.deepEqual(moved.map((e: any) => [e.note, e.value]), [["codex", "claude-code"]]);
+});
+
+test("a capped Codex lead falling back to a pi model whose reasoning list lacks the old level starts on pi's own settings", async () => {
+  for (const [leadReasoning, expected] of [["high", "high"], ["", undefined]] as const) {
+    const s = await server({ settings: { leadProvider: "pi", leadModel: "baseten/zai-org/GLM-5.4", leadReasoning } });
+    s.threads.get("T-lead")!.providerId = "codex";
+    s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+    s.usage.set("codex", 100);
+    s.handoff(s.lead);
+    const r = await s.move("T-lead");
+    assert.ok(r.ok, JSON.stringify(r));
+    const sp = s.spawns[0]!;
+    assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel], ["pi", "baseten/zai-org/GLM-5.4", expected], "never the old thread's xhigh");
+  }
+});
+
+const poolAccount = (provider: string, status: string, windows: [number, number | null][] = [], enabled = status !== "disabled") => ({
+  id: `${provider}-${status}-${windows.length}`, provider, kind: "oauth", label: provider, email: "someone@example.com", enabled, priority: null, status, inFlight: 0,
+  limitWindows: windows.map(([utilization, resetAt]) => ({ slot: "primary", windowMinutes: 300, utilization, status: null, resetAt })),
+});
+const later = () => Date.now() + 3_600_000;
+
+// With the account pool, the host's own Codex login says little: the pool routes Codex to whichever enabled account is usable.
+test("with the account pool, a Codex lead stays on Codex while one enabled pool account is usable, even if bb reads Codex as capped", async () => {
+  for (const keyed of [false, true]) {
+    const s = await server({ keyed });
+    s.threads.get("T-lead")!.providerId = "codex";
+    s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+    s.usage.set("codex", 100);
+    s.pool.status = { accounts: [poolAccount("codex", "exhausted"), poolAccount("codex", "ready", [[0.4, later()]]), poolAccount("claude", "exhausted")] };
+    s.handoff(s.lead);
+    const r = await s.move("T-lead");
+    assert.ok(r.ok, JSON.stringify(r));
+    const sp = s.spawns[0]!;
+    assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel], ["codex", "gpt-6-astra", "xhigh"], `keyed ${keyed}`);
+  }
+});
+
+test("with the account pool, a Codex lead moves to the configured provider when no enabled pool account is usable", async () => {
+  for (const keyed of [false, true]) {
+    const s = await server({ keyed });
+    s.threads.get("T-lead")!.providerId = "codex";
+    s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+    s.pool.status = { accounts: [poolAccount("codex", "exhausted"), poolAccount("codex", "ready", [[0.2, null], [1, later()]]), poolAccount("codex", "disabled", [[0, null]]), poolAccount("claude", "ready")] };
+    s.handoff(s.lead);
+    const r = await s.move("T-lead");
+    assert.ok(r.ok, JSON.stringify(r));
+    const sp = s.spawns[0]!;
+    assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel], ["claude-code", "claude-opus-5-5", "high"], `keyed ${keyed}`);
+    assert.ok(s.pool.signals.length === 2 && s.pool.signals.every((x) => x instanceof AbortSignal && x === s.pool.signals[0]), "one deadline covers the list and the pool read");
+    const logged = JSON.stringify([s.warns, s.logs, s.db.prepare(`SELECT * FROM events`).all(), s.sends]);
+    assert.ok(!logged.includes("someone@example.com") && !logged.includes("codex-exhausted"), "the pool's account identities never reach a log, an event or a message");
+  }
+});
+
+// A pool that can't be read says nothing about Codex: moving off it on a guess would undo the owner's choice.
+test("with the account pool, a Codex lead stays on Codex when the pool can't be read or answers in an unexpected shape", async () => {
+  for (const status of [new Error("pool is busy"), { accounts: [{ provider: "codex", enabled: "yes" }] }]) {
+    const s = await server();
+    s.threads.get("T-lead")!.providerId = "codex";
+    s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+    s.usage.set("codex", 100);
+    s.pool.status = status;
+    s.handoff(s.lead);
+    const r = await s.move("T-lead");
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.equal(s.spawns[0]!.providerId, "codex", String(status));
+  }
+});
+
+test("without the account pool, or with no enabled pool account for Codex, bb's own Codex usage decides as before", async () => {
+  for (const [status, used, expected] of [
+    [null, 100, "claude-code"], [null, 40, "codex"],
+    [{ accounts: [poolAccount("claude", "ready"), poolAccount("codex", "disabled")] }, 100, "claude-code"],
+    [{ accounts: [poolAccount("codex", "disabled")] }, 40, "codex"],
+  ] as const) {
+    const s = await server();
+    s.threads.get("T-lead")!.providerId = "codex";
+    s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+    s.usage.set("codex", used);
+    s.pool.status = status;
+    s.handoff(s.lead);
+    const r = await s.move("T-lead");
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.equal(s.spawns[0]!.providerId, expected, `pool ${JSON.stringify(status)}, usage ${used}`);
+  }
+});
+
+test("a claude-code lead is judged on the pool's Claude accounts, not its Codex ones", async () => {
+  for (const [accounts, used, expected] of [
+    [[poolAccount("claude", "exhausted"), poolAccount("claude", "ready", [[1, later()]]), poolAccount("codex", "ready")], undefined, "codex"],
+    [[poolAccount("claude", "exhausted"), poolAccount("claude", "ready", [[0.3, later()]]), poolAccount("codex", "exhausted")], 100, "claude-code"],
+  ] as const) {
+    const s = await server({ settings: { leadProvider: "codex", leadModel: "gpt-6-astra", leadReasoning: "high" } });
+    s.ran.set("T-lead", { model: "claude-opus-5-5", reasoningLevel: "high" });
+    if (used !== undefined) s.usage.set("claude-code", used);
+    s.pool.status = { accounts };
+    s.handoff(s.lead);
+    const r = await s.move("T-lead");
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.equal(s.spawns[0]!.providerId, expected, JSON.stringify(accounts.map((a) => a.status)));
+  }
+});
+
+test("a pool plugin that is installed but disabled leaves the decision to bb's own usage reading", async () => {
+  for (const [used, expected] of [[100, "claude-code"], [40, "codex"]] as const) {
+    const s = await server();
+    s.threads.get("T-lead")!.providerId = "codex";
+    s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+    s.usage.set("codex", used);
+    s.pool.status = { accounts: [poolAccount("codex", "ready", [[0.1, later()]])] };
+    s.pool.list = { plugins: [{ id: "account-pool", enabled: false }] };
+    s.handoff(s.lead);
+    const r = await s.move("T-lead");
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.equal(s.spawns[0]!.providerId, expected, `usage ${used}`);
+  }
+});
+
+// bb's plugin list failing can't tell "no pool" from "pool unreadable", so it keeps the provider like any failed read.
+test("a plugin list that rejects, throws, answers without a plugins field, or is missing keeps a Codex lead on Codex", async () => {
+  for (const list of [new Error("bb is busy"), "throws", {}, { plugins: null }, "absent"]) {
+    const s = await server();
+    s.threads.get("T-lead")!.providerId = "codex";
+    s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+    s.usage.set("codex", 100);
+    s.pool.status = { accounts: [poolAccount("codex", "exhausted")] };
+    s.pool.list = list;
+    s.handoff(s.lead);
+    const r = await s.move("T-lead");
+    assert.ok(r.ok, `${String(list)}: ${JSON.stringify(r)}`);
+    assert.equal(s.spawns[0]!.providerId, "codex", String(list));
+  }
+});
+
+test("a full pool window whose reset has passed is usable again, and an account without windows is judged on its status", async () => {
+  for (const [accounts, expected] of [
+    [[poolAccount("codex", "ready", [[1, Date.now() - 60_000]])], "codex"],
+    [[poolAccount("codex", "exhausted"), { ...poolAccount("codex", "ready"), kind: "api-key", limitWindows: undefined }], "codex"],
+    [[poolAccount("codex", "exhausted"), { ...poolAccount("codex", "exhausted"), id: "key", kind: "api-key", limitWindows: undefined }], "claude-code"],
+  ] as const) {
+    const s = await server();
+    s.threads.get("T-lead")!.providerId = "codex";
+    s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+    s.usage.set("codex", 100);
+    s.pool.status = { accounts };
+    s.handoff(s.lead);
+    const r = await s.move("T-lead");
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.equal(s.spawns[0]!.providerId, expected, JSON.stringify(accounts));
+  }
+});
+
+// bb reports a reasoning level for a thread whose model lists none of it (pi's default "medium"); carrying it refused the move.
+test("a lead kept on its provider drops a carried reasoning level its model doesn't list, and keeps one it does", async () => {
+  for (const settings of [{}, { leadProvider: "pi", leadModel: "baseten/zai-org/GLM-5.4", leadReasoning: "" }])
+    for (const [carried, expected] of [["xhigh", undefined], ["high", "high"]] as const) {
+      const s = await server({ settings });
+      s.threads.get("T-lead")!.providerId = "pi";
+      s.ran.set("T-lead", { model: "baseten/zai-org/GLM-5.4", reasoningLevel: carried });
+      s.handoff(s.lead);
+      const r = await s.move("T-lead");
+      assert.ok(r.ok, JSON.stringify(r));
+      const sp = s.spawns[0]!;
+      assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel], ["pi", "baseten/zai-org/GLM-5.4", expected], `${JSON.stringify(settings)} carrying ${carried}`);
+      assert.equal(s.warns.some((w) => w.includes(`reasoning ${carried}`)), expected === undefined, "a dropped level is never silent");
+    }
+});
+
+test("a configured reasoning level the model doesn't list is still refused, whether the move falls back or keeps the provider", async () => {
+  const pi = { leadProvider: "pi", leadModel: "baseten/zai-org/GLM-5.4", leadReasoning: "xhigh" };
+  const cases: [string, string, { model: string; reasoningLevel: string | null } | Error, number][] = [
+    ["capped codex falling back to pi", "codex", { model: "gpt-6-astra", reasoningLevel: "high" }, 100],
+    ["pi kept, old level unread", "pi", { model: "baseten/zai-org/GLM-5.4", reasoningLevel: null }, 0],
+    ["pi kept, old thread unread", "pi", new Error("bb is busy"), 0],
+  ];
+  for (const [name, provider, ran, used] of cases) {
+    const s = await server({ settings: pi });
+    s.threads.get("T-lead")!.providerId = provider;
+    s.ran.set("T-lead", ran);
+    s.usage.set("codex", used);
+    s.handoff(s.lead);
+    const r = await s.move("T-lead");
+    assert.equal(r.ok, false, name);
+    assert.match(JSON.stringify(r), /reasoning xhigh is unsupported/, name);
+    assert.equal(s.spawns.length, 0, name);
+  }
 });
 
 test("when the old thread's model can't be read, the move falls back to the configured model and reasoning", async () => {
@@ -399,10 +682,24 @@ test("when the old thread's model can't be read, the move falls back to the conf
 
 test("config fills only what the old thread doesn't say, and never another provider's model", () => {
   const cfg = { provider: "claude-code", model: "claude-opus-5-5", reasoning: "high" };
-  assert.deepEqual(moveSelection("codex", { model: "gpt-6-astra", reasoningLevel: "xhigh" }, cfg), { provider: "codex", model: "gpt-6-astra", reasoning: "xhigh" });
-  assert.deepEqual(moveSelection("codex", null, cfg), { provider: "codex", model: "", reasoning: "" }, "codex's own default, not claude-opus-5-5");
-  assert.deepEqual(moveSelection("claude-code", { model: "claude-sonnet-5-5", reasoningLevel: null }, cfg), { provider: "claude-code", model: "claude-sonnet-5-5", reasoning: "high" });
-  assert.deepEqual(moveSelection(null, { model: "gpt-6-astra", reasoningLevel: "xhigh" }, cfg), cfg, "no provider read: all of config");
+  assert.deepEqual(moveSelection("codex", { model: "gpt-6-astra", reasoningLevel: "xhigh" }, cfg), { provider: "codex", model: "gpt-6-astra", reasoning: "xhigh", carried: true });
+  assert.deepEqual(moveSelection("codex", null, cfg), { provider: "codex", model: "", reasoning: "", carried: false }, "codex's own default, not claude-opus-5-5");
+  assert.deepEqual(moveSelection("claude-code", { model: "claude-sonnet-5-5", reasoningLevel: null }, cfg), { provider: "claude-code", model: "claude-sonnet-5-5", reasoning: "high", carried: false }, "the configured level is not the old thread's");
+  assert.deepEqual(moveSelection(null, { model: "gpt-6-astra", reasoningLevel: "xhigh" }, cfg), { ...cfg, carried: false }, "no provider read: all of config");
+});
+
+test("with no configured provider, a move carries the old provider and what it ran over", async () => {
+  const none = { provider: "", model: "", reasoning: "" };
+  assert.deepEqual(moveSelection("codex", { model: "gpt-6-astra", reasoningLevel: "xhigh" }, none), { provider: "codex", model: "gpt-6-astra", reasoning: "xhigh", carried: true });
+  assert.deepEqual(moveSelection("codex", null, none), { provider: "codex", model: "", reasoning: "", carried: false });
+  const s = await server({ settings: { leadProvider: "", leadModel: "", leadReasoning: "" } });
+  s.threads.get("T-lead")!.providerId = "codex";
+  s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "xhigh" });
+  s.handoff(s.lead);
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  const sp = s.spawns[0]!;
+  assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel], ["codex", "gpt-6-astra", "xhigh"]);
 });
 
 test("after the move a child's orch_report and orch_ask reach the new lead thread", async () => {
@@ -633,7 +930,7 @@ test("a flush that starts between the commit-time idle check and the takeover ne
   const s = await server();
   s.handoff(s.lead);
   const cos = s.engine.agentByAddress("cos")!;
-  s.engine.send(cos, "lead:demo", "mail for whichever thread holds the lead", null);
+  s.engine.send(cos, "lead:demo", "mail for whichever thread holds the lead", null, null, { severity: "ACTION" });
   s.engine.batch.sync();
   s.db.prepare(`INSERT INTO inbox_wakes (recipient, token, state, due_at, through_seq) VALUES ('lead:demo', 'race', 'pending', 0, 1)`).run();
   // A child's event lands in each gap the move awaits around reading the old thread: it flushes the inbox right then.
@@ -778,7 +1075,7 @@ test("an old thread bb wouldn't stop, or wouldn't hide, is kept for Retry, and R
 
 /** Unread mail for lead:demo with its wake due now. */
 function mailForLead(s: Awaited<ReturnType<typeof server>>, text: string) {
-  s.engine.send(s.engine.agentByAddress("cos")!, "lead:demo", text, null);
+  s.engine.send(s.engine.agentByAddress("cos")!, "lead:demo", text, null, null, { severity: "ACTION" });
   s.engine.batch.sync();
   s.db.prepare(`INSERT INTO inbox_wakes (recipient, token, state, due_at, through_seq) VALUES ('lead:demo', ?, 'pending', 0, 1)`).run(text);
 }

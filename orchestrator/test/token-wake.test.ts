@@ -47,8 +47,8 @@ function setup() {
 
 test("the wake is the digest: it says so, and carries every body with the cursor that acks them", async () => {
   const s = setup();
-  const a = s.e.send(s.worker, s.lead.address, "parser done, 14 tests pass", null);
-  const b = s.e.send(s.worker, s.lead.address, "writer done; PR next", null);
+  const a = s.e.send(s.worker, s.lead.address, "parser done, 14 tests pass", null, null, { severity: "ACTION" });
+  const b = s.e.send(s.worker, s.lead.address, "writer done; PR next", null, null, { severity: "ACTION" });
   await s.step();
   const [w] = s.wakes();
   assert.ok(w, "one wake");
@@ -60,10 +60,10 @@ test("the wake is the digest: it says so, and carries every body with the cursor
 
 test("the wake's cursor covers only what it showed: later mail stays unread and gets its own wake", async () => {
   const s = setup();
-  s.e.send(s.worker, s.lead.address, "first", null);
+  s.e.send(s.worker, s.lead.address, "first", null, null, { severity: "ACTION" });
   await s.step();
   const first = s.wakes()[0]!;
-  const late = s.e.send(s.worker, s.lead.address, "came after the wake", null);
+  const late = s.e.send(s.worker, s.lead.address, "came after the wake", null, null, { severity: "ACTION" });
   assert.equal(s.e.batch.ack(s.lead, s.cursorOf(first.text)), 1, "the late item is not in the first cursor");
   assert.equal(s.e.batch.read(s.lead).count, 1, "it is still unread");
   await s.step();
@@ -75,7 +75,7 @@ test("the wake's cursor covers only what it showed: later mail stays unread and 
 test("past the cap the wake shows the first items and says how many more, and its cursor leaves those unread", async () => {
   const s = setup();
   const big = "x".repeat(3800);
-  const items = [1, 2, 3, 4, 5, 6].map((n) => s.e.send(s.worker, s.lead.address, `${n} ${big}`, null));
+  const items = [1, 2, 3, 4, 5, 6].map((n) => s.e.send(s.worker, s.lead.address, `${n} ${big}`, null, null, { severity: "ACTION" }));
   await s.step();
   const w = s.wakes()[0]!;
   const shown = items.filter((it) => w.text.includes(it.id)).length;
@@ -96,7 +96,7 @@ test("ACTION mail wakes once its debounce ends; INFO alone does not wake", async
   s.e.send(s.worker, s.lead.address, "fyi", null, null, { severity: "INFO" });
   await s.step(10_000);
   assert.equal(s.wakes().length, 0, "INFO is quiet");
-  s.e.send(s.worker, s.lead.address, "please look", null);
+  s.e.send(s.worker, s.lead.address, "please look", null, null, { severity: "ACTION" });
   await s.step(1999);
   assert.equal(s.wakes().length, 0, "not before the debounce");
   s.clock.t += 1;
@@ -107,9 +107,9 @@ test("ACTION mail wakes once its debounce ends; INFO alone does not wake", async
 
 test("one wake at a time: more mail before the ack adds no second copy of the digest", async () => {
   const s = setup();
-  s.e.send(s.worker, s.lead.address, "one", null);
+  s.e.send(s.worker, s.lead.address, "one", null, null, { severity: "ACTION" });
   await s.step();
-  s.e.send(s.worker, s.lead.address, "two", null);
+  s.e.send(s.worker, s.lead.address, "two", null, null, { severity: "ACTION" });
   await s.step();
   await s.step();
   assert.equal(s.wakes().length, 1);
@@ -176,7 +176,7 @@ for (const [status, digest] of [["idle", true], ["active", false], ["starting", 
     const lead = e.register("T-lead", "lead", "demo");
     e.setStatus(lead.threadId, "idle");
     await plugin(h.bb);
-    await h.tools.orch_send!.execute({ to: lead.address, text: "the plan is ready" }, { threadId: cos.threadId });
+    await h.tools.orch_send!.execute({ to: lead.address, text: "the plan is ready", severity: "ACTION" }, { threadId: cos.threadId });
     await sleep(20);
     await h.tools.orch_inbox!.execute({}, { threadId: cos.threadId }); // a later tool call's flush sends the due wake
     await sleep(20);
@@ -196,7 +196,7 @@ test("a 20,000-character import is paged on the wake, inbox and direct tool path
   e.setStatus(lead.threadId, "idle");
   const body = "你好世界".repeat(5000);
   const item = e.importMail({ source: "fleet", id: "big", originalId: "big", to: lead.address, sender: "worker", task: "task", severity: "NEEDS-COS", summary: "Review", body, refs: [], re: null, createdAt: Date.now(), dueAt: null, needsReply: true });
-  const later = e.send(cos, lead.address, "later", null);
+  const later = e.send(cos, lead.address, "later", null, null, { severity: "ACTION" });
   await plugin(h.bb);
   const inbox = async (args: { id?: string; part?: number } = {}) => {
     const result = await h.tools.orch_inbox!.execute(args, { threadId: lead.threadId }) as { content: { text: string }[]; isError?: boolean };
@@ -245,7 +245,7 @@ test("a cursor issued before bounded inbox pages cannot acknowledge unread mail"
   const e = new Engine(h.db as never, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} });
   const cos = e.register("T-cos", "cos", null);
   const lead = e.register("T-lead", "lead", "demo");
-  const item = e.send(cos, lead.address, "read me", null);
+  const item = e.send(cos, lead.address, "read me", null, null, { severity: "ACTION" });
   const legacy = "a".repeat(32);
   h.db.prepare(`INSERT INTO inbox_reads SELECT ?,recipient,?,seq FROM inbox_entries WHERE item_id=?`).run(legacy, lead.threadId, item.id);
   assert.throws(() => e.batch.ack(lead, legacy), /new cursor/);
@@ -255,7 +255,7 @@ test("a cursor issued before bounded inbox pages cannot acknowledge unread mail"
 
 test("an oversized ref cannot block the cursor after all parts are read", () => {
   const s = setup();
-  const item = s.e.send(s.worker, s.lead.address, "界".repeat(3800), null);
+  const item = s.e.send(s.worker, s.lead.address, "界".repeat(3800), null, null, { severity: "ACTION" });
   s.db.prepare("UPDATE items SET ref=? WHERE id=?").run("\\".repeat(40_000), item.id);
   const stub = s.e.batch.read(s.lead, 4000);
   assert.equal(stub.cursor, null);
@@ -275,8 +275,8 @@ test("pruning the highest arrival cannot let an old cursor acknowledge a resend"
   const e = new Engine(h.db as never, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} });
   const cos = e.register("T-cos", "cos", null);
   const lead = e.register("T-lead", "lead", "demo");
-  const first = e.send(cos, lead.address, "resend this later", null);
-  const newest = e.send(cos, lead.address, "prune this later", null);
+  const first = e.send(cos, lead.address, "resend this later", null, null, { severity: "ACTION" });
+  const newest = e.send(cos, lead.address, "prune this later", null, null, { severity: "ACTION" });
   e.batch.reroute(newest.id, lead.address);
   const { cursor } = e.batch.read(lead);
   assert.equal(e.batch.ack(lead, cursor!), 2);
@@ -295,7 +295,7 @@ test("reopening advances the first new arrival beyond a saved cursor bound", () 
   const first = new Engine(h.db as never, ports);
   const cos = first.register("T-cos", "cos", null);
   const lead = first.register("T-lead", "lead", "demo");
-  first.send(cos, lead.address, "before restart", null);
+  first.send(cos, lead.address, "before restart", null, null, { severity: "ACTION" });
   const cursor = first.batch.read(lead).cursor!;
   h.db.prepare("UPDATE inbox_reads SET through_seq=through_seq+1000 WHERE token=?").run(cursor);
   const { through_seq: bound } = h.db.prepare("SELECT through_seq FROM inbox_reads WHERE token=?").get(cursor) as { through_seq: number };
@@ -306,7 +306,7 @@ test("reopening advances the first new arrival beyond a saved cursor bound", () 
   const db = new DatabaseSync(path);
   try {
     const reopened = new Engine(db as never, ports);
-    const item = reopened.send(cos, lead.address, "first arrival after restart", null);
+    const item = reopened.send(cos, lead.address, "first arrival after restart", null, null, { severity: "ACTION" });
     const { seq } = db.prepare("SELECT seq FROM inbox_entries WHERE item_id=?").get(item.id) as { seq: number };
     assert.ok(seq > bound, `arrival ${seq} must exceed the saved cursor bound ${bound}`);
     assert.equal(reopened.batch.ack(lead, cursor), 1);

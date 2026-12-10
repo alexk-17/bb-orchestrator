@@ -28,7 +28,6 @@ export interface RefContext {
   linearWorkspace: string;
   /** Team keys allowed to link; empty: every key. */
   linearTeams: string[];
-  /** Cards the page knows: open ones open in Needs you, answered ones in Activity. */
   cards: Map<string, "open" | "answered">;
   deliverables: Set<string>;
   /** Live addresses to their bb thread ids. */
@@ -158,7 +157,7 @@ export function tokenize(text: string, ctx: RefContext): Token[] {
     } else if (card) {
       const state = ctx.cards.get(card);
       tokens = state
-        ? [{ kind: "card", text: card, answered: state === "answered", open: state === "open" ? panel("needs-you", `[data-card="${card}"]`) : panel("board", `[data-decision="${card}"]`) }]
+        ? [{ kind: "card", text: card, answered: state === "answered", open: state === "open" ? panel(`projects/~ask/${encodeURIComponent(card)}`, `[data-card="${card}"]`) : panel("board", `[data-decision="${card}"]`) }]
         : null;
     } else if (deliv) {
       tokens = ctx.deliverables.has(deliv) ? [{ kind: "deliverable", text: deliv, open: panel("deliverables", `[data-deliverable="${deliv}"], [data-tree-key="d:${deliv}"]`, deliv) }] : null;

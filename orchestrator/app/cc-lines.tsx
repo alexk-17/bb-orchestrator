@@ -4,10 +4,18 @@
 // gutter. 2026-11-17 (the shadcn pass): the dots are bb's success, destructive and warning tokens, and the tab's buttons,
 // filters and confirm are app/ui's. On a narrow panel (a phone) every line wraps and nothing is cut; on a wide one a shortened line carries its
 // full text as a title.
+import { useState } from "react";
+import { ChevronDown, ChevronRight, Info } from "lucide-react";
 import { styleHref } from "./style-href.ts";
-import type { SummaryWait } from "../contract.ts";
-import { waitLine } from "./command-center.ts";
+import type { StaleReplyWait, SummaryWait } from "../contract.ts";
+import { STALE_WAIT_RULE } from "../core/history.ts";
+import { foldStaleWaits, waitLine } from "./command-center.ts";
+import { FoldSection } from "./fold-section.tsx";
+import { age } from "./lanes.ts";
+import { FOLD_DEFAULT_LIMIT, useProjectFold } from "./pr-groups.ts";
 import { RefText } from "./ref-text.tsx";
+import { Button } from "./ui/button.tsx";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { cx } from "./ui.tsx";
 
 export const ccCss = /* css */ `
@@ -97,17 +105,261 @@ export function WaitLineView({ w, now, cos }: { w: SummaryWait; now: number; cos
   );
 }
 
-/** The project page's every wait, in the row's words (the row shows two). */
-export function AllWaits({ waits, now, cos }: { waits: SummaryWait[]; now: number; cos: string }) {
-  if (!waits.length) return null;
+function useStaleFold(projectSlug: string | undefined, id: string): [boolean, (next: boolean) => void] {
+  const [local, setLocal] = useState(false);
+  const [persisted, setPersisted] = useProjectFold(projectSlug ?? "", id, false);
+  return projectSlug ? [persisted, setPersisted] : [local, setLocal];
+}
+
+function StaleWaitGroup({
+  g,
+  now,
+  phone,
+  btnCls,
+  projectSlug,
+}: {
+  g: ReturnType<typeof foldStaleWaits>["visible"][number];
+  now: number;
+  phone: boolean;
+  btnCls: string;
+  projectSlug?: string;
+}) {
+  const [open, setOpen] = useStaleFold(projectSlug, `stale:${g.who}`);
   return (
-    <section data-all-waits={waits.length} className={cx("orch-cc", "flex flex-col gap-1")}>
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <div data-stale-wait-group={g.who} className="min-w-0">
+        <CollapsibleTrigger asChild>
+          <Button type="button" variant="ghost" size="sm" className={btnCls} data-stale-wait-toggle={g.who} title={STALE_WAIT_RULE}>
+            {open ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />}
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{g.summary}</span>
+            <span className="shrink-0 whitespace-nowrap tabular-nums">{age(g.newest, now)}</span>
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          {open ? (
+            <ul className={phone ? "m-0 list-none divide-y border-t p-0" : "m-0 flex list-none flex-col gap-1 py-1 pl-6 pr-2"}>
+              {g.items.map((it) => (
+                <li
+                  key={it.id}
+                  data-stale-wait-row={it.id}
+                  data-wait-stale="true"
+                  className={phone ? "flex min-w-0 items-baseline justify-between gap-2 px-4 py-2 text-xs text-muted-foreground" : "flex min-w-0 items-baseline justify-between gap-2 text-xs text-muted-foreground"}
+                >
+                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{it.label}</span>
+                  <span className="shrink-0 whitespace-nowrap tabular-nums">
+                    {age(it.since, now)}
+                    {it.expired ? " · >7d" : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </CollapsibleContent>
+      </div>
+    </Collapsible>
+  );
+}
+
+function StaleWaitMany({
+  visible,
+  visibleCount,
+  now,
+  phone,
+  btnCls,
+  projectSlug,
+}: {
+  visible: ReturnType<typeof foldStaleWaits>["visible"];
+  visibleCount: number;
+  now: number;
+  phone: boolean;
+  btnCls: string;
+  projectSlug?: string;
+}) {
+  const [open, setOpen] = useStaleFold(projectSlug, "stale:all");
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <div data-stale-wait-many="" className="min-w-0">
+        <CollapsibleTrigger asChild>
+          <Button type="button" variant="ghost" size="sm" className={btnCls} data-stale-wait-many-toggle="" title={STALE_WAIT_RULE}>
+            {open ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />}
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+              {visibleCount} older {visibleCount === 1 ? "message" : "messages"} across {visible.length} recipients, no reply
+            </span>
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          {open ? (
+            <div className={phone ? "flex min-w-0 flex-col divide-y border-t" : "flex min-w-0 flex-col gap-1 pl-4"}>
+              {visible.map((g) => (
+                <StaleWaitGroup key={g.who} g={g} now={now} phone={phone} btnCls={btnCls} projectSlug={projectSlug} />
+              ))}
+            </div>
+          ) : null}
+        </CollapsibleContent>
+      </div>
+    </Collapsible>
+  );
+}
+
+function StaleWaitArchived({
+  expiredOnly,
+  archivedCount,
+  now,
+  phone,
+  btnCls,
+  projectSlug,
+}: {
+  expiredOnly: ReturnType<typeof foldStaleWaits>["expiredOnly"];
+  archivedCount: number;
+  now: number;
+  phone: boolean;
+  btnCls: string;
+  projectSlug?: string;
+}) {
+  const [open, setOpen] = useStaleFold(projectSlug, "stale:archived");
+  return (
+    <Collapsible open={open} onOpenChange={setOpen}>
+      <div data-stale-wait-archived="">
+        <CollapsibleTrigger asChild>
+          <Button type="button" variant="ghost" size="sm" className={btnCls} data-stale-wait-archived-toggle="" title={STALE_WAIT_RULE}>
+            {open ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />}
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+              {archivedCount} older {archivedCount === 1 ? "message" : "messages"} (&gt;7d), no reply
+            </span>
+          </Button>
+        </CollapsibleTrigger>
+        <CollapsibleContent>
+          {open ? (
+            <ul className={phone ? "m-0 list-none divide-y border-t p-0" : "m-0 flex list-none flex-col gap-1 py-1 pl-6 pr-2"}>
+              {expiredOnly.flatMap((g) =>
+                g.items.map((it) => (
+                  <li
+                    key={it.id}
+                    data-stale-wait-row={it.id}
+                    data-wait-stale="true"
+                    className={phone ? "flex min-w-0 items-baseline justify-between gap-2 px-4 py-2 text-xs text-muted-foreground" : "flex min-w-0 items-baseline justify-between gap-2 text-xs text-muted-foreground"}
+                  >
+                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                      {g.displayWho}: {it.label}
+                    </span>
+                    <span className="shrink-0 whitespace-nowrap tabular-nums">{age(it.since, now)}</span>
+                  </li>
+                )),
+              )}
+            </ul>
+          ) : null}
+        </CollapsibleContent>
+      </div>
+    </Collapsible>
+  );
+}
+
+export function FoldedStaleWaits({
+  staleWaits,
+  now,
+  cos,
+  phone = false,
+  projectSlug,
+}: {
+  staleWaits: readonly StaleReplyWait[] | undefined;
+  now: number;
+  cos: string;
+  phone?: boolean;
+  projectSlug?: string;
+}) {
+  const { visible, expiredOnly } = foldStaleWaits(staleWaits, cos);
+  if (!visible.length && !expiredOnly.length) return null;
+  const archivedCount = expiredOnly.reduce((n, g) => n + g.items.length, 0);
+  const visibleCount = visible.reduce((n, g) => n + g.items.length, 0);
+  const btnCls = phone
+    ? "min-h-11 h-auto w-full max-w-full min-w-0 shrink justify-start gap-2 rounded-none px-4 py-2 text-start text-xs font-normal text-muted-foreground whitespace-normal"
+    : "min-h-8 h-auto w-full max-w-full min-w-0 shrink justify-start gap-1.5 px-2 py-1.5 text-start text-xs font-normal text-muted-foreground whitespace-normal [@media(pointer:coarse)]:min-h-11";
+  return (
+    <div data-stale-waits="" className={phone ? "flex min-w-0 flex-col divide-y" : "flex min-w-0 flex-col gap-1"}>
+      {visible.length > FOLD_DEFAULT_LIMIT ? (
+        <StaleWaitMany visible={visible} visibleCount={visibleCount} now={now} phone={phone} btnCls={btnCls} projectSlug={projectSlug} />
+      ) : (
+        visible.map((g) => <StaleWaitGroup key={g.who} g={g} now={now} phone={phone} btnCls={btnCls} projectSlug={projectSlug} />)
+      )}
+      {expiredOnly.length ? (
+        <StaleWaitArchived expiredOnly={expiredOnly} archivedCount={archivedCount} now={now} phone={phone} btnCls={btnCls} projectSlug={projectSlug} />
+      ) : null}
+    </div>
+  );
+}
+
+export function StaleWaitRule() {
+  return (
+    <p className="m-0 flex min-w-0 items-start gap-1.5 pt-0.5 text-[11px] leading-4 text-muted-foreground" data-stale-wait-rule="" title={STALE_WAIT_RULE}>
+      <Info className="mt-0.5 size-3 shrink-0" aria-hidden />
+      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{STALE_WAIT_RULE}</span>
+    </p>
+  );
+}
+
+export function AllWaits({
+  waits,
+  staleWaits,
+  now,
+  cos,
+  showEmpty = false,
+  projectSlug,
+}: {
+  waits: SummaryWait[];
+  staleWaits?: readonly StaleReplyWait[];
+  now: number;
+  cos: string;
+  showEmpty?: boolean;
+  projectSlug?: string;
+}) {
+  const staleCount = staleWaits?.length ?? 0;
+  const hasStale = staleCount > 0;
+  if (!waits.length && !hasStale && !showEmpty) return null;
+  const total = waits.length + staleCount;
+  const subtitle = [waits.length > 0 ? `${waits.length} live` : null, staleCount > 0 ? `${staleCount} folded` : null].filter(Boolean).join(" · ");
+  const body = () => (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      {waits.length ? (
+        <div className="flex min-w-0 flex-col gap-1">
+          {waits.map((w, i) => (
+            <WaitLineView key={`${w.kind}|${w.ref ?? i}`} w={w} now={now} cos={cos} />
+          ))}
+        </div>
+      ) : !hasStale ? (
+        <p className="m-0 text-xs text-muted-foreground" data-waits-empty="">
+          Nothing waiting right now.
+        </p>
+      ) : null}
+      <FoldedStaleWaits staleWaits={staleWaits} now={now} cos={cos} projectSlug={projectSlug} />
+      <StaleWaitRule />
+    </div>
+  );
+  if (projectSlug) {
+    return (
+      <div className="orch-cc min-w-0">
+        <style href={styleHref("orch-cc", ccCss)} precedence="default">
+          {ccCss}
+        </style>
+        <FoldSection
+          variant="detail"
+          projectSlug={projectSlug}
+          sectionId="waits"
+          title="Waiting on"
+          count={total}
+          subtitle={subtitle || undefined}
+          data-all-waits={String(waits.length)}
+        >
+          {body}
+        </FoldSection>
+      </div>
+    );
+  }
+  return (
+    <section data-all-waits={waits.length} className={cx("orch-cc", "flex min-w-0 flex-col gap-1.5")}>
       <style href={styleHref("orch-cc", ccCss)} precedence="default">
         {ccCss}
       </style>
-      {waits.map((w, i) => (
-        <WaitLineView key={`${w.kind}|${w.ref ?? i}`} w={w} now={now} cos={cos} />
-      ))}
+      {body()}
     </section>
   );
 }

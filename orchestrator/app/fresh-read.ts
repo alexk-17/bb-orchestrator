@@ -66,6 +66,10 @@ export function freshRead(read: () => Promise<unknown>, isHidden: () => boolean 
   const now = () => run(true);
   return {
     notice() {
+      if (isHidden()) {
+        due = true;
+        return;
+      }
       queued ??= setTimeout(() => {
         queued = undefined;
         now();
@@ -132,13 +136,15 @@ export function useFreshRead(read: ChangeRead, q: { refetch: () => unknown; data
     schedule.opened(latest.current.data !== undefined && (!openIfIdle || !latest.current.isFetching));
     const back = () => schedule.shown(readOnShow, afterShow);
     document.addEventListener("visibilitychange", back);
+    window.addEventListener("focus", back);
     return () => {
       document.removeEventListener("visibilitychange", back);
+      window.removeEventListener("focus", back);
       schedule.stop();
     };
   }, [on, key, readOnShow, afterShow, openIfIdle, schedule]);
   const notice = useCallback(() => { if (on) schedule.notice(); }, [on, schedule]);
-  useChangeNotice(useCallback((n: unknown) => { if (touches(n, read)) notice(); }, [notice, read]), { whileHidden: readOnShow });
+  useChangeNotice(useCallback((n: unknown) => { if (touches(n, read)) notice(); }, [notice, read]), { whileHidden: true });
   const wait = on ? turnDelay(timedOf(q.data)) : null;
   useEffect(() => {
     schedule.turnsIn(wait);

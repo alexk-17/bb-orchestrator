@@ -61,7 +61,7 @@ function setup() {
 
 test("a dead wake re-arms by itself after the cooldown, at most REARM_CAP times in the window", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "please review", null);
+  s.e.send(s.cos, s.lead.address, "please review", null, null, { severity: "ACTION" });
   await s.kill(s.lead.address);
   const deaths = () => s.e.items(5000).filter((i) => i.recipient === "cos" && /lead:demo's inbox wake is dead/.test(i.body)).length;
   assert.equal(deaths(), 1);
@@ -104,8 +104,8 @@ test("a dead wake whose agent comes back from an error goes at once; a stopped a
   const s = setup();
   const worker = s.e.register("T-w", "thread", "demo", "T-lead");
   s.e.setStatus(worker.threadId, "idle");
-  s.e.send(s.lead, worker.address, "do the thing", null);
-  s.e.send(s.cos, s.lead.address, "please review", null);
+  s.e.send(s.lead, worker.address, "do the thing", null, null, { severity: "ACTION" });
+  s.e.send(s.cos, s.lead.address, "please review", null, null, { severity: "ACTION" });
   s.failFor.add("T-w");
   await s.kill(worker.address);
   s.failFor.delete("T-w");
@@ -127,7 +127,7 @@ test("a dead wake whose agent comes back from an error goes at once; a stopped a
 test("when the CoS's own wake dies, the owner gets a Needs-you card at once, never pushed; it closes once the CoS reads again", async () => {
   const s = setup();
   s.failFor.add("T-cos");
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   await s.kill("cos");
   const cards = s.stuckCards();
   assert.equal(cards.length, 1, "on Needs you, not a quiet board row");
@@ -179,7 +179,7 @@ test("inboxes stuck for an hour: one ACTION notice to the CoS, revised in place 
     s.e.setStatus(t.threadId, "error");
     return t;
   });
-  for (const t of threads.slice(0, 3)) s.e.send(s.lead, t.address, "do the thing", null);
+  for (const t of threads.slice(0, 3)) s.e.send(s.lead, t.address, "do the thing", null, null, { severity: "ACTION" });
   s.e.setStatus(s.cos.threadId, "active");
   s.tick();
   assert.equal(s.stuckCosNotices().length, 0, "not before an hour");
@@ -192,7 +192,7 @@ test("inboxes stuck for an hour: one ACTION notice to the CoS, revised in place 
   const page = s.e.batch.read(s.cos);
   assert.match(page.text, new RegExp(`\\[${notice.id}\\] notice from orchestrator; ACTION`), "an ACTION notice, which wakes the CoS");
 
-  s.e.send(s.lead, threads[3]!.address, "and this", null);
+  s.e.send(s.lead, threads[3]!.address, "and this", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   assert.deepEqual(s.stuckCosNotices().map((i) => i.id), [notice.id], "a newly stuck inbox revises the notice, it never files another");
@@ -216,7 +216,7 @@ test("inboxes stuck for an hour: one ACTION notice to the CoS, revised in place 
 
 test("when the only stuck inbox is the CoS's, only the owner hears", () => {
   const s = setup();
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS + MIN;
   s.tick();
   assert.equal(s.stuckCards().length, 1);
@@ -228,7 +228,7 @@ test("a thread mid-turn is never stuck, however long its turn runs, nor until it
   const s = setup();
   const busy = s.e.register("T-busy", "thread", "demo", "T-lead");
   s.e.setStatus(busy.threadId, "active");
-  s.e.send(s.lead, busy.address, "when you're done", null);
+  s.e.send(s.lead, busy.address, "when you're done", null, null, { severity: "ACTION" });
   for (let h = 0; h < 8; h++) {
     s.clock.t += STUCK_MS;
     s.tick();
@@ -252,8 +252,8 @@ test("an idle thread whose wake died, and a stopped one, get one CoS notice afte
   const stopped = s.e.register("T-w2", "thread", "demo", "T-lead");
   s.e.setStatus(idle.threadId, "idle");
   s.e.setStatus(stopped.threadId, "stopped");
-  s.e.send(s.lead, idle.address, "do the thing", null);
-  s.e.send(s.lead, stopped.address, "and this", null);
+  s.e.send(s.lead, idle.address, "do the thing", null, null, { severity: "ACTION" });
+  s.e.send(s.lead, stopped.address, "and this", null, null, { severity: "ACTION" });
   s.failFor.add("T-w1");
   await s.kill(idle.address);
   s.e.batch.ack(s.cos, s.e.batch.read(s.cos).cursor!);
@@ -268,8 +268,8 @@ test("an idle thread whose wake died, and a stopped one, get one CoS notice afte
 
 test("an agent that reads part of its mail after its wake died is woken again for the rest at once", async () => {
   const s = setup();
-  for (let n = 0; n < 60; n++) s.e.notifySupervisor(s.lead, `finished a turn. Last words: ${JSON.stringify(`step ${n} ${"x".repeat(380)}`)}`);
-  s.e.send(s.lead, "cos", "the real question", null);
+  for (let n = 0; n < 20; n++) s.e.send(s.lead, "cos", `step ${n} ${"x".repeat(450)}`, null, null, { severity: "ACTION" });
+  s.e.send(s.lead, "cos", "the real question", null, null, { severity: "ACTION" });
   s.failFor.add("T-cos");
   await s.kill("cos");
   s.failFor.delete("T-cos");
@@ -286,7 +286,7 @@ test("with no CoS, the owner gets the card; Retry wakes every listed inbox and c
   s.e.setStatus(s.cos.threadId, "archived");
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "idle");
-  s.e.send(s.lead, t.address, "do the thing", null);
+  s.e.send(s.lead, t.address, "do the thing", null, null, { severity: "ACTION" });
   s.failFor.add("T-w1");
   await s.kill(t.address);
   s.failFor.delete("T-w1");
@@ -306,13 +306,13 @@ test("a CoS whose wake dies reaches the owner, with the inboxes it can no longer
   const s = setup();
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "error");
-  s.e.send(s.lead, t.address, "do the thing", null);
+  s.e.send(s.lead, t.address, "do the thing", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   assert.equal(s.stuckCards().length, 0, "the CoS has it");
   assert.equal(s.openNotices().length, 1);
   s.failFor.add("T-cos");
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   await s.kill("cos");
   const cards = s.stuckCards();
   assert.equal(cards.length, 1, "the CoS is stuck: now the owner hears");
@@ -322,7 +322,7 @@ test("a CoS whose wake dies reaches the owner, with the inboxes it can no longer
 
 test("delivery errors on an automatic re-arm retain its origin and do not send another death notice", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "please review", null);
+  s.e.send(s.cos, s.lead.address, "please review", null, null, { severity: "ACTION" });
   await s.kill(s.lead.address);
   const deaths = () => s.e.items(5000).filter((i) => i.recipient === "cos" && /lead:demo's inbox wake is dead/.test(i.body)).length;
   assert.equal(deaths(), 1);
@@ -340,7 +340,7 @@ test("a shared outage paces re-arms and carries the remaining wakes forward", as
   const workers = Array.from({ length: 5 }, (_, i) => {
     const t = s.e.register(`T-w${i}`, "thread", "demo", s.lead.threadId);
     s.e.setStatus(t.threadId, "idle");
-    s.e.send(s.lead, t.address, "please review", null);
+    s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
     return t;
   });
   await s.run(4);
@@ -360,7 +360,7 @@ test("a thread that leaves the alarm by starting a turn comes back in a new noti
   const s = setup();
   const t = s.e.register("T-w", "thread", "demo", s.lead.threadId);
   s.e.setStatus(t.threadId, "error");
-  s.e.send(s.lead, t.address, "please review", null);
+  s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   const first = s.openNotices()[0]!;
@@ -381,7 +381,7 @@ test("a thread that leaves the alarm by starting a turn comes back in a new noti
 test("a CoS that starts a turn leaves the owner card, a Retry then never reopens it, and its return reopens the same card", async () => {
   const s = setup();
   s.failFor.add("T-cos");
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   await s.kill("cos");
   const card = s.stuckCards()[0]!;
   s.e.setStatus(s.cos.threadId, "active");
@@ -419,7 +419,7 @@ test("a failing wake skips the hour only while its thread is out of a turn", asy
   s.e.setStatus(s.cos.threadId, "archived");
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "idle");
-  s.e.send(s.lead, t.address, "do the thing", null);
+  s.e.send(s.lead, t.address, "do the thing", null, null, { severity: "ACTION" });
   s.failFor.add("T-w1");
   await s.kill(t.address);
   s.tick();
@@ -433,8 +433,8 @@ test("an inbox that reads part of its mail leaves the alarm; its unread already 
   const s = setup();
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "idle");
-  const first = s.e.send(s.lead, t.address, "one", null);
-  s.e.send(s.lead, t.address, "two", null);
+  const first = s.e.send(s.lead, t.address, "one", null, null, { severity: "ACTION" });
+  s.e.send(s.lead, t.address, "two", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   assert.equal(s.openNotices().length, 1);
@@ -453,7 +453,7 @@ test("an inbox that reads part of its mail leaves the alarm; its unread already 
   s.clock.t += STUCK_MS;
   s.tick();
   assert.equal(s.stuckCards().length, 0, "the same unread the owner already answered for files nothing");
-  s.e.send(s.lead, t.address, "three", null);
+  s.e.send(s.lead, t.address, "three", null, null, { severity: "ACTION" });
   s.tick();
   assert.deepEqual(s.stuckCards().map((c) => c.id), [card.id], "new mail brings back the same card");
   assert.equal(s.allStuckCards(), 1);
@@ -467,13 +467,13 @@ test("one owner card per episode: inboxes that leave and return, or join later, 
     s.e.setStatus(t.threadId, "idle");
     return t;
   });
-  for (const t of [a!, b!]) s.e.send(s.lead, t.address, "please review", null);
+  for (const t of [a!, b!]) s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   const card = s.stuckCards()[0]!;
   s.e.personAnswer(card.id, card.rev, "2", null, "desktop");
   s.e.setStatus(a!.threadId, "active");
-  s.e.send(s.lead, c!.address, "and this", null);
+  s.e.send(s.lead, c!.address, "and this", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   assert.deepEqual(s.stuckCards().map((x) => x.id), [card.id], "a newly stuck inbox reopens the episode's card");
@@ -491,7 +491,7 @@ test("an inbox already with the CoS reaches the owner once the CoS is archived o
     const s = setup();
     const t = s.e.register("T-w1", "thread", "demo", "T-lead");
     s.e.setStatus(t.threadId, "error");
-    s.e.send(s.lead, t.address, "do the thing", null);
+    s.e.send(s.lead, t.address, "do the thing", null, null, { severity: "ACTION" });
     s.clock.t += STUCK_MS;
     s.tick();
     assert.equal(s.openNotices().length, 1);
@@ -507,7 +507,7 @@ test("an inbox already with the CoS reaches the owner once the CoS is archived o
 
 test("a stopped inbox, the CoS's included, reaches the owner marked needs a Start, and Retry reports it", () => {
   const s = setup();
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   s.e.setStatus(s.cos.threadId, "stopped");
   s.clock.t += STUCK_MS + MIN;
   s.tick();
@@ -525,7 +525,7 @@ test("a CoS notice revised after it was read stays read unless an inbox joins; u
   const [a, b] = [1, 2].map((n) => {
     const t = s.e.register(`T-w${n}`, "thread", "demo", "T-lead");
     s.e.setStatus(t.threadId, "idle");
-    s.e.send(s.lead, t.address, "please review", null);
+    s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
     return t;
   });
   s.e.setStatus(s.cos.threadId, "active");
@@ -556,7 +556,7 @@ test("the CoS notice follows current members and statuses, also across a new CoS
     s.e.setStatus(t.threadId, "idle");
     return t;
   });
-  s.e.send(s.lead, a!.address, "please review", null);
+  s.e.send(s.lead, a!.address, "please review", null, null, { severity: "ACTION" });
   s.e.setStatus(s.cos.threadId, "active");
   s.clock.t += STUCK_MS;
   s.tick();
@@ -566,7 +566,7 @@ test("the CoS notice follows current members and statuses, also across a new CoS
   assert.match(s.openNotices()[0]!.body, new RegExp(`${a!.address}: stopped.*needs a Start`));
   s.e.setStatus(s.cos.threadId, "archived");
   s.e.batch.ack(a!, s.e.batch.read(a!).cursor!);
-  s.e.send(s.lead, b!.address, "and this", null);
+  s.e.send(s.lead, b!.address, "and this", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   s.e.retire(s.cos.threadId);
@@ -594,7 +594,7 @@ test("a wide incident lists every inbox and does not reopen after the owner answ
   const addresses = Array.from({ length: 51 }, (_, i) => {
     const t = s.e.register(`T-w${i}`, "thread", "demo", s.lead.threadId);
     s.e.setStatus(t.threadId, "idle");
-    s.e.send(s.lead, t.address, "please review", null);
+    s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
     return t.address;
   }).sort();
   s.clock.t += STUCK_MS;
@@ -611,7 +611,7 @@ test("a wide incident lists every inbox and does not reopen after the owner answ
 
 test("a failed re-arm ledger insert rolls back the wake reset", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "please review", null);
+  s.e.send(s.cos, s.lead.address, "please review", null, null, { severity: "ACTION" });
   await s.kill(s.lead.address);
   const dead = s.wake(s.lead.address);
   s.db.exec(`CREATE TRIGGER fail_rearm BEFORE INSERT ON inbox_wake_rearms
@@ -626,7 +626,7 @@ test("simultaneous recovery to idle shares the cooldown pacing budget", async ()
   const workers = Array.from({ length: 4 }, (_, i) => {
     const t = s.e.register(`T-recover${i}`, "thread", "demo", s.lead.threadId);
     s.e.setStatus(t.threadId, "idle");
-    s.e.send(s.lead, t.address, "please review", null);
+    s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
     return t;
   });
   await s.run(4);
@@ -655,9 +655,9 @@ test("archiving projects drops their unread mail and revises or closes the stuck
   const other = s.e.register("T-other", "lead", "other");
   const worker = s.e.register("T-demo-w", "thread", "demo", s.lead.threadId);
   const mail = [
-    s.e.send(s.cos, s.lead.address, "demo lead", null),
-    s.e.send(s.lead, worker.address, "demo thread", null),
-    s.e.send(s.cos, other.address, "other lead", null),
+    s.e.send(s.cos, s.lead.address, "demo lead", null, null, { severity: "ACTION" }),
+    s.e.send(s.lead, worker.address, "demo thread", null, null, { severity: "ACTION" }),
+    s.e.send(s.cos, other.address, "other lead", null, null, { severity: "ACTION" }),
   ];
   s.clock.t += STUCK_MS;
   s.tick();
@@ -677,7 +677,7 @@ test("archiving projects drops their unread mail and revises or closes the stuck
 
 test("a Retry that changes nothing keeps the same card open at a new revision and files no other", () => {
   const s = setup();
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS + MIN;
   s.tick();
   const card = s.stuckCards()[0]!;
@@ -703,7 +703,7 @@ test("with no CoS, a Retry that restarts something closes the card, and the inbo
   const workers = Array.from({ length: 3 }, (_, i) => {
     const t = s.e.register(`T-w${i}`, "thread", "demo", s.lead.threadId);
     s.e.setStatus(t.threadId, "idle");
-    s.e.send(s.lead, t.address, "please review", null);
+    s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
     return t;
   });
   const [ready, pending, queued] = workers;
@@ -730,8 +730,8 @@ test("the CoS notice's own revisions never count as new mail for an answered car
     s.e.setStatus(t.threadId, "idle");
     return t;
   });
-  for (const t of [a!, b!]) s.e.send(s.lead, t.address, "please review", null);
-  s.e.send(s.lead, "cos", "need a hand", null);
+  for (const t of [a!, b!]) s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   const card = s.stuckCards()[0]!;
@@ -742,7 +742,7 @@ test("the CoS notice's own revisions never count as new mail for an answered car
   s.tick();
   assert.equal(s.stuckCards().length, 0, "the notice taking a fresh place in the CoS's inbox is not new mail");
 
-  s.e.send(s.lead, c!.address, "and this", null);
+  s.e.send(s.lead, c!.address, "and this", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   assert.deepEqual(s.stuckCards().map((x) => x.id), [card.id]);
@@ -753,7 +753,7 @@ test("the CoS notice's own revisions never count as new mail for an answered car
 
   const before = s.e.decision(card.id)!.rev;
   for (let n = 0; n < 5; n++) {
-    s.e.send(s.lead, "cos", `more ${n}`, null);
+    s.e.send(s.lead, "cos", `more ${n}`, null, null, { severity: "ACTION" });
     s.tick();
   }
   assert.deepEqual(s.stuckCards().map((x) => x.id), [card.id], "new mail brings the same card back");
@@ -764,7 +764,7 @@ test("a CoS handed over after reading the notice gets it unread", () => {
   const s = setup();
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "idle");
-  s.e.send(s.lead, t.address, "please review", null);
+  s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
   s.e.setStatus(s.cos.threadId, "active");
   s.clock.t += STUCK_MS;
   s.tick();
@@ -782,8 +782,8 @@ test("an inbox that leaves and returns within one episode reopens the same CoS n
   const s = setup();
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "idle");
-  s.e.send(s.lead, t.address, "please review", null);
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   assert.equal(s.stuckCards().length, 1, "the CoS is stuck too: the episode goes on");
@@ -803,8 +803,8 @@ test("a notice the CoS has read reopens, same id and unread, when an inbox rejoi
   const s = setup();
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "idle");
-  s.e.send(s.lead, t.address, "please review", null);
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   assert.equal(s.stuckCards().length, 1);
@@ -851,13 +851,13 @@ test("retention never prunes the open episode's owner card or CoS notice", () =>
   const s = setup();
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "idle");
-  s.e.send(s.lead, t.address, "please review", null);
+  s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
   s.e.setStatus(s.cos.threadId, "active");
   s.clock.t += STUCK_MS;
   s.tick();
   const notice = s.openNotices()[0]!;
   s.e.batch.ack(s.cos, s.e.batch.read(s.cos).cursor!);
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   s.e.setStatus(s.cos.threadId, "archived");
   s.tick();
   const card = s.stuckCards()[0]!;
@@ -878,7 +878,7 @@ for (const how of ["setting", "restart"] as const) test(`leaving batch mode (${h
   const s = setup();
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "idle");
-  s.e.send(s.lead, t.address, "please review", null);
+  s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
   s.e.setStatus(s.cos.threadId, "active");
   s.clock.t += STUCK_MS;
   s.tick();
@@ -903,14 +903,14 @@ test("a card reopened after an answer drops its old ack", () => {
   s.e.setStatus(s.cos.threadId, "archived");
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "idle");
-  s.e.send(s.lead, t.address, "please review", null);
+  s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   const card = s.stuckCards()[0]!;
   s.e.personAnswer(card.id, card.rev, "2", null, "desktop");
   s.tick();
   assert.ok(s.e.decision(card.id)!.ack);
-  s.e.send(s.lead, t.address, "and this", null);
+  s.e.send(s.lead, t.address, "and this", null, null, { severity: "ACTION" });
   s.tick();
   assert.equal(s.e.decision(card.id)!.state, "asked");
   assert.equal(s.e.decision(card.id)!.ack, null);
@@ -940,7 +940,7 @@ test("after a restart the first scan withdraws, with the scan's own rules, every
   assert.equal(s.e.decision(read)!.state, "withdrawn", "the CoS has no unread: its card goes too");
 
   s.failFor.add("T-cos");
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   await s.kill("cos");
   const live = s.stuckCards()[0]!.id;
   s.db.prepare("UPDATE agents SET status = 'active' WHERE thread_id = 'T-cos'").run();
@@ -958,8 +958,8 @@ test("a Retry that restarts some inboxes keeps the same card open for a stopped 
   const s = setup();
   const t = s.e.register("T-w1", "thread", "demo", s.lead.threadId);
   s.e.setStatus(t.threadId, "idle");
-  s.e.send(s.lead, t.address, "please review", null);
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   await s.run(4);
   s.e.setStatus(s.cos.threadId, "stopped");
   s.clock.t += STUCK_MS;
@@ -983,8 +983,8 @@ for (const how of ["setting", "restart"] as const) test(`turning batching off ($
   const s = setup();
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "idle");
-  s.e.send(s.lead, t.address, "please review", null);
-  s.e.send(s.lead, "cos", "need a hand", null);
+  s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
+  s.e.send(s.lead, "cos", "need a hand", null, null, { severity: "ACTION" });
   s.clock.t += STUCK_MS;
   s.tick();
   const card = s.stuckCards()[0]!;
@@ -1005,7 +1005,7 @@ test("a notice the CoS closed unread with an outcome never makes the CoS look st
   const s = setup();
   const t = s.e.register("T-w1", "thread", "demo", "T-lead");
   s.e.setStatus(t.threadId, "idle");
-  s.e.send(s.lead, t.address, "please review", null);
+  s.e.send(s.lead, t.address, "please review", null, null, { severity: "ACTION" });
   s.e.setStatus(s.cos.threadId, "active");
   s.clock.t += STUCK_MS;
   s.tick();

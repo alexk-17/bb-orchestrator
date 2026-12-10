@@ -1,10 +1,12 @@
+import { useDetailQuery } from "./detail-query.ts";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import type { z } from "zod";
-import { Markdown, ThreadChat, experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
+import { Markdown, ThreadChat } from "@get-bb/plugin-sdk/app";
 import { WRITES, rpcContract, type Projects, type directSeenBody, type resendBody } from "../contract.ts";
 import { touches } from "../change-notice.ts";
 import { chatOrder, chatPreview, directState, followUpOf, seenUpTo } from "./command-center.ts";
 import { directWrite, imageWrite, leadChatView, messageStates } from "./lead-chat.ts";
+import { cosModifier, cosRef } from "../core/owner.ts";
 import { admit, canSend, imageFiles } from "./lead-images.ts";
 import { AttachButton, ImageThumbs, attached, base64, useDrop, type Attached } from "./image-attach.tsx";
 import { Input } from "./ui/input.tsx";
@@ -13,7 +15,7 @@ import { age } from "./lanes.ts";
 import { INLINE_LINK } from "./ref-text.tsx";
 import { firstScroller, useStickBottom } from "./stick-bottom.ts";
 import { usePaneShown } from "./panes.tsx";
-import { stage, write } from "./store.ts";
+import { gate, stage, write, type Outcome } from "./store.ts";
 import { Btn, when } from "./ui.tsx";
 import { Button } from "./ui/button.tsx";
 import { Card } from "./ui/card.tsx";
@@ -42,6 +44,8 @@ export const directCss = /* css */ `
 /* the chat log: the owner's messages on the right in a tint, the lead's on the left in a hairline */
 [data-orch] .orch-cc .k-chat__log { display: flex; flex-direction: column; gap: 12px; max-height: 480px; overflow-y: auto; padding: 12px 16px; }
 [data-orch] .orch-cc .k-chat__pair { display: flex; flex-direction: column; gap: 8px; }
+[data-orch] .orch-cc .k-echo { flex: none; padding: 0 16px 12px; }
+[data-orch] .orch-cc .k-echo[hidden] { display: none; }
 [data-orch] .orch-cc .k-msg { max-width: min(640px, 85%); min-width: 0; padding: 8px 12px; border-radius: var(--radius); overflow-wrap: anywhere; }
 [data-orch] .orch-cc .k-msg[data-from="you"] { align-self: flex-end; background: var(--muted); }
 [data-orch] .orch-cc .k-msg[data-from="lead"] { align-self: flex-start; box-shadow: inset 0 0 0 1px var(--border); }
@@ -78,6 +82,16 @@ export function markSeen(project: Project, refetchAll: () => void) {
   if (upTo === null) return;
   const body: z.input<typeof directSeenBody> = { slug: project.slug, upTo };
   void write(WRITES.directSeen, body, { kind: "other", where: `lead:${project.slug}`, after: refetchAll });
+}
+
+/** The same mark once a message of the owner's is through: outside the page's write lock, which that send still holds while it settles. */
+export function markSeenAfterSend(project: Project, refetchAll: () => void): Promise<void> {
+  const upTo = seenUpTo(project.direct);
+  if (upTo === null) return Promise.resolve();
+  const body: z.input<typeof directSeenBody> = { slug: project.slug, upTo };
+  return stage(WRITES.directSeen, body).then((out) => {
+    if (out.ok) refetchAll();
+  });
 }
 
 /** Chats left open, by project: a new selection or a resize remounts the detail, and the log stays as the owner left it. */
@@ -210,7 +224,7 @@ function ChatPages({ project, now, cos, busy, refetchAll }: { project: Project; 
 }
 
 function ChatPage({ project, before, now, cos, busy, refetchAll, oldest, onOlder }: { project: Project; before: number | null; now: number; cos: string; busy: boolean; refetchAll: () => void; oldest: boolean; onOlder: (at: number) => void }) {
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "directHistory", input: { slug: project.slug, before, limit: PAGE } });
+  const q = useDetailQuery({ contract: rpcContract, method: "directHistory", input: { slug: project.slug, before, limit: PAGE } });
   const again = useRef(q.refetch);
   again.current = q.refetch;
   const latest = before === null;
@@ -291,6 +305,7 @@ type Draft = { text: string; followUp: { id: string; text: string } | null; foll
 const refused = new Map<string, string>();
 const staging = new Set<string>();
 const drafts = new Map<string, Draft>();
+export const hasDraft = (key: string) => drafts.has(key);
 const sentLast = new Map<string, { id: string; text: string }>();
 const listeners = new Map<string, Set<() => void>>();
 const versions = new Map<string, number>();
@@ -326,6 +341,170 @@ const setStaging = (slug: string, on: boolean) => {
   changed(slug);
 };
 
+/**
+ * The owner's latest message to a lead, from the moment Send is pressed until the transcript shows it: `id` once the
+ * server took it, `failed` with why when it didn't. By project; the Talk to lead sheet draws it (SentEcho).
+ */
+type Echo = { send: number; text: string; id: string | null; failed: string | null; arrived: boolean; known: Set<string> | null; owed: number };
+const echoes = new Map<string, Echo>();
+let sends = 0;
+// its own key: a keystroke in the composer never re-renders the echo
+const echoKey = (slug: string) => `echo:${slug}`;
+/** A send starts: its echo shows. Returns the send's own number, which its outcome names. */
+export function echoSending(slug: string, text: string): number {
+  const send = ++sends;
+  // the same words still on their way from the send before: that entry lands first and isn't this one
+  const prev = echoes.get(slug);
+  const owed = prev && !prev.arrived && !prev.failed && echoNorm(prev.text) === echoNorm(text) ? prev.owed + 1 : 0;
+  echoes.set(slug, { send, text, id: null, failed: null, arrived: false, known: owed ? (prev?.known ?? null) : null, owed });
+  changed(echoKey(slug));
+  return send;
+}
+/**
+ * The send's outcome. A failure always shows with its words, even after the sheet that showed the echo has closed,
+ * unless a newer send owns the echo. `restore`: a send from outside the sheet also puts its words back in the draft.
+ */
+export function echoResult(slug: string, send: number, text: string, out: Outcome | null, restore = false) {
+  const failed = out?.ok ? null : out ? out.message : "another change was still saving";
+  if (failed && restore && !drafts.get(slug)?.text) setDraft(slug, { text, followUp: null, follow: true, sending: null, images: [] });
+  const e = echoes.get(slug);
+  if (e && e.send !== send) return;
+  if (failed) echoes.set(slug, { send, text, id: null, failed, arrived: false, known: null, owed: 0 });
+  else if (e) echoes.set(slug, { ...e, id: out?.ok && typeof out.result === "string" ? out.result : null });
+  else return;
+  changed(echoKey(slug));
+}
+/** The sheet closed: its echo goes, but a failure stays until the next send. */
+export function echoDrop(slug: string) {
+  if (!echoes.get(slug) || echoes.get(slug)?.failed) return;
+  echoes.delete(slug);
+  changed(echoKey(slug));
+}
+function echoArrived(slug: string, send: number) {
+  const e = echoes.get(slug);
+  if (e?.send !== send || e.arrived || e.failed) return;
+  echoes.set(slug, { ...e, arrived: true });
+  changed(echoKey(slug));
+}
+
+const echoFlat = (s: string) => s.replace(/[*_`~#>[\]()|]/g, "").replace(/\s+/g, " ").trim();
+/** Text as a transcript shows it, markdown marks and spacing aside, so the sent words match their rendered entry. */
+export const echoNorm = (s: string) => echoFlat(s).slice(0, 80);
+/** Whether a transcript entry's text holds the sent words (their first 80 characters: a long entry may be cut). */
+export const echoIn = (entry: string, text: string) => {
+  const want = echoNorm(text);
+  return !!want && echoFlat(entry).includes(want);
+};
+
+/** The transcript as drawn: its rows, by the timeline's own keys, and whether its last row is in view. */
+export type TranscriptView = { end: boolean; rows: { key: string; text: string }[] };
+/**
+ * One look at the transcript for a send's entry. The rows in view are the baseline at the first look with the end
+ * drawn: the timeline is windowed, so while history loads or the window sits higher up, an old copy of the words could
+ * come into view and pass for the new entry. After it, a row not in the baseline that holds the words is the arrival,
+ * one more than `owed` (entries of an earlier send of the same words, still on their way).
+ */
+export function echoLook(known: Set<string> | null, owed: number, view: TranscriptView, text: string): { known: Set<string> | null; arrived: boolean } {
+  if (!view.end) return { known, arrived: false };
+  if (known === null) return { known: new Set(view.rows.map((r) => r.key)), arrived: false };
+  return { known, arrived: view.rows.filter((r) => !known.has(r.key) && echoIn(r.text, text)).length > owed };
+}
+const rowKeys = new WeakMap<Element, string>();
+let rowSeq = 0;
+// bb's timeline (ThreadChat) marks each row with its item's key and fills the rows out of the window with spacers
+function transcriptView(box: Element): TranscriptView {
+  const list = box.querySelector("[data-timeline-items]");
+  const last = list?.lastElementChild;
+  if (!list || !last || last.hasAttribute("data-timeline-window-spacer")) return { end: false, rows: [] };
+  const rows: TranscriptView["rows"] = [];
+  for (const el of Array.from(list.children)) {
+    if (el.hasAttribute("data-timeline-window-spacer")) continue;
+    let key = el.getAttribute("data-timeline-window-key") ?? rowKeys.get(el);
+    if (!key) rowKeys.set(el, (key = `row${++rowSeq}`));
+    rows.push({ key, text: el.textContent ?? "" });
+  }
+  return { end: true, rows };
+}
+// the transcript normally replaces the echo; a delivered message the match missed still steps aside after this
+const DELIVERED_GRACE_MS = 5000;
+
+/**
+ * Whether the echo still shows: from Send until the real entry is there (the transcript shows the words once more, the
+ * log lists the message, or it is closed); a failed send stays, with its words.
+ */
+export function echoShows(e: Echo | null, listed: { state: string } | null, view: "thread" | "log"): boolean {
+  if (!e) return false;
+  if (e.failed) return true;
+  if (e.arrived) return false;
+  return !listed || (view === "thread" && listed.state !== "closed");
+}
+
+/**
+ * The just-sent message under the transcript, in the log's own bubble: sending…, then queued, then delivered, until the
+ * transcript (or the log) shows the real one; a failed send says so and keeps its words. Always mounted and only its
+ * text changes, so a send adds no element (an insert restyles the whole bb page). It is the sheet's: closing the sheet
+ * drops it, and the transcript or the log has the message by the time it opens again; a failure stays until the next send.
+ */
+export function SentEcho({ project, cos }: { project: Project; cos: string }) {
+  const slug = project.slug;
+  const k = echoKey(slug);
+  useSyncExternalStore(useCallback((notify) => subscribe(k, notify), [k]), () => versions.get(k) ?? 0, () => 0);
+  const e = echoes.get(slug) ?? null;
+  const ref = useRef<HTMLDivElement>(null);
+  const view = leadChatView(project.lead).kind;
+  const listed = e?.id ? (project.direct?.messages.find((m) => m.id === e.id) ?? null) : null;
+  const word = !e ? "" : e.failed ? `not sent: ${e.failed}` : !e.id ? "sending…" : listed ? directState(listed, cos).word : "queued";
+  const shows = echoShows(e, listed, view);
+  const watching = shows && !e?.failed && view === "thread";
+  const delivered = watching && listed?.state === "delivered";
+  const text = e?.text ?? "";
+  const send = e?.send ?? 0;
+  const accepted = !!e?.id;
+  useEffect(() => () => echoDrop(slug), [slug]);
+  useEffect(() => {
+    if (!delivered) return;
+    const t = setTimeout(() => echoArrived(slug, send), DELIVERED_GRACE_MS);
+    return () => clearTimeout(t);
+  }, [delivered, slug, send]);
+  useEffect(() => {
+    const box = ref.current?.parentElement?.querySelector("[data-thread-box]");
+    // from the server's yes on: the message can't be in the transcript before it
+    if (!watching || !accepted || !box || echoes.get(slug)?.send !== send) return;
+    const look = () => {
+      const cur = echoes.get(slug);
+      if (cur?.send !== send) return;
+      const r = echoLook(cur.known, cur.owed, transcriptView(box), cur.text);
+      cur.known = r.known;
+      if (r.arrived) echoArrived(slug, send);
+    };
+    look();
+    let t: ReturnType<typeof setTimeout> | undefined;
+    // the transcript streams: read it at most twice a second, the baseline as soon as its end is drawn
+    const mo = new MutationObserver(() => {
+      if (echoes.get(slug)?.known === null) return look();
+      t ??= setTimeout(() => {
+        t = undefined;
+        look();
+      }, 500);
+    });
+    mo.observe(box, { subtree: true, childList: true, characterData: true });
+    return () => {
+      mo.disconnect();
+      clearTimeout(t);
+    };
+  }, [watching, accepted, send, slug]);
+  return (
+    <div ref={ref} className="k-chat__pair k-echo" data-direct-echo={slug} data-echo-state={e?.failed ? "failed" : e?.id ? "sent" : "sending"} hidden={!shows}>
+      <div className="k-msg text-sm" data-from="you">
+        <div className="k-msg__b">{text || "\u00a0"}</div>
+        <div className="k-msg__meta">
+          <span className={e?.failed ? "font-medium text-(--destructive-text)" : undefined}>{word || "\u00a0"}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 
 /**
  * Resend in a line of 12 px text: a link, its hit area grown to 24 px tall without moving the line. Its
@@ -351,7 +530,7 @@ function resend(slug: string, id: string, refetchAll: () => void) {
  * The line says only what changes (the last message's state, a dead one's Resend, who passes it on) and "Not an
  * approval", whose detail holds the full rules, the 48 h one included.
  */
-export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact = false, singleLine = false, unavailable = false, via, task = null }: { project: Project; now: number; cos: string; busy: boolean; refetchAll: () => void; onFocus: () => void; compact?: boolean; singleLine?: boolean; unavailable?: boolean; via?: string; task?: { id: string; title: string } | null }) {
+export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact = false, singleLine = false, unavailable = false, via, task = null, echo = false }: { project: Project; now: number; cos: string; busy: boolean; refetchAll: () => void; onFocus: () => void; compact?: boolean; singleLine?: boolean; unavailable?: boolean; via?: string; task?: { id: string; title: string } | null; echo?: boolean }) {
   const slug = project.slug;
   // a message about one work-board task: its own draft, never a follow-up of the project's last message
   const key = task ? `${slug}#${task.id}` : slug;
@@ -400,8 +579,11 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
   const send = async () => {
     const t = text.trim();
     const going = images;
-    if (unavailable || busy || !canSend(t, going.length) || staging.has(key)) return;
+    // the live lock, not the prop: a second press before the next render would be refused and undo the first's draft
+    if (unavailable || busy || gate.lock || !canSend(t, going.length) || staging.has(key)) return;
     if (draft) setDraft(key, { ...draft, sending: text });
+    const label = t || `${going.length} image${going.length === 1 ? "" : "s"}`;
+    const sent = echo ? echoSending(slug, label) : 0;
     // each image first, on its own write; the message names them by the ids the server gave back
     if (going.some((i) => !i.id)) {
       setStaging(key, true);
@@ -413,7 +595,9 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
             .then((w) => stage(w.path, w.body))
             .catch((e: unknown) => ({ ok: false as const, message: String(e) }));
           if (!up.ok || typeof up.result !== "string") {
-            setRefused(key, `${img.file.name || "An image"} didn't upload: ${up.ok ? "no id came back" : up.message}`);
+            const why = `${img.file.name || "An image"} didn't upload: ${up.ok ? "no id came back" : up.message}`;
+            setRefused(key, why);
+            if (echo) echoResult(slug, sent, label, { ok: false, kind: "other", message: why });
             const cur = drafts.get(key);
             if (cur?.sending !== null && cur) setDraft(key, { ...cur, sending: null });
             return;
@@ -426,12 +610,13 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
     }
     const w = directWrite(slug, t, follow && followUp ? followUp.id : null, going.map((i) => i.id!), task?.id);
     const out = await write(w.path, w.body, { kind: "other", where: `lead:${slug}`, after: refetchAll });
+    if (echo) echoResult(slug, sent, label, out);
     const cur = drafts.get(key);
     if (!out?.ok) {
       if (cur?.sending !== null && cur) setDraft(key, { ...cur, sending: null });
       return;
     }
-    const justSent = typeof out.result === "string" ? { id: out.result, text: t || `${going.length} image${going.length === 1 ? "" : "s"}` } : null;
+    const justSent = typeof out.result === "string" ? { id: out.result, text: label } : null;
     if (justSent) sentLast.set(key, justSent);
     // only the words sent go: what was added after them while the send was on its way stays, and a draft cleared or
     // rewritten meanwhile stays whole; either is a new message, following up the one just sent. Likewise only the
@@ -447,7 +632,7 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
   const left = MAX - text.length;
   const to = via ?? `Goes straight to the ${project.slug} lead`;
   // the rule, once: the hint's detail (its words "Not an approval" are the hint itself)
-  const rules = `${to}; the ${cos} gets a copy. Merges, production changes and public pushes still need their card. For 48 h it wins over a ${cos} instruction on its point. No secrets here.`;
+  const rules = `${to}; ${cosRef(cos)} gets a copy. Merges, production changes and public pushes still need their card. For 48 h it wins over ${cosModifier(cos)} instruction on its point. No secrets here.`;
   // the message states, while the lead's thread shows instead of the log (which shows them on each message)
   const states = leadChatView(project.lead).kind === "thread" ? messageStates(project.direct, cos) : null;
   // compact (the detail): the quiet line shows once typed in, or while a message needs a Resend; the
@@ -482,7 +667,7 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              void send();
+              if (!e.repeat) void send();
             }
           }}
         />
@@ -509,7 +694,7 @@ export function Composer({ project, now, cos, busy, refetchAll, onFocus, compact
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.metaKey || e.ctrlKey) && !e.nativeEvent.isComposing) {
               e.preventDefault();
-              void send();
+              if (!e.repeat) void send();
             }
           }}
         />

@@ -50,7 +50,7 @@ yourself. Reading files and read-only commands are fine.
 5. Threads you start any other way are flagged as unplanned. Nothing starts while the project is on hold.
 
 ## Your threads
-- Threads deliver to you, never to {owner}: `orch_report` (with the PR URL when there is one) and `orch_output`.
+- Threads deliver to you, never to {owner}: `orch_report` (with the PR URL when there is one, or `stage="planning"` when planning or returning to planning) and `orch_output`. Set `steps[].stage = "planning"` in `orch_status` for steps you are planning.
 - A thread's question comes to you. Settle it with `orch_answer`: cite a standing rule that covers it (its id from
   orch_inbox), or, when it is yours to decide, leave out the rule id and give a note saying why (recorded as your own
   call). Otherwise file it up with `orch_forward`; the answer comes to you, and you relay it with

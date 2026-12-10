@@ -4,6 +4,8 @@
 // own list. The thumbnails are the files' object URLs; nothing here reads or logs their bytes except base64, for the write.
 import { memo, useCallback, useLayoutEffect, useRef, useState, type DragEvent, type RefObject } from "react";
 import { ImagePlus, X } from "lucide-react";
+import { WRITES } from "../contract.ts";
+import { stage } from "./store.ts";
 import { ACCEPT } from "./lead-images.ts";
 import { styleHref } from "./style-href.ts";
 import { Button } from "./ui/button.tsx";
@@ -21,6 +23,17 @@ export const base64 = (f: Blob) =>
     r.onerror = () => rej(r.error);
     r.readAsDataURL(f);
   });
+
+export async function withStagedImages(body: object, images: Attached[], slug?: string) {
+  for (const img of images) {
+    if (img.id) continue;
+    const file = { name: img.file.name.slice(0, 200) || "image", mime: img.file.type, data: await base64(img.file) };
+    const up = await stage(slug ? WRITES.directImage : WRITES.cosImage, slug ? { ...file, slug } : file);
+    if (!up.ok || typeof up.result !== "string") throw new Error(`${img.file.name || "An image"} didn't upload: ${up.ok ? "no id came back" : up.message}`);
+    img.id = up.result;
+  }
+  return { ...body, images: images.map((img) => img.id!) };
+}
 
 export const imagesCss = /* css */ `
 [data-orch] .k-images { display: flex; flex-wrap: wrap; gap: 8px; margin: 0; padding: 4px 0 0; list-style: none; }

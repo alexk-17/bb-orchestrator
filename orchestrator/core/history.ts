@@ -5,6 +5,9 @@
 import { type Db, tx } from "./db.ts";
 import { MOOT_MIN_SHARED, sharedWords } from "./moot.ts";
 import { BUSY_STATUSES, PR_BLOCKED, prWait, reviewOf, threadState } from "./attach-state.ts";
+import { stripMarkdown } from "./owner.ts";
+import type { StaleReplyWait } from "../contract.ts";
+export type { StaleReplyWait };
 
 // lead-status: an orch_status publish (value = the status as JSON); the history builder doesn't draw it.
 // mode (1.11.0): the project's mode changed (value = the new mode, address = its lead's, note = who, ref = the card).
@@ -165,7 +168,7 @@ export interface HistoryInput {
   events: EventRow[];
   decisions: DecisionLite[];
   waits: { id: string; owner: string; pr_url: string; cond: string; created_at: number }[];
-  items: { id: string; sender: string; recipient: string; kind: string; state: string; body: string; created_at: number }[];
+  items: { id: string; sender: string; recipient: string; kind: string; state: string; body: string; created_at: number; inbox_acked_at?: number | null; last_reply_at?: number | null }[];
   prs: { thread_id: string; url: string | null; number: number | null; state: string | null; checks: string | null; sig: string; attention: string | null }[];
   providers: Map<string, string | null>;
 }
@@ -336,7 +339,29 @@ export function providerWord(p: string | null): string {
   const s = p.toLowerCase();
   if (s.includes("codex")) return "Codex";
   if (s.includes("claude")) return "Claude";
+  if (s.includes("agy") || s.includes("antigravity")) return "Antigravity";
   return p;
+}
+
+export const REPLY_LIVE_MS = 24 * 3_600_000;
+export const REPLY_STALE_MS = 7 * 24 * 3_600_000;
+export const STALE_WAIT_RULE =
+  "Reply waits stay live for 24 h, fold by recipient from 24 h to 7 d, leave the page after 7 d (still in the folded list), and clear once the recipient acks past them and replies.";
+
+export type ReplyWaitClass = "answered" | "live" | "folded" | "expired";
+
+export function classifyReplyWait(
+  it: { created_at: number; inbox_acked_at?: number | null; last_reply_at?: number | null },
+  now: number,
+): ReplyWaitClass {
+  // inbox_acked_at === -1 is BatchInbox.DROPPED (dead-lettered, never read)
+  if (it.inbox_acked_at != null && it.inbox_acked_at > 0 && it.last_reply_at != null && it.last_reply_at > it.created_at) {
+    return "answered";
+  }
+  const ageMs = now - it.created_at;
+  if (ageMs <= REPLY_LIVE_MS) return "live";
+  if (ageMs <= REPLY_STALE_MS) return "folded";
+  return "expired";
 }
 
 const DEP_RANK: Record<DepKind, number> = { hold: 0, card: 1, held: 1, dead: 1, deferred: 2, reply: 3, review: 4, ci: 4, pr: 5 };
@@ -352,7 +377,7 @@ function buildDeps(x: HistoryInput, rows: HistoryRow[]): Dep[] {
 }
 
 /** What the dependency rules read: one project's open cards, mail, PR-bound answers and PR readings. */
-type DepInput = Pick<HistoryInput, "slug" | "heldAt" | "decisions" | "items" | "waits" | "prs">;
+type DepInput = Pick<HistoryInput, "slug" | "now" | "heldAt" | "decisions" | "items" | "waits" | "prs">;
 
 /**
  * The dependency rules, shared by the project page (buildDeps) and the Projects row (buildSummary). `ours`: every
@@ -367,9 +392,9 @@ function depRules(x: DepInput, ours: Set<string>, live: Set<string>, prThreads: 
     const from = ours.has(d.origin) ? d.origin : d.asker;
     if (d.level === "person") {
       const kind: DepKind = d.heldBehind ? "held" : d.deferred ? "deferred" : "card";
-      out.push({ from, on: "owner", kind, label: short(d.title), since: d.askedAt, ref: d.id, block: kind !== "deferred" });
+      out.push({ from, on: "owner", kind, label: short(stripMarkdown(d.title)), since: d.askedAt, ref: d.id, block: kind !== "deferred" });
     } else {
-      out.push({ from, on: d.level === "cos" ? "cos" : `lead:${x.slug}`, kind: "card", label: short(d.title), since: d.createdAt, ref: d.id, block: true });
+      out.push({ from, on: d.level === "cos" ? "cos" : `lead:${x.slug}`, kind: "card", label: short(stripMarkdown(d.title)), since: d.createdAt, ref: d.id, block: true });
     }
   }
   for (const it of x.items) {
@@ -379,7 +404,10 @@ function depRules(x: DepInput, ours: Set<string>, live: Set<string>, prThreads: 
     // a reply owed by an agent that has since retired never comes: only the dead letters say so
     if (it.state !== "dead" && ours.has(it.recipient) && !live.has(it.recipient)) continue;
     if (it.state === "dead") out.push({ from, on, kind: "dead", label: `undelivered ${it.kind}`, since: it.created_at, ref: it.id, block: true });
-    else out.push({ from, on, kind: "reply", label: short(it.body.split("\n")[0] ?? it.kind, 50), since: it.created_at, ref: it.id, block: false });
+    else if (classifyReplyWait(it, x.now) === "live") {
+      const firstLine = stripMarkdown(it.body.split("\n")[0] ?? "") || it.kind;
+      out.push({ from, on, kind: "reply", label: short(firstLine, 50), since: it.created_at, ref: it.id, block: false });
+    }
   }
   for (const w of x.waits) {
     if (!ours.has(w.owner)) continue;
@@ -431,6 +459,7 @@ export interface ProjectSummary {
   needsYou: { count: number; id: string | null; title: string | null; question: string | null; since: number | null };
   /** The waits, each once: no lead wait a live fact shows is over, no two with the same kind and ref or the same words. */
   waits: SummaryWait[];
+  staleWaits?: StaleReplyWait[];
   /** The lead's blockers, minus those a card answered after the status covers. */
   blockers: string[];
   /** A live fact contradicts the lead's status (a wait it names is over, or an answer covers a blocker). */
@@ -458,6 +487,8 @@ export interface SummaryInput extends DepInput {
    */
   refPrs?: Map<string, { state: string | null; seen_at: number }>;
   refAgents?: Map<string, boolean>;
+  /** Items referenced by a lead's status wait (`i-…`), in any state, so a closed item ends the wait. */
+  refItems?: Map<string, { state: string }>;
   /** The project's cards answered after its status was published: what can cover a lead's blocker. */
   answered: { id: string; text: string; answeredAt: number }[];
   done: { text: string; at: number; kind: "deliverable" | "merged" | "report" }[];
@@ -528,11 +559,13 @@ export function buildSummary(x: SummaryInput): ProjectSummary {
     if (!w.ref) return [];
     if (["card", "held", "deferred", "deliverable"].includes(w.kind) || w.kind === "owner") return [`owner|${w.ref}`];
     if (["pr", "review", "merge", "pr-blocked", "pr-bound"].includes(w.kind)) return [`pr|${w.ref}`];
+    if (w.ref.startsWith("i-") && ["lead", "reply", "colleague", "qa", "external"].includes(w.kind)) return [`item|${w.ref}`];
     return [`${w.kind}|${w.ref}`];
   };
   const lead: SummaryWait[] = [];
   const matched = new Set<SummaryWait>();
   const agentAt = new Map(x.agents.map((a) => [a.address, a]));
+  const itemById = new Map(x.items.map((it) => [it.id, it]));
   // a wait a live fact shows is over is not drawn at all (2026-11-16, the owner: no struck lines); the row says once
   // that the status is out of date, and the tick asks the lead to republish (Engine.statusOutOfDateNudges)
   let over = false;
@@ -542,6 +575,7 @@ export function buildSummary(x: SummaryInput): ProjectSummary {
     const k = new Set(key(w));
     const same = liveWaits.filter((l) => !matched.has(l) && key(l).some((y) => k.has(y)));
     let ended = (w.kind === "pr" || w.kind === "ci") && !!pr && (pr.state === "merged" || pr.state === "closed");
+    let agedOut = false;
     if (w.kind === "thread" && w.ref) {
       const a = agentAt.get(w.ref);
       if (a && w.ref.startsWith(`thread:${x.slug}:`)) {
@@ -556,9 +590,23 @@ export function buildSummary(x: SummaryInput): ProjectSummary {
       // over only once answered (a merged card counts when the card it went into was), or withdrawn: nothing is asked
       if (c && (c.answeredAt !== null || c.state === "withdrawn")) ended = true;
     }
+    if (w.ref?.startsWith("i-")) {
+      const it = itemById.get(w.ref);
+      if (it && it.state !== "dead") {
+        const cls = classifyReplyWait(it, x.now);
+        if (cls === "answered") ended = true;
+        else if (cls === "folded" || cls === "expired") agedOut = true;
+      } else if (!it && x.refItems?.get(w.ref)?.state === "closed") {
+        ended = true;
+      }
+    }
     if (ended) {
       over = true;
       for (const l of same) matched.add(l); // the live fact about the same thing is over too
+      continue;
+    }
+    if (agedOut) {
+      for (const l of same) matched.add(l);
       continue;
     }
     for (const l of same) matched.add(l);
@@ -566,6 +614,17 @@ export function buildSummary(x: SummaryInput): ProjectSummary {
     lead.push({ source: "lead", kind: w.kind, ref: w.ref, who: w.who, label: w.label, since: w.since, unchanged: false, note });
   }
   const waits = dedupeWaits([...lead, ...liveWaits.filter((l) => !matched.has(l)).sort((a, b) => (a.since ?? Infinity) - (b.since ?? Infinity))]);
+  const leadItemRefs = new Set(lead.map((w) => w.ref).filter((r): r is string => !!r && r.startsWith("i-")));
+  const staleWaits: StaleReplyWait[] = [];
+  for (const it of x.items) {
+    if (it.state === "dead" || !ours.has(it.sender) || leadItemRefs.has(it.id)) continue;
+    if (ours.has(it.recipient) && !live.has(it.recipient)) continue;
+    const cls = classifyReplyWait(it, x.now);
+    if (cls !== "folded" && cls !== "expired") continue;
+    const firstLine = stripMarkdown(it.body.split("\n")[0] ?? "") || it.kind;
+    staleWaits.push({ id: it.id, who: who(it.recipient), label: short(firstLine, 80), since: it.created_at, expired: cls === "expired" });
+  }
+  staleWaits.sort((a, b) => b.since - a.since);
   const blockers = (x.status?.blockers ?? []).filter((b) => !blockerCovered(b, x.status!.updatedAt, x.answered, x.cards));
   if (blockers.length < (x.status?.blockers.length ?? 0)) over = true;
 
@@ -583,6 +642,7 @@ export function buildSummary(x: SummaryInput): ProjectSummary {
     leadWorking,
     needsYou: { count: cards.length, id: oldest?.id ?? null, title: oldest?.title ?? null, question: oldest?.question ?? null, since: oldest?.askedAt ?? null },
     waits,
+    staleWaits,
     blockers,
     statusOutOfDate: over,
     done,

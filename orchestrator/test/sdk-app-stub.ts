@@ -5,8 +5,18 @@ export const ThreadChat = ({ threadId }: { threadId: string }) => h("div", { "da
 export const Markdown = ({ children }: { children?: unknown }) => h("div", null, children as never);
 export const UrlLink = ({ children }: { children?: unknown }) => h("a", null, children as never);
 export const experimental_SourceCode = () => null;
-export const experimental_useRpcQuery = () => ({ data: undefined, error: null, isLoading: true, refetch: async () => {} });
+export const stubQueryResults: Record<string, unknown> = {};
+export const stubQueryErrors: Record<string, unknown> = {};
+export const experimental_useRpcQuery = (arg?: { method?: string }) => ({
+  data: arg?.method ? stubQueryResults[arg.method] : undefined,
+  error: arg?.method ? (stubQueryErrors[arg.method] ?? null) : null,
+  isLoading: !(arg?.method && (arg.method in stubQueryResults || arg.method in stubQueryErrors)),
+  refetch: async () => {},
+});
 export const useRealtime = () => {};
 export const useBbNavigate = () => () => {};
 export const useRpc = () => ({});
-export const useSdk = () => ({});
+export const useSdk = () => ({
+  threadSections: { list: async () => [] },
+  plugins: { callRpc: async () => null },
+});

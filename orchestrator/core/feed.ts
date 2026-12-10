@@ -437,14 +437,6 @@ export function feedPage(source: FeedSource, opts: { cursor: string | null; filt
   };
 }
 
-/** The footer's count: the mail and board rows since the first page's oldest post, which the feed leaves out. */
-export function leftOutCount(db: Db, since: number): number {
-  return (
-    (db.prepare(`SELECT COUNT(*) AS n FROM items WHERE created_at >= ? AND kind NOT IN ('owner.message','owner.cos','cos.reply')`).get(since) as { n: number }).n +
-    (db.prepare(`SELECT COUNT(*) AS n FROM board WHERE at >= ? AND kind NOT IN ('alarm','dead')`).get(since) as { n: number }).n
-  );
-}
-
 function revsOf(db: Db, id: string): { rev: number; at: number }[] {
   const r = db.prepare(`SELECT json FROM deliverables WHERE id = ?`).get(id) as { json: string } | undefined;
   return r ? (JSON.parse(r.json) as Deliverable).revisions.map((x) => ({ rev: x.rev, at: ms(x.at) })) : [];
@@ -520,7 +512,7 @@ export interface CosLineEntry {
   hidden: number; // kind hidden: the orchestrator's mail to the CoS between two of the owner's messages
 }
 
-/** "You and the CoS": the owner's tracked messages and the CoS's replies, oldest first, with counts of mail between. */
+/** "You and the CoS": the owner's tracked messages and the CoS's replies, oldest first. */
 export function cosLine(src: FeedSource, before: number | null, limit: number, titleOf: (about: string) => string | null): { entries: CosLineEntry[]; more: boolean } {
   const { db } = src;
   const rows = db
@@ -528,18 +520,9 @@ export function cosLine(src: FeedSource, before: number | null, limit: number, t
     .all(before ?? Number.MAX_SAFE_INTEGER, limit + 1) as ItemRow[];
   const page = rows.slice(0, limit).reverse();
   const msgs = entries(page, src, new Map(), imagesOf(db, page.map((r) => r.id)));
-  const count = db.prepare(`SELECT COUNT(*) AS n FROM items WHERE recipient = 'cos' AND kind NOT IN ('owner.cos') AND created_at > ? AND created_at < ?`);
   const out: CosLineEntry[] = [];
-  let prevOwner: number | null = null;
   for (const m of msgs) {
     const row = page.find((r) => r.id === m.id)!;
-    if (m.who === "person") {
-      if (prevOwner !== null) {
-        const n = (count.get(prevOwner, m.at) as { n: number }).n;
-        if (n) out.push({ kind: "hidden", msg: null, re: null, hidden: n });
-      }
-      prevOwner = m.at;
-    }
     out.push({ kind: m.who === "person" ? "owner" : "cos", msg: m, re: m.who === "person" && !row.about.startsWith("msg:") ? titleOf(row.about) : null, hidden: 0 });
   }
   return { entries: out, more: rows.length > limit };

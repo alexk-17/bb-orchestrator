@@ -138,3 +138,41 @@ test("lookThreads hands back the threads bb gave, for the reconcile's status upd
   const found = await s.pass();
   assert.deepEqual([...found.keys()].sort(), ["T-cos", "T-lead"]);
 });
+
+test("lookThreads syncStatus applies immediately with compare-and-set so a thread going active between get and apply stays active", async () => {
+  const s = setup();
+  const wInFlight = s.e.register("T-inflight", "thread", "alpha", "T-lead");
+  const wImmediate = s.e.register("T-immediate", "thread", "alpha", "T-lead");
+  const wLater = s.e.register("T-later", "thread", "alpha", "T-lead");
+  s.e.setStatus(wInFlight.threadId, "unknown");
+  s.e.setStatus(wImmediate.threadId, "unknown");
+  s.e.setStatus(wLater.threadId, "idle");
+
+  let immediateWasActiveDuringNextGet = false;
+  const get = async (threadId: string) => {
+    if (threadId === wInFlight.threadId) {
+      s.e.setStatus(wInFlight.threadId, "active");
+      return { id: threadId, status: "idle", archivedAt: null };
+    }
+    if (threadId === wImmediate.threadId) {
+      return { id: threadId, status: "active", archivedAt: null };
+    }
+    if (threadId === wLater.threadId) {
+      immediateWasActiveDuringNextGet = s.e.agentByThread(wImmediate.threadId)?.status === "active";
+      return { id: threadId, status: "idle", archivedAt: null };
+    }
+    if (threadId === s.t.threadId) {
+      s.e.setStatus(wLater.threadId, "active");
+      return { id: threadId, status: "idle", archivedAt: null };
+    }
+    return { id: threadId, status: "idle", archivedAt: null };
+  };
+
+  await lookThreads(s.e, [wInFlight, wImmediate, wLater, s.t], get, undefined, true);
+
+  assert.equal(immediateWasActiveDuringNextGet, true, "bb status applies immediately after that agent's get");
+  assert.equal(s.e.agentByThread(wInFlight.threadId)?.status, "active", "active transition during get is not overwritten back to idle");
+  assert.equal(s.e.agentByThread(wImmediate.threadId)?.status, "active");
+  assert.equal(s.e.agentByThread(wLater.threadId)?.status, "active", "active transition after get is not overwritten by a trailing batch loop");
+  assert.equal(s.e.agentByThread(s.t.threadId)?.status, "stopped", "stopped agent stays stopped when not archived");
+});

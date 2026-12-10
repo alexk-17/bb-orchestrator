@@ -37,7 +37,7 @@ function setup() {
 
 test("a cursor ack reads a message but doesn't close it: the explicit ack still sends its note back", async () => {
   const s = setup();
-  const m = s.e.send(s.cos, s.lead.address, "Check the release notes and tell me what you found", null);
+  const m = s.e.send(s.cos, s.lead.address, "Check the release notes and tell me what you found", null, null, { severity: "ACTION" });
   const digest = s.e.batch.read(s.lead);
   assert.match(digest.text, new RegExp(`\\[${m.id}\\] message from cos; ACTION; outcome\\n`), "the digest marks the message as one that needs an outcome");
   assert.match(digest.text, /Items marked "outcome" stay open until orch_ack\(id, outcome\)/, "and says once what that means");
@@ -53,13 +53,13 @@ test("a cursor ack reads a message but doesn't close it: the explicit ack still 
 
 test("a reply with the message's ref still closes it as replied in batch mode; one without a ref doesn't guess", async () => {
   const s = setup();
-  const m = s.e.send(s.cos, s.lead.address, "Which branch?", null);
-  const other = s.e.send(s.cos, s.lead.address, "And the PR?", null);
+  const m = s.e.send(s.cos, s.lead.address, "Which branch?", null, null, { severity: "ACTION" });
+  const other = s.e.send(s.cos, s.lead.address, "And the PR?", null, null, { severity: "ACTION" });
   s.e.batch.ack(s.lead, s.e.batch.read(s.lead).cursor!);
   s.e.send(s.lead, s.cos.address, "main", null, m.id);
   assert.equal(s.item(m.id).outcome, "replied");
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.lead, s.cos.address, "no PR yet", null);
+  s.e.send(s.lead, s.cos.address, "no PR yet", null, null, { severity: "ACTION" });
   assert.equal(s.item(other.id).state, "delivered", "no ref: nothing is closed by a guess");
 });
 
@@ -81,7 +81,7 @@ test("a relay of a thread's answered card is settled by the thread's own ack, ne
 test("what needs no outcome (a copy, a notice) closes on the cursor ack, as delivery closes it per message", async () => {
   const s = setup();
   s.e.register("T-lb", "lead", "beta");
-  s.e.send(s.lead, "lead:beta", "fyi", null); // lead-to-lead: a copy goes to the CoS
+  s.e.send(s.lead, "lead:beta", "fyi", null, null, { severity: "ACTION" }); // lead-to-lead: a copy goes to the CoS
   const copy = s.e.items().find((i) => i.kind === "copy" && i.recipient === "cos")!;
   assert.equal(copy.needsAck, false);
   s.e.batch.ack(s.cos, s.e.batch.read(s.cos).cursor!);

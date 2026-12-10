@@ -1,5 +1,5 @@
+import { useDetailQuery } from "./detail-query.ts";
 import type { PluginThreadActionRegistration } from "@get-bb/plugin-sdk/app";
-import { experimental_useRpcQuery } from "@get-bb/plugin-sdk/app";
 import type { z } from "zod";
 import { WRITES, rpcContract, type Roster, type archiveProjectBody } from "../contract.ts";
 import { showError, write } from "./store.ts";
@@ -27,7 +27,7 @@ export const archiveProjectAction: PluginThreadActionRegistration<Data> = {
   order: 0,
   // the same agents query as the priority action and the metadata line (one cached query)
   useData() {
-    const q = experimental_useRpcQuery({ contract: rpcContract, method: "agents", input: null });
+    const q = useDetailQuery({ contract: rpcContract, method: "agents", input: null });
     const all = q.data ?? [];
     const leads = new Map(all.filter((a) => a.role === "lead" && a.project).map((a) => [a.threadId, a]));
     const threads = new Map<string, number>();

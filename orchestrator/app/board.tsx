@@ -10,11 +10,13 @@ import { gate, useGate, write } from "./store.ts";
 import { KIND_TONES, ROLE_TONES, ruleState } from "./palette.ts";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "./ui/alert-dialog.tsx";
 import { Button } from "./ui/button.tsx";
-import { Card, CardContent } from "./ui/card.tsx";
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from "./ui/card.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
 import { Input } from "./ui/input.tsx";
 import { Item, ItemActions, ItemContent, ItemFooter, ItemGroup, ItemSeparator, ItemTitle } from "./ui/item.tsx";
 import { Label } from "./ui/label.tsx";
+import { cn } from "./ui/utils.ts";
+import { useCoarsePointer } from "./phone.ts";
 import { Btn, Kind, Muted, PageError, ReadState, Section, Tag, Who, cx, when } from "./ui.tsx";
 import { ownerOnScreen } from "../core/owner.ts";
 import { useIdentity } from "./identity.ts";
@@ -29,7 +31,7 @@ function Body({ text }: { text: string }) {
     <div>
       <p className={cx("m-0 whitespace-pre-wrap text-xs text-muted-foreground [overflow-wrap:anywhere]", !open && long && "line-clamp-3")}>{text}</p>
       {long ? (
-        <Button variant="link" size="xs" className="h-6 px-0 text-foreground" onClick={() => setOpen((o) => !o)}>
+        <Button variant="link" size="xs" className="px-0 text-foreground" onClick={() => setOpen((o) => !o)}>
           {open ? "Less" : "More"}
         </Button>
       ) : null}
@@ -67,15 +69,15 @@ function Rows({ children }: { children: ReactNode }) {
 }
 
 /** A labelled text field: shadcn's Label over its Input. */
-function Field({ label, optional, ...p }: ComponentProps<typeof Input> & { label: string; optional?: boolean }) {
+function Field({ label, optional, className, ...p }: ComponentProps<typeof Input> & { label: string; optional?: boolean }) {
   const id = useId();
   return (
-    <div className="grid gap-2">
+    <div className="grid min-w-0 gap-2">
       <Label htmlFor={id}>
         {label}
         {optional ? <span className="font-normal text-muted-foreground">optional</span> : null}
       </Label>
-      <Input id={id} {...p} />
+      <Input id={id} className={cn("[@media(pointer:coarse)]:h-11", className)} {...p} />
     </div>
   );
 }
@@ -303,8 +305,10 @@ type RuleKind = (typeof KINDS)[number];
 const tick = (s: Record<RuleKind, boolean>, k: RuleKind, on: boolean): Record<RuleKind, boolean> =>
   !on ? { ...s, [k]: false } : k === "practice" ? { question: false, plan: false, practice: true } : { ...s, [k]: true, practice: false };
 
-export function RulesView({ q, refetchAll }: { q: Query; refetchAll: () => void }) {
+export function RulesView({ q, refetchAll, embedded = false }: { q: Query; refetchAll: () => void; embedded?: boolean }) {
   useGate();
+  const touch = useCoarsePointer();
+  const [adding, setAdding] = useState(false);
   const [text, setText] = useState("");
   const [project, setProject] = useState("");
   const [kinds, setKinds] = useState<Record<RuleKind, boolean>>({ question: true, plan: false, practice: false });
@@ -328,6 +332,7 @@ export function RulesView({ q, refetchAll }: { q: Query; refetchAll: () => void 
       setProject("");
       setDays("");
       setSource("");
+      setAdding(false);
     }
   };
   const revoke = (id: string) => {
@@ -335,12 +340,9 @@ export function RulesView({ q, refetchAll }: { q: Query; refetchAll: () => void 
     void write(WRITES.ruleRevoke, body, { kind: "other", where: "rules", after: refetchAll });
   };
 
-  return (
-    <div className="flex flex-col gap-4 pb-8">
-      <PageError where="rules" />
-
-      <Card>
-        <CardContent>
+  const formCard = (
+    <Card>
+      <CardContent>
         <form data-rule-form="" onSubmit={(e) => void submit(e)} className="grid gap-4">
           <Field name="text" label="Rule" value={text} onChange={(e) => setText(e.target.value)} maxLength={300} placeholder="e.g. approve dependency bumps in alpha" />
           <div className="grid gap-4 sm:grid-cols-2">
@@ -351,59 +353,106 @@ export function RulesView({ q, refetchAll }: { q: Query; refetchAll: () => void 
           <div className="flex flex-wrap items-center gap-4">
             {KINDS.map((k) => (
               <Label key={k} className="min-h-6 cursor-pointer font-normal [@media(pointer:coarse)]:min-h-11">
-                <Checkbox name={`kind-${k}`} data-kind={k} checked={kinds[k]} onCheckedChange={(c) => setKinds((s) => tick(s, k, c === true))} />
+                <Checkbox name={`kind-${k}`} data-kind={k} checked={kinds[k]} onCheckedChange={(c) => setKinds((s) => tick(s, k, c === true))} className="[@media(pointer:coarse)]:relative [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-[15px] [@media(pointer:coarse)]:after:content-['']" />
                 {k}
               </Label>
             ))}
-            <span className="ml-auto" />
-            <Btn type="submit" tone="primary" disabled={busy}>
-              Add rule
-            </Btn>
+            <div className="ml-auto flex items-center gap-2">
+              {touch ? (
+                <Btn className="min-h-11" data-rule-cancel="" disabled={busy} onClick={() => { setAdding(false); setInvalid(null); }}>
+                  Cancel
+                </Btn>
+              ) : null}
+              <Btn type="submit" tone="primary" className="[@media(pointer:coarse)]:min-h-11" disabled={busy}>
+                Add rule
+              </Btn>
+            </div>
           </div>
           {invalid ? <p className="m-0 text-xs text-(--orch-danger)">{invalid}</p> : null}
         </form>
-        </CardContent>
-      </Card>
+      </CardContent>
+    </Card>
+  );
 
+  const listBody = b ? (
+    <>
+      {b.rules.length === 0 ? <Muted>No rules yet.</Muted> : null}
+      <Rows>
+        {b.rules.map((r) => {
+          const st = ruleState(r, Date.now());
+          return (
+            <Row
+              key={r.id}
+              data-rule={r.id}
+              data-revoked={r.revokedAt !== null ? "true" : "false"}
+              main={<span className={cx(st !== "live" && "font-normal text-muted-foreground")}>{r.text}</span>}
+              meta={
+                <>
+                  <Kind of={st}>{st === "revoked" ? `revoked ${when(r.revokedAt)}` : st}</Kind>
+                  <span className="font-mono">{r.id}</span>
+                  <Tag>{r.project ?? "all"}</Tag>
+                  {r.kinds.map((k) => (
+                    <Tag key={k}>{k}</Tag>
+                  ))}
+                  <span>{r.expiresAt !== null ? `expires ${when(r.expiresAt)}` : "never expires"}</span>
+                  <span>from {r.source}</span>
+                  <span>added {when(r.createdAt)}</span>
+                </>
+              }
+              end={
+                r.revokedAt === null ? (
+                  <Btn tone="danger" size="sm" className="[@media(pointer:coarse)]:min-h-11" data-revoke={r.id} disabled={busy} onClick={() => revoke(r.id)}>
+                    Revoke
+                  </Btn>
+                ) : undefined
+              }
+            />
+          );
+        })}
+      </Rows>
+    </>
+  ) : null;
+
+  return (
+    <div className={cn("flex min-w-0 flex-col gap-4", !embedded && "pb-8")} data-rules-view="" data-rules-page="">
+      <PageError where="rules" />
+      {!touch || adding ? formCard : null}
       {!b ? (
-        <ReadState q={q} what="the board" />
+        touch ? (
+          <>
+            {!adding ? (
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="m-0 text-base font-semibold">Rules</h3>
+                <Btn tone="primary" className="min-h-11" data-add-rule="" onClick={() => setAdding(true)}>
+                  Add rule
+                </Btn>
+              </div>
+            ) : null}
+            <ReadState q={q} what="the board" />
+          </>
+        ) : (
+          <ReadState q={q} what="the board" />
+        )
+      ) : touch ? (
+        <Card data-rules-list="">
+          <CardHeader className="items-center">
+            <CardTitle role="heading" aria-level={3} className="flex items-center gap-2">
+              Rules
+              <Tag>{b.rules.length}</Tag>
+            </CardTitle>
+            {!adding ? (
+              <CardAction>
+                <Btn tone="primary" className="min-h-11" data-add-rule="" onClick={() => setAdding(true)}>
+                  Add rule
+                </Btn>
+              </CardAction>
+            ) : null}
+          </CardHeader>
+          <CardContent>{listBody}</CardContent>
+        </Card>
       ) : (
         <Section title="Rules" count={b.rules.length}>
-          {b.rules.length === 0 ? <Muted>No rules yet.</Muted> : null}
-          <Rows>
-            {b.rules.map((r) => {
-              // no opacity on a revoked row: it would take its colours under their contrast; the text is muted instead
-              const st = ruleState(r, Date.now());
-              return (
-                <Row
-                  key={r.id}
-                  data-rule={r.id}
-                  data-revoked={r.revokedAt !== null ? "true" : "false"}
-                  main={<span className={cx(st !== "live" && "font-normal text-muted-foreground")}>{r.text}</span>}
-                  meta={
-                    <>
-                      <Kind of={st}>{st === "revoked" ? `revoked ${when(r.revokedAt)}` : st}</Kind>
-                      <span className="font-mono">{r.id}</span>
-                      <Tag>{r.project ?? "all"}</Tag>
-                      {r.kinds.map((k) => (
-                        <Tag key={k}>{k}</Tag>
-                      ))}
-                      <span>{r.expiresAt !== null ? `expires ${when(r.expiresAt)}` : "never expires"}</span>
-                      <span>from {r.source}</span>
-                      <span>added {when(r.createdAt)}</span>
-                    </>
-                  }
-                  end={
-                    r.revokedAt === null ? (
-                      <Btn tone="danger" data-revoke={r.id} disabled={busy} onClick={() => revoke(r.id)}>
-                        Revoke
-                      </Btn>
-                    ) : undefined
-                  }
-                />
-              );
-            })}
-          </Rows>
+          {listBody}
         </Section>
       )}
     </div>

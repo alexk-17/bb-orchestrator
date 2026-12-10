@@ -15,9 +15,12 @@ test("the guide keeps the setup order and its jump links resolve to headings", (
   assert.match(sections[0]!.body, /^# How it works$/m);
   assert.deepEqual(sections.filter((entry) => entry.jump).map((entry) => entry.id), [...GUIDE_SECTIONS]);
   assert.equal(sections.map((entry) => entry.body).join(""), guide);
-  assert.match(guide, /\*\*Home\*\* is where the page opens/);
-  for (const value of ["Pathways", "CodeRabbit", "Tools: Game Boy"]) assert.ok(guide.includes(value));
-  assert.match(read("server.ts"), /async howItWorks\(\) \{\s*return \{ markdown: readFileSync\(join\(import\.meta\.dirname, "USAGE\.md"\), "utf8"\) \};/);
+  assert.match(guide, /\*\*Projects\*\* is where the page opens/);
+  for (const value of ["Pathways", "CodeRabbit", "Game Boy", "agent-only", "recovery view", "Starting worker threads", "low urgency", "Feed** is gone", "Alerts", "Settings → Wake rules", "Settings → Profiles", "Settings → Add-ons", "Set up CodeRabbit", "Set up Multiplayer", "Set up Cloud", "Set up Game Boy"]) assert.ok(guide.includes(value), `missing ${value}`);
+  assert.doesNotMatch(guide, /Parallel-start rule/i, "standing practice is not presented as a built-in rule");
+  assert.doesNotMatch(read("docs/batched-inbox.md"), /ACTION \(the send default\)/);
+  assert.doesNotMatch(guide, /\/(?:Users|home)\//, "guide stays generic for a public plugin");
+  assert.match(read("server.ts"), /async howItWorks\(\) \{\s*return \{ markdown: readFileSync\(join\(PLUGIN_DIR, "USAGE\.md"\), "utf8"\) \};/);
 });
 
 test("all five starter prompts copy the complete project brief in plain text", async () => {
@@ -45,12 +48,12 @@ test("all five starter prompts copy the complete project brief in plain text", a
   assert.equal(await copyStarterPrompt(STARTER_PROMPTS[0]!, async () => false), false);
 });
 
-test("Tools keeps the guide reachable even if it is named in hiddenTabs", () => {
-  assert.deepEqual(LINKED_ONLY, [HOW_IT_WORKS.id]);
+test("bottom nav keeps the guide reachable even if it is named in hiddenTabs", () => {
+  assert.deepEqual(LINKED_ONLY, [HOW_IT_WORKS.id, "more"]);
   for (const hidden of [[], [HOW_IT_WORKS.id], [HOW_IT_WORKS.label.toLowerCase()]]) {
     const inactive = shownTabs(views, new Set(hidden), 0, new Set(["home"]));
     assert.deepEqual(inactive.map((view) => view.id), ["home"]);
-    assert.ok(navOf(inactive, new Set()).tools.includes(HOW_IT_WORKS));
+    assert.ok(navOf(inactive, new Set()).bottom.includes(HOW_IT_WORKS));
     const opened = shownTabs(views, new Set(hidden), 0, new Set([HOW_IT_WORKS.id]));
     assert.deepEqual(opened, views);
   }

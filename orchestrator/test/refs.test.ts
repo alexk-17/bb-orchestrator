@@ -93,13 +93,12 @@ test("each kind of reference opens through openInBb: URLs in bb's link handling,
     `url ${LINEAR}/example-co/issue/ABC-4321`,
     "url https://ci.example.com/run/9",
     "thread T17",
-    "panel needs-you",
+    `panel projects/~ask/${CA}`,
     "panel board",
-    "panel deliverables",
+    "panel deliverables/v-5e5488bad0c7",
   ]);
 });
 
-// Review fixes (Codex, 2026-11-16).
 test("a wait's shortened words link to the wait's own PR and thread, never the same number elsewhere", async () => {
   const { exactCtx } = await import("../app/refs.ts");
   const c = ctx({ projectPrs: [pr(41, "acme/kite")], allPrs: [pr(41, "acme/kite"), pr(41, "acme/dep")] });
@@ -117,15 +116,6 @@ test("boundaries: no URL inside a word, 'and' only as a word, an unopened bracke
   assert.deepEqual(links("PRs 4534 and 4101"), ["pr:4534", "pr:4101"]);
   assert.deepEqual(links("[https://example.com/path]"), ["url:https://example.com/path"]);
   assert.deepEqual(links("https://en.example.org/wiki/Thing_(x)"), ["url:https://en.example.org/wiki/Thing_(x)"], "a balanced bracket stays");
-});
-
-test("a deliverable link asks the Deliverables tree to open its folder first", async () => {
-  const { takeDeliverable } = await import("../app/reveal.ts");
-  const nav = { openUrl: () => false, experimental_openFilePreview: () => false, toThread: () => {}, toPluginPanel: () => {} } as never;
-  const t = tokenize("v-5e5488bad0c7", ctx()).find((x) => x.kind === "deliverable")!;
-  assert.equal(openInBb(nav, t.open), true);
-  assert.equal(takeDeliverable(), "v-5e5488bad0c7");
-  assert.equal(takeDeliverable(), null, "taken once");
 });
 
 test("a PR whose next words say the state it is in drops its chip (never \"merged merged\"); words that contradict the live state keep it", () => {

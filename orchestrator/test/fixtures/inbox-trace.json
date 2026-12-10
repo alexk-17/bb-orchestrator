@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "name": "synthetic-6h-trace",
+  "window": {
+    "from": 1764691200000,
+    "to": 1764712800000,
+    "hours": 6
+  },
+  "agents": [
+    { "address": "cos", "role": "cos", "project": null },
+    { "address": "steward", "role": "steward", "project": null },
+    { "address": "lead:kite", "role": "lead", "project": "kite" },
+    { "address": "lead:wren", "role": "lead", "project": "wren" },
+    { "address": "thread:kite:1", "role": "thread", "project": "kite" },
+    { "address": "thread:kite:2", "role": "thread", "project": "kite" },
+    { "address": "thread:wren:1", "role": "thread", "project": "wren" }
+  ],
+  "costModel": {
+    "cos": { "tokensPerWake": 850000, "noActionTokensPerWake": 680000 },
+    "steward": { "tokensPerWake": 1300000, "noActionTokensPerWake": 880000 },
+    "lead": { "tokensPerWake": 1350000, "noActionTokensPerWake": 780000 },
+    "thread": { "tokensPerWake": 3600000, "noActionTokensPerWake": 1440000 }
+  },
+  "mail": [
+    { "id": "m-0001", "sender": "thread:kite:1", "recipient": "lead:kite", "kind": "message", "severity": "ACTION", "needsReply": true, "dueAt": null, "at": 1764691210000, "bytes": 620, "needsAck": true, "triggeredAction": true },
+    { "id": "m-0002", "sender": "thread:kite:2", "recipient": "lead:kite", "kind": "notice", "severity": "INFO", "needsReply": false, "dueAt": null, "at": 1764691210500, "bytes": 240, "needsAck": false, "triggeredAction": false },
+    { "id": "m-0003", "sender": "lead:kite", "recipient": "cos", "kind": "copy", "severity": "INFO", "needsReply": false, "dueAt": null, "at": 1764691215000, "bytes": 1400, "needsAck": false, "triggeredAction": false },
+    { "id": "m-0004", "sender": "lead:wren", "recipient": "cos", "kind": "copy", "severity": "INFO", "needsReply": false, "dueAt": null, "at": 1764691220000, "bytes": 1650, "needsAck": false, "triggeredAction": false },
+    { "id": "m-0005", "sender": "thread:kite:2", "recipient": "lead:kite", "kind": "message", "severity": "ACTION", "needsReply": false, "dueAt": null, "at": 1764691240000, "bytes": 540, "needsAck": true, "triggeredAction": false },
+    { "id": "m-0006", "sender": "lead:wren", "recipient": "lead:kite", "kind": "message", "severity": "ACTION", "needsReply": false, "dueAt": null, "at": 1764691260000, "bytes": 820, "needsAck": true, "triggeredAction": false },
+    { "id": "m-0007", "sender": "person", "recipient": "lead:kite", "kind": "owner.message", "severity": "ACTION", "needsReply": true, "dueAt": null, "at": 1764691270000, "bytes": 180, "needsAck": true, "triggeredAction": true },
+    { "id": "m-0008", "sender": "lead:kite", "recipient": "thread:kite:1", "kind": "message", "severity": "ACTION", "needsReply": true, "dueAt": null, "at": 1764691320000, "bytes": 960, "needsAck": true, "triggeredAction": true },
+    { "id": "m-0009", "sender": "lead:kite", "recipient": "cos", "kind": "message", "severity": "ACTION", "needsReply": false, "dueAt": null, "at": 1764691400000, "bytes": 710, "needsAck": true, "triggeredAction": false },
+    { "id": "m-0010", "sender": "orchestrator", "recipient": "steward", "kind": "alarm", "severity": "ACTION", "needsReply": false, "dueAt": null, "at": 1764691500000, "bytes": 320, "needsAck": true, "triggeredAction": false },
+    { "id": "m-0011", "sender": "lead:wren", "recipient": "thread:wren:1", "kind": "message", "severity": "ACTION", "needsReply": false, "dueAt": null, "at": 1764691600000, "bytes": 480, "needsAck": true, "triggeredAction": false },
+    { "id": "m-0012", "sender": "thread:wren:1", "recipient": "lead:wren", "kind": "decision.new", "severity": "ACTION", "needsReply": true, "dueAt": null, "at": 1764691800000, "bytes": 590, "needsAck": true, "triggeredAction": true },
+    { "id": "m-0013", "sender": "lead:wren", "recipient": "cos", "kind": "decision.new", "severity": "ACTION", "needsReply": true, "dueAt": null, "at": 1764691900000, "bytes": 640, "needsAck": true, "triggeredAction": true },
+    { "id": "m-0014", "sender": "lead:kite", "recipient": "lead:wren", "kind": "message", "severity": "ACTION", "needsReply": false, "dueAt": null, "at": 1764692400000, "bytes": 5100, "needsAck": true, "triggeredAction": true },
+    { "id": "m-0015", "sender": "thread:wren:1", "recipient": "lead:wren", "kind": "notice", "severity": "INFO", "needsReply": false, "dueAt": null, "at": 1764692400200, "bytes": 5200, "needsAck": false, "triggeredAction": false },
+    { "id": "m-0016", "sender": "cos", "recipient": "lead:wren", "kind": "notice", "severity": "INFO", "needsReply": false, "dueAt": null, "at": 1764692400400, "bytes": 5300, "needsAck": false, "triggeredAction": false },
+    { "id": "m-0017", "sender": "thread:wren:1", "recipient": "lead:wren", "kind": "message", "severity": "ACTION", "needsReply": false, "dueAt": null, "at": 1764692400600, "bytes": 5400, "needsAck": true, "triggeredAction": true },
+    { "id": "m-0018", "sender": "cos", "recipient": "steward", "kind": "message", "severity": "INFO", "needsReply": false, "dueAt": 1764693600000, "at": 1764693000000, "bytes": 290, "needsAck": false, "triggeredAction": true },
+    { "id": "m-0019", "sender": "lead:kite", "recipient": "cos", "kind": "copy", "severity": "INFO", "needsReply": false, "dueAt": null, "at": 1764694000000, "bytes": 1800, "needsAck": false, "triggeredAction": false },
+    { "id": "m-0020", "sender": "lead:wren", "recipient": "cos", "kind": "message", "severity": "ACTION", "needsReply": false, "dueAt": null, "at": 1764694500000, "bytes": 520, "needsAck": true, "triggeredAction": false },
+    { "id": "m-0021", "sender": "thread:kite:1", "recipient": "lead:kite", "kind": "message", "severity": "ACTION", "needsReply": false, "dueAt": null, "at": 1764696000000, "bytes": 740, "needsAck": true, "triggeredAction": false },
+    { "id": "m-0022", "sender": "thread:kite:2", "recipient": "lead:kite", "kind": "message", "severity": "ACTION", "needsReply": true, "dueAt": null, "at": 1764696030000, "bytes": 890, "needsAck": true, "triggeredAction": true },
+    { "id": "m-0023", "sender": "lead:kite", "recipient": "thread:kite:2", "kind": "decision.answer", "severity": "ACTION", "needsReply": false, "dueAt": null, "at": 1764696300000, "bytes": 410, "needsAck": true, "triggeredAction": true },
+    { "id": "m-0024", "sender": "lead:wren", "recipient": "thread:wren:1", "kind": "message", "severity": "INFO", "needsReply": false, "dueAt": null, "at": 1764700000000, "bytes": 350, "needsAck": false, "triggeredAction": false },
+    { "id": "m-0025", "sender": "lead:wren", "recipient": "cos", "kind": "message", "severity": "ACTION", "needsReply": true, "dueAt": null, "at": 1764704000000, "bytes": 680, "needsAck": true, "triggeredAction": true },
+    { "id": "m-0026", "sender": "thread:kite:1", "recipient": "lead:kite", "kind": "notice", "severity": "ACTION", "needsReply": false, "dueAt": null, "at": 1764708000000, "bytes": 210, "needsAck": false, "triggeredAction": false },
+    { "id": "m-0027", "sender": "person", "recipient": "cos", "kind": "owner.cos", "severity": "ACTION", "needsReply": true, "dueAt": null, "at": 1764710000000, "bytes": 260, "needsAck": true, "triggeredAction": true }
+  ],
+  "recordedWakes": [
+    { "recipient": "lead:kite", "at": 1764691212000, "delivery": "sent", "items": 2, "actionable": 1, "noAction": false },
+    { "recipient": "lead:kite", "at": 1764691272000, "delivery": "sent", "items": 3, "actionable": 3, "noAction": false },
+    { "recipient": "thread:kite:1", "at": 1764691322000, "delivery": "sent", "items": 1, "actionable": 1, "noAction": false },
+    { "recipient": "cos", "at": 1764691402000, "delivery": "sent", "items": 3, "actionable": 1, "noAction": true },
+    { "recipient": "steward", "at": 1764691502000, "delivery": "sent", "items": 1, "actionable": 1, "noAction": true },
+    { "recipient": "thread:wren:1", "at": 1764691602000, "delivery": "sent", "items": 1, "actionable": 1, "noAction": true },
+    { "recipient": "lead:wren", "at": 1764691802000, "delivery": "sent", "items": 1, "actionable": 1, "noAction": false },
+    { "recipient": "cos", "at": 1764691902000, "delivery": "sent", "items": 1, "actionable": 1, "noAction": false },
+    { "recipient": "lead:wren", "at": 1764692402000, "delivery": "sent", "items": 2, "actionable": 2, "noAction": false },
+    { "recipient": "steward", "at": 1764693602000, "delivery": "sent", "items": 1, "actionable": 1, "noAction": false },
+    { "recipient": "cos", "at": 1764694502000, "delivery": "sent", "items": 2, "actionable": 1, "noAction": true },
+    { "recipient": "lead:kite", "at": 1764696002000, "delivery": "sent", "items": 1, "actionable": 1, "noAction": true },
+    { "recipient": "lead:kite", "at": 1764696122000, "delivery": "sent", "items": 1, "actionable": 1, "noAction": false },
+    { "recipient": "thread:kite:2", "at": 1764696302000, "delivery": "sent", "items": 1, "actionable": 1, "noAction": false },
+    { "recipient": "cos", "at": 1764704002000, "delivery": "sent", "items": 1, "actionable": 1, "noAction": false },
+    { "recipient": "lead:kite", "at": 1764708002000, "delivery": "sent", "items": 1, "actionable": 1, "noAction": true },
+    { "recipient": "cos", "at": 1764710002000, "delivery": "sent", "items": 1, "actionable": 1, "noAction": false }
+  ]
+}

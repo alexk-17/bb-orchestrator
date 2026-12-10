@@ -2,8 +2,14 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { humanOnly, ownerActionDetail, ownerActionLine } from "./owner-action-schema.ts";
 import { z } from "zod";
 import { blockSchema, pointSchema } from "./blocks.ts";
-import { leadStatusSchema, PLAN_STATES, STEP_STATES } from "./core/status.ts";
+import { leadStatusSchema, PLAN_STATES, STEP_STAGES, STEP_STATES } from "./core/status.ts";
 import { PROJECT_RE } from "./core/model.ts";
+import { PROJECT_ORDER_MODES, type ProjectOrderMode } from "./core/project-order.ts";
+export { PROJECT_ORDER_MODES, type ProjectOrderMode };
+import { jobMapDeleteBody, jobMapSetBody, profileDeleteBody, profileSaveBody } from "./core/profiles.ts";
+import { wakeRuleProposalDecisionBody, wakeRuleResetBody, wakeRuleTierBody, wakeRuleWindowBody, URGENCY_TIERS } from "./core/wake-rules.ts";
+import { THREAD_PERMISSION_MODES } from "./core/provider.ts";
+export { jobMapDeleteBody, jobMapSetBody, profileDeleteBody, profileSaveBody, wakeRuleProposalDecisionBody, wakeRuleResetBody, wakeRuleTierBody, wakeRuleWindowBody };
 
 export { leadStatusSchema };
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, MAX_IMAGES } from "./core/direct-images.ts";
@@ -23,6 +29,7 @@ const prSchema = z.object({ url: z.string().nullable(), number: z.number().nulla
 export const cardSchema = z.object({
   id: z.string(),
   rev: z.number(),
+  kind: z.enum(["question", "plan"]).optional(),
   project: z.string().nullable(),
   asker: z.string(),
   origin: z.string(),
@@ -30,6 +37,7 @@ export const cardSchema = z.object({
   question: z.string(),
   context: z.string(),
   options: z.array(opt),
+  boardReview: z.object({ deliverable: z.string(), rev: z.number() }).optional(),
   statusAsk: z.boolean().optional(),
   allowText: z.boolean(),
   askedAt: z.string(),
@@ -45,6 +53,7 @@ export const cardSchema = z.object({
   scopingDone: z.object({ summary: z.string(), projectMd: z.string() }).nullable().optional(),
   scopeTask: z.string().nullable().optional(),
   revised: z.number().optional(),
+  prSize: z.object({ url: z.string(), line: z.string(), changed: z.string().nullable() }).nullable().optional(),
 });
 export type Card = z.infer<typeof cardSchema>;
 
@@ -169,12 +178,22 @@ export const summaryWaitSchema = z.object({
   unchanged: z.boolean(),
   note: z.string().nullable(),
 });
+export const staleReplyWaitSchema = z.object({
+  id: z.string(),
+  who: z.string(),
+  label: z.string(),
+  since: z.number(),
+  expired: z.boolean(),
+});
+export type StaleReplyWait = z.infer<typeof staleReplyWaitSchema>;
+
 export const projectSummarySchema = z.object({
   motion: z.enum(["held", "nolead", "moving", "waiting", "quiet"]),
   threads: z.object({ working: z.number(), total: z.number() }),
   leadWorking: z.boolean(),
   needsYou: z.object({ count: z.number(), id: z.string().nullable(), title: z.string().nullable(), question: z.string().nullable(), since: z.number().nullable() }),
   waits: z.array(summaryWaitSchema),
+  staleWaits: z.array(staleReplyWaitSchema).optional(),
   blockers: z.array(z.string()),
   statusOutOfDate: z.boolean(),
   done: z.object({ text: z.string(), at: z.number(), kind: z.enum(["deliverable", "merged", "report"]) }).nullable(),
@@ -241,7 +260,7 @@ export const projectsSchema = z.array(
     trail: z.array(z.object({ delivery:z.string().nullable(), steer:z.boolean(), id:z.string(), text:z.string(), at:z.number(), copied:z.boolean(), ackAt:z.number().nullable(), note:z.string().nullable(),
       next:z.object({ kind:z.enum(["status","report"]), at:z.number(), text:z.string() }).nullable() })).optional(),
     direct: directLineSchema.nullish(),
-    prs: z.array(z.object({ number: z.number(), url: z.string(), state: z.string(), checks: z.string().nullable(), review: z.string().nullable(), attention: z.string().nullable() })).optional(),
+    prs: z.array(z.object({ number: z.number(), url: z.string(), state: z.string(), checks: z.string().nullable(), review: z.string().nullable(), attention: z.string().nullable(), seenAt: z.number().optional() })).optional(),
     handedOff: z.array(z.object({ pr: z.string(), owner: z.string(), note: z.string().nullable(), at: z.number(), thread: z.string() })).optional(),
     tasks: z.array(z.object({ id: z.string(), name: z.string(), planner: z.string().nullable() })).optional(),
   }),
@@ -265,6 +284,7 @@ export const agentsSchema = z.array(
     idleAt: z.number().nullable(),
     title: z.string().nullable(),
     lastReport: z.string().nullable(),
+    lastReportAt: z.number().nullable().optional(),
     provider: z.string().nullable(),
     mon: z.string().nullable(),
     form: z.string().nullable(),
@@ -278,14 +298,20 @@ export const agentsSchema = z.array(
     usedTokens: z.number().nullable(),
     contextWindow: z.number().nullable(),
     branch: z.string().nullable(),
-    pr: prSchema.extend({ review: z.string().nullable() }).nullable(),
+    pr: prSchema.extend({ review: z.string().nullable(), seenAt: z.number().optional() }).nullable(),
     unread: z.boolean(),
     flags: z.array(z.string()),
     scopeTask: z.object({ id: z.string(), name: z.string() }).nullable().optional(),
+    taskId: z.string().nullable().optional(),
+    sectionId: z.string().nullable().optional(),
+    projectId: z.string().nullable().optional(),
+    stage: z.enum(STEP_STAGES).nullable().optional(),
+    stageAt: z.number().nullable().optional(),
   }),
 );
 const rosterSchema = agentsSchema.element.pick({ threadId: true, address: true, role: true, project: true,
-  priority: true, status: true, mon: true, monType: true, persona: true, level: true, form: true, formDex: true, unread: true }).array();
+  priority: true, status: true, mon: true, monType: true, persona: true, level: true, form: true, formDex: true, unread: true,
+  sectionId: true, projectId: true }).array();
 export type Roster = z.infer<typeof rosterSchema>;
 export type Agents = z.infer<typeof agentsSchema>;
 
@@ -381,7 +407,7 @@ export const deliverableSchema = z.object({
   scope: z.boolean().optional(),
   scopeTask: z.string().optional(),
   folder: z.string().optional(),
-  board: z.object({ id: z.string(), record: z.string().nullable(), flag: z.string().nullable() }).optional(),
+  board: z.object({ id: z.string(), card: z.string().optional(), record: z.string().nullable(), flag: z.string().nullable() }).optional(),
 });
 export type Deliverables = z.infer<typeof deliverableSchema>[];
 export const deliverableRowSchema = deliverableSchema.omit({ revisions: true }).extend({
@@ -464,7 +490,26 @@ export const pathwaysViewSchema = pathwaysSchema.extend({ fetchedAt: z.number().
 export const projectOrderSchema = z.array(z.object({ slug: z.string(), monType: z.string().nullable() }));
 export type ProjectOrder = z.infer<typeof projectOrderSchema>;
 
-export const configSchema = z.object({ ownerName: z.string(), cosTitle: z.string(), linearWorkspace: z.string().optional(), linearTeams: z.array(z.string()).optional(), hiddenTabs: z.array(z.string()).optional(), showBoard: z.boolean().optional(), pageBackground: z.string().optional(), contentWidth: z.string().optional(), shown: z.array(z.string()).optional() });
+export const projectOrderModeSchema = z.enum(PROJECT_ORDER_MODES);
+export const projectOrderPrefSchema = z.object({
+  mode: projectOrderModeSchema,
+  slugs: z.array(z.string()),
+  saved: z.boolean(),
+});
+export type ProjectOrderPref = z.infer<typeof projectOrderPrefSchema>;
+export const projectOrderPreviewsSchema = z.object({
+  needsYou: z.array(z.string()),
+  recent: z.array(z.string()),
+});
+export type ProjectOrderPreviews = z.infer<typeof projectOrderPreviewsSchema>;
+export const projectOrderSetBody = z
+  .object({
+    mode: projectOrderModeSchema,
+    slugs: z.array(z.string().min(1).max(120)).max(500).optional(),
+  })
+  .strict();
+
+export const configSchema = z.object({ ownerName: z.string(), cosTitle: z.string(), linearWorkspace: z.string().optional(), linearTeams: z.array(z.string()).optional(), hiddenTabs: z.array(z.string()).optional(), showBoard: z.boolean().optional(), pageBackground: z.string().optional(), contentWidth: z.string().optional(), shown: z.array(z.string()).optional(), reviewQueueDryRun: z.boolean().optional() });
 export type Config = z.infer<typeof configSchema>;
 
 export const feedMsgSchema = z.object({
@@ -525,7 +570,7 @@ export type Feed = z.infer<typeof feedSchema>;
 export const BOARD_COLUMNS = ["planned", "in_progress", "in_review", "waiting", "blocked", "shipped"] as const;
 export type BoardColumn = (typeof BOARD_COLUMNS)[number];
 export const COLUMN_LABEL: Record<BoardColumn, string> = { planned: "Planned", in_progress: "In progress", in_review: "In review", waiting: "Waiting on you", blocked: "Blocked", shipped: "Shipped" };
-const boardThreadSchema = z.object({ address: z.string(), threadId: z.string(), state: z.enum(["working", "idle", "blocked", "released", "unknown"]), live: z.boolean() });
+const boardThreadSchema = z.object({ address: z.string(), threadId: z.string(), state: z.enum(["working", "idle", "blocked", "released", "unknown"]), live: z.boolean(), stage: z.enum(STEP_STAGES).nullable().optional(), stageAt: z.number().nullable().optional() });
 const boardPrSchema = z.object({
   url: z.string(),
   number: z.number().nullable(),
@@ -539,14 +584,14 @@ const boardPrSchema = z.object({
   source: z.enum(["orchestrator", "github"]),
 });
 const boardDeliverableSchema = z.object({ id: z.string(), title: z.string(), state: z.string(), rev: z.number(), at: z.number(), approvedAt: z.number().nullable() });
-const boardCardSchema = z.object({ id: z.string(), title: z.string(), level: z.string(), state: z.string(), askedAt: z.number().nullable(), ownerWaits: z.boolean(), deferred: z.boolean(), held: z.boolean() });
+const boardCardSchema = z.object({ id: z.string(), title: z.string(), kind: z.enum(["question", "plan"]).optional(), level: z.string(), state: z.string(), askedAt: z.number().nullable(), ownerWaits: z.boolean(), deferred: z.boolean(), held: z.boolean(), scope: z.boolean().optional() });
 const boardAttachmentsSchema = z.object({ threads: z.array(boardThreadSchema), prs: z.array(boardPrSchema), deliverables: z.array(boardDeliverableSchema), cards: z.array(boardCardSchema) });
 export const boardTaskSchema = boardAttachmentsSchema.extend({
   id: z.string(),
   project: z.string(),
   title: z.string(),
   state: z.enum(["open", "shipped", "dropped"]),
-  step: z.object({ n: z.number(), state: z.enum(STEP_STATES) }).nullable(),
+  step: z.object({ n: z.number(), state: z.enum(STEP_STATES), stage: z.enum(STEP_STAGES).optional(), stageAt: z.number().optional() }).nullable(),
   column: z.enum(BOARD_COLUMNS),
   derived: z.enum(BOARD_COLUMNS),
   since: z.number().nullable(),
@@ -588,16 +633,7 @@ export const boardSinceSchema = z.object({
 });
 export type BoardSince = z.infer<typeof boardSinceSchema>;
 
-const shippedCursor = z.object({ at: z.number().nullable(), id: z.string().max(80) });
-export const boardShippedSchema = z.object({
-  now: z.number(),
-  since: z.number(),
-  count: z.number(),
-  allTime: z.number(),
-  projects: z.array(z.object({ slug: z.string(), since: z.number(), allTime: z.number() })),
-  chartFrom: z.number().nullable(),
-  days: z.array(z.object({ at: z.number(), n: z.number().nullable() })),
-  tasks: z.array(
+export const boardShippedSchema = z.array(
     z.object({
       id: z.string(),
       project: z.string(),
@@ -606,9 +642,7 @@ export const boardShippedSchema = z.object({
       prs: z.array(z.object({ url: z.string(), number: z.number().nullable(), state: z.string().nullable() })),
       deliverables: z.array(z.object({ id: z.string(), title: z.string(), state: z.string() })),
     }),
-  ),
-  next: shippedCursor.nullable(),
-});
+);
 export type BoardShipped = z.infer<typeof boardShippedSchema>;
 
 export const WHATS_LEFT_WAITS = ["owner", "thread", "ci", "qa", "review", "declared", "unknown"] as const;
@@ -650,6 +684,112 @@ export const viewPrefBody = z.union([
 ]);
 export type ViewPrefBody = z.infer<typeof viewPrefBody>;
 
+export const agentProfileSchema = z.object({
+  name: z.string(),
+  provider: z.string(),
+  model: z.string(),
+  reasoning: z.string().nullable(),
+  permissionMode: z.enum(THREAD_PERMISSION_MODES).nullable(),
+  cachePolicy: z.string().nullable(),
+  readOnly: z.boolean(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  updatedBy: z.string(),
+});
+export const jobMappingSchema = z.object({
+  job: z.string(),
+  profile: z.string(),
+  updatedAt: z.number(),
+  updatedBy: z.string(),
+});
+export const profileHistorySchema = z.object({
+  seq: z.number(),
+  kind: z.enum(["profile", "mapping"]),
+  action: z.enum(["set", "delete"]),
+  name: z.string(),
+  prev: z.unknown(),
+  next: z.unknown(),
+  by: z.string(),
+  at: z.number(),
+});
+export const profilesViewSchema = z.object({
+  profiles: z.array(agentProfileSchema),
+  mappings: z.array(jobMappingSchema),
+  history: z.array(profileHistorySchema),
+});
+export type ProfilesViewData = z.infer<typeof profilesViewSchema>;
+
+export const profileCatalogModelSchema = z.object({
+  id: z.string(),
+  model: z.string(),
+  displayName: z.string(),
+  isDefault: z.boolean(),
+  reasoningDiscovery: z.enum(["known", "unknown"]),
+  defaultReasoningEffort: z.string(),
+  supportedReasoningEfforts: z.array(z.string()),
+  cachePolicyOption: z.object({ id: z.string(), label: z.string(), values: z.array(z.string()) }).nullable(),
+  readOnlySupported: z.boolean(),
+});
+export const profileCatalogProviderSchema = z.object({
+  id: z.string(),
+  displayName: z.string(),
+  available: z.boolean(),
+  permissionModes: z.array(z.enum(THREAD_PERMISSION_MODES)),
+  models: z.array(profileCatalogModelSchema),
+  error: z.string().nullable(),
+});
+export const profileCatalogSchema = z.object({
+  providers: z.array(profileCatalogProviderSchema),
+  permissionCeiling: z.enum(THREAD_PERMISSION_MODES).nullable(),
+});
+export type ProfileCatalog = z.infer<typeof profileCatalogSchema>;
+
+export const wakeRuleKindSpecSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string(),
+  defaultTier: z.enum(URGENCY_TIERS),
+});
+export const fixedWakeKindSpecSchema = z.object({
+  id: z.string(),
+  label: z.string(),
+  description: z.string(),
+});
+export const wakeRuleHistorySchema = z.object({
+  seq: z.number(),
+  action: z.enum(["set_tier", "set_window", "reset", "propose", "apply_proposal", "dismiss_proposal"]),
+  target: z.string(),
+  prev: z.unknown(),
+  next: z.unknown(),
+  note: z.string().nullable(),
+  by: z.string(),
+  at: z.number(),
+});
+export const wakeRuleProposalSchema = z.object({
+  id: z.string(),
+  target: z.string(),
+  proposedValue: z.string(),
+  reason: z.string(),
+  by: z.string(),
+  state: z.enum(["open", "applied", "dismissed"]),
+  createdAt: z.number(),
+  decidedAt: z.number().nullable(),
+  decidedBy: z.string().nullable(),
+});
+export const wakeRulesViewSchema = z.object({
+  rules: z.object({
+    lowWindowMinutes: z.number().int(),
+    tiers: z.record(z.string(), z.enum(URGENCY_TIERS)),
+    updatedAt: z.number().nullable(),
+    updatedBy: z.string().nullable(),
+  }),
+  configurable: z.array(wakeRuleKindSpecSchema),
+  alwaysHigh: z.array(fixedWakeKindSpecSchema),
+  proposals: z.array(wakeRuleProposalSchema),
+  history: z.array(wakeRuleHistorySchema),
+});
+export type WakeRulesViewData = z.infer<typeof wakeRulesViewSchema>;
+
 export const rpcContract = defineRpcContract({
   config: { input: z.null(), output: configSchema },
   howItWorks: { input: z.null(), output: z.object({ markdown: z.string() }) },
@@ -673,19 +813,23 @@ export const rpcContract = defineRpcContract({
   scope: { input: z.null(), output: scopeSchema },
   pathways: { input: z.object({ slug: z.string().min(1).max(40), refresh: z.boolean().optional() }).strict(), output: pathwaysViewSchema },
   projectOrder: { input: z.null(), output: projectOrderSchema },
+  projectOrderPref: { input: z.null(), output: projectOrderPrefSchema },
+  projectOrderPreviews: { input: z.null(), output: projectOrderPreviewsSchema },
   directHistory: { input: z.object({ slug: z.string().min(1).max(40), before: z.number().nullable().optional(), limit: z.number().int().min(1).max(100).optional() }).strict(), output: z.object({ messages: z.array(directMessageSchema), more: z.boolean() }) },
   feed: { input: z.object({ cursor: z.string().max(200).nullable(), filter: z.enum(FEED_FILTERS) }).strict(), output: feedSchema },
   cosLine: { input: z.object({ before: z.number().nullable() }).strict(), output: z.object({ entries: z.array(z.object({ kind: z.enum(["owner", "cos", "hidden"]), msg: feedMsgSchema.nullable(), re: z.string().nullable(), hidden: z.number() })), more: z.boolean() }) },
   workBoard: { input: z.object({ since: z.number().nullable().optional(), project: z.string().min(1).max(40).nullable().optional() }).strict(), output: workBoardSchema },
   boardSince: { input: z.object({ since: z.number().nullable(), project: z.string().min(1).max(40).nullable().optional() }).strict(), output: boardSinceSchema },
   boardShipped: {
-    input: z.object({ since: z.number().int().min(0).nullable(), project: z.string().min(1).max(40).nullable().optional(), zone: z.string().max(64), before: shippedCursor.nullable().optional(), limit: z.number().int().min(1).max(200).optional() }).strict(),
+    input: z.object({ project: z.string().min(1).max(40) }).strict(),
     output: boardShippedSchema,
   },
   viewPrefs: { input: z.null(), output: viewPrefsSchema },
   whatsLeft: { input: z.object({ projects: focusSlugs }).strict(), output: whatsLeftSchema },
-  feedLeftOut: { input: z.object({ since: z.number() }).strict(), output: z.number() },
   feedThread: { input: z.object({ about: z.string().min(1).max(400), before: z.number().nullable() }).strict(), output: z.object({ messages: z.array(feedMsgSchema), more: z.boolean(), now: z.number(), turnsAt: z.number().nullable() }) },
+  profiles: { input: z.null(), output: profilesViewSchema },
+  profileCatalog: { input: z.null(), output: profileCatalogSchema },
+  wakeRules: { input: z.null(), output: wakeRulesViewSchema },
 });
 
 export const secretBody = z.object({ id: z.string(), rev: z.number().int(), value: z.string().min(1).max(4000), via: z.enum(["desktop", "phone"]) }).strict();
@@ -757,6 +901,7 @@ export const WRITES = {
   resend: "/resend",
   priority: "/projects/priority",
   hold: "/projects/hold",
+  projectOrder: "/projects/order",
   directMessage: "/projects/message",
   directImage: "/projects/message/image",
   cosImage: "/cos/message/image",
@@ -786,4 +931,12 @@ export const WRITES = {
   boardMove: "/board/move",
   viewPref: "/view-pref",
   whatsLeftShown: "/whats-left-shown",
+  profileSave: "/profiles/save",
+  profileDelete: "/profiles/delete",
+  jobMapSet: "/profiles/job-set",
+  jobMapDelete: "/profiles/job-delete",
+  wakeRuleTier: "/wake-rules/tier",
+  wakeRuleWindow: "/wake-rules/window",
+  wakeRuleProposal: "/wake-rules/proposal",
+  wakeRuleReset: "/wake-rules/reset",
 } as const;

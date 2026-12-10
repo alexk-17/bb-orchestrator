@@ -17,6 +17,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { useBbNavigate, useRpc, type PluginNavPanelProps } from "@get-bb/plugin-sdk/app";
 
 import type { rpcContract, UsageState } from "../server";
+import type { AntigravityState } from "../lib/antigravity";
 // Types only, and it has to stay that way: usage-scan.ts reads the file system
 // and imports node: modules, so one runtime binding taken from it would drag the
 // whole scanner into the browser bundle.
@@ -33,6 +34,7 @@ import type {
 import {
   PANEL_PATH,
   SHORT_LABEL,
+  ageText,
   hasFigures,
   labelKey,
   percentOf,
@@ -66,7 +68,9 @@ import {
   windowDisclaimer,
   type AttributionGroup,
 } from "../lib/insight-text";
-import { Caption, Card, Cell, Empty, Meter, Percent, Stat, Table, toneOf } from "./ui";
+import { Caption, Card, Cell, Empty, Meter, Percent, Stat, Table, toneOf, type Tone } from "./ui";
+import { Progress } from "./ui/progress";
+import { Separator } from "./ui/separator";
 import { UsageChart } from "./UsageChart";
 
 /**
@@ -105,6 +109,7 @@ export function UsagePage({ subPath }: PluginNavPanelProps): ReactNode {
   // the effect below from restarting on every one of them.
   const rpcRef = useRef(rpc);
   rpcRef.current = rpc;
+  const freshAgRef = useRef<{ nonce: number; state: AntigravityState } | null>(null);
 
   useEffect(() => {
     let alive = true;
@@ -116,8 +121,16 @@ export function UsagePage({ subPath }: PluginNavPanelProps): ReactNode {
           rpcRef.current.call("state", null),
         ]);
         if (!alive) return;
+        const freshAg = freshAgRef.current;
+        if (state.antigravity.status !== "loading") freshAgRef.current = null;
+        const mergedState =
+          state.antigravity.status === "loading" &&
+          freshAg?.nonce === nonce &&
+          freshAg.state.status !== "off"
+            ? { ...state, antigravity: freshAg.state }
+            : state;
         setSummary(next);
-        setLimits(state);
+        setLimits(mergedState);
         setError(null);
         // A cold scan is still finding calls, so the figures below keep moving:
         // come back in a couple of seconds instead of a minute.
@@ -134,6 +147,21 @@ export function UsagePage({ subPath }: PluginNavPanelProps): ReactNode {
       window.clearTimeout(timer);
     };
   }, [period, nonce]);
+
+  useEffect(() => {
+    let alive = true;
+    void rpcRef.current
+      .call("refreshAntigravity", null)
+      .then((antigravity) => {
+        if (!alive || antigravity.status === "off") return;
+        freshAgRef.current = { nonce, state: antigravity };
+        setLimits((prev) => (prev ? { ...prev, antigravity } : prev));
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [nonce]);
 
   const toPeriod = useCallback(
     (next: Period) => navigate.toPluginPanel(PANEL_PATH, { subPath: next }),
@@ -180,6 +208,7 @@ export function UsagePage({ subPath }: PluginNavPanelProps): ReactNode {
         )}
 
         <LimitsCard state={limits} />
+        <AntigravityCard antigravity={limits?.antigravity ?? null} />
 
         {summary === null ? (
           <Card>
@@ -283,6 +312,79 @@ function LimitsCard({ state }: { state: UsageState | null }): ReactNode {
               <span title={staleLine(state).title ?? undefined}>{staleLine(state).text}</span>
             </Caption>
           )}
+        </>
+      )}
+    </Card>
+  );
+}
+
+const PROGRESS_TONE: Record<Tone, string> = {
+  normal: "bg-foreground/55",
+  warn: "bg-amber-500",
+  danger: "bg-destructive",
+};
+
+function AntigravityCard({ antigravity }: { antigravity: AntigravityState | null }): ReactNode {
+  if (!antigravity || antigravity.status === "off") return null;
+  const groups =
+    antigravity.status === "ok"
+      ? antigravity.groups
+      : antigravity.status === "unavailable"
+        ? antigravity.snapshot?.groups ?? null
+        : null;
+  const staleAt =
+    antigravity.status === "unavailable" && antigravity.snapshot
+      ? antigravity.snapshot.readAt
+      : null;
+  const staleAge = staleAt ? ageText(staleAt) : "";
+  return (
+    <Card title="Antigravity">
+      {!groups ? (
+        <Empty>{antigravity.status === "loading" ? "Loading…" : "Unavailable"}</Empty>
+      ) : (
+        <>
+          <div className="space-y-3">
+            {groups.map((group, index) => (
+              <div key={group.name} className="space-y-2">
+                {index > 0 ? <Separator decorative={false} /> : null}
+                <div className="text-xs font-medium text-muted-foreground">{group.name}</div>
+                <div className="space-y-2">
+                  {group.windows.map((limit) => {
+                    const percent = percentOf(limit);
+                    const tone = toneOf(percent);
+                    const rounded = Math.round(percent ?? 0);
+                    return (
+                      <div key={limit.label} className="flex items-center gap-3">
+                        <span
+                          className="w-24 flex-none truncate text-sm text-foreground"
+                          title={limit.label}
+                        >
+                          {SHORT_LABEL[labelKey(limit.label)] ?? limit.label}
+                        </span>
+                        <Progress
+                          value={percent ?? 0}
+                          aria-label={`Antigravity · ${group.name}, ${limit.label}: ${rounded}% used`}
+                          className="h-1.5 min-w-0 flex-1 bg-foreground/10"
+                          indicatorClassName={PROGRESS_TONE[tone]}
+                        />
+                        <span className="w-10 flex-none text-right text-sm">
+                          <Percent value={`${rounded}%`} tone={tone} />
+                        </span>
+                        <span className="w-36 flex-none truncate text-right text-xs text-muted-foreground">
+                          {resetText(limit.resetsAt)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ))}
+          </div>
+          {staleAt ? (
+            <div className="mt-2" title={new Date(staleAt).toLocaleString()}>
+              <Caption>{staleAge ? `${staleAge} · refresh failed` : "Refresh failed"}</Caption>
+            </div>
+          ) : null}
         </>
       )}
     </Card>

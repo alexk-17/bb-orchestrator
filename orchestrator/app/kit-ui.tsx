@@ -20,6 +20,7 @@ export const kitCss = /* css */ `
   --k-warn: var(--warning-text);
 }
 [data-orch] .k-i { width: 12px; height: 12px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+[data-orch] .k-chipbtn .k-i { width: 14px; height: 14px; }
 [data-orch] .k-age { display: inline-flex; align-items: center; justify-content: flex-end; gap: 4px; min-width: 48px; font-size: 12px; line-height: 16px; color: var(--orch-muted); white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
 [data-orch] .k-age[data-old="true"] { color: var(--k-warn); }
 [data-orch] .k-meter { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; line-height: 16px; color: var(--orch-muted); white-space: nowrap; flex: none; font-variant-numeric: tabular-nums; }
@@ -92,7 +93,7 @@ const CHIP: Record<Tone, { variant: "default" | "destructive" | "outline"; icon:
 export function Chip({ spec, title, ...data }: { spec: ChipSpec; title?: string; [d: `data-${string}`]: string | undefined }) {
   const c = CHIP[spec.tone];
   return (
-    <Badge variant={c.variant} className="k-chip h-5" title={title} {...data} data-tone={spec.tone}>
+    <Badge variant={c.variant} className="k-chip" title={title} {...data} data-tone={spec.tone}>
       <span className={cn("inline-flex", c.icon)}>
         <Icon name={spec.icon} />
       </span>

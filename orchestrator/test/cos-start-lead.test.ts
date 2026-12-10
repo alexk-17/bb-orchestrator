@@ -505,7 +505,7 @@ test("batchInbox on: quiet INFO, snapshot ack and non-steering wake", async () =
   assert.equal((await s.call("orch_send", {to:"lead:demo",text:"quiet",severity:"INFO"}, "T-cos")).ok,true);
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(s.sends.length,0);
-  await s.call("orch_send", {to:"lead:demo",text:"action",ref:"proof-ref"}, "T-cos");
+  await s.call("orch_send", {to:"lead:demo",text:"action",ref:"proof-ref",severity:"ACTION"}, "T-cos");
   s.db.prepare("UPDATE inbox_wakes SET due_at=0").run();
   const digest = JSON.parse((await s.call("orch_inbox", {}, "T-lead")).text);
   await new Promise(resolve => setImmediate(resolve));

@@ -3,7 +3,7 @@
 // or a Table for label and value pairs. A row's mark is a small tinted square and a status is a Badge, both in the kind
 // colours of palette.ts. The diagram keeps its own geometry (a plan exception); only its frame and colours changed.
 import { styleHref } from "./style-href.ts";
-import type { CSSProperties, ReactNode } from "react";
+import { createContext, useContext, type CSSProperties, type ReactNode } from "react";
 import { BarChart3, CheckCheck, CircleCheck, GitPullRequest, Minus, PencilLine, Search, Check, Workflow, X } from "lucide-react";
 import type { Block, Point } from "../blocks.ts";
 import { BOX_W, BOX_W_MAX, layout } from "./diagram-layout.ts";
@@ -48,9 +48,25 @@ function Status({ tone, children }: { tone: Tone; children: string }) {
   );
 }
 
+/** Set only by a phone's step and project screens; desktop never draws flat. */
+export const FlatBlocks = createContext(false);
+
 /** A block's Card: the heading row, then the rows under a hairline. */
+function FlatPanel({ kind, title, note, children }: { kind: keyof typeof ICONS; title: string; note?: ReactNode; children: ReactNode }) {
+  return (
+    <section role="region" aria-label={title} data-block={kind} className="min-w-0">
+      <h3 className="m-0 flex flex-wrap items-center gap-x-2 gap-y-1 px-4 pt-3.5 pb-1.5 text-xs font-semibold text-muted-foreground">
+        <span className="min-w-0 [overflow-wrap:anywhere]">{title}</span>
+        {note ? <span className="inline-flex flex-wrap items-center gap-1.5 font-normal">{note}</span> : null}
+      </h3>
+      <div className="divide-y border-y">{children}</div>
+    </section>
+  );
+}
+
 function Panel({ kind, title, note, children }: { kind: keyof typeof ICONS; title: string; note?: ReactNode; children: ReactNode }) {
   const Icon = ICONS[kind];
+  if (useContext(FlatBlocks)) return <FlatPanel kind={kind} title={title} note={note}>{children}</FlatPanel>;
   return (
     <Card role="region" aria-label={title} data-block={kind} className="gap-0 overflow-hidden py-0">
       {/* a note that doesn't fit beside the title takes its own row (2026-11-21: a diagram's legend ran past a phone's card) */}
@@ -80,6 +96,15 @@ function Row({ lead, text, sub, end, data }: { lead?: ReactNode; text: ReactNode
 
 /** Label and value pairs: a Table. */
 function Pairs({ rows }: { rows: { key: string | number; label: string; value: ReactNode; data?: Record<string, string> }[] }) {
+  if (useContext(FlatBlocks))
+    return rows.map((r) => (
+      <Item key={r.key} size="sm" className="min-h-11 flex-nowrap rounded-none px-4 py-2.5" {...r.data}>
+        <ItemContent className="min-w-0 gap-0.5">
+          <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{r.label}</span>
+          <span className="text-sm [overflow-wrap:anywhere]">{r.value}</span>
+        </ItemContent>
+      </Item>
+    ));
   return (
     <Table>
       <TableBody>

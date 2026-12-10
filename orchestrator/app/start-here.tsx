@@ -29,7 +29,7 @@ export function StartHere({ agents, projects, phone, onChat, onProjects, onGuide
   const start = (role: "cos" | "steward") => {
     void write(WRITES.roleStart, { role }, { kind: "other", where: `role:${role}`, after: refetchAll });
   };
-  const size = phone ? "lg" : "sm";
+  const size = phone ? "default" : "sm";
   const actions = {
     "start-cos": <Button size={size} data-start-cos="" disabled={!agents || gate.lock !== null} onClick={() => start("cos")}><Play />Start CoS</Button>,
     "start-steward": <Button size={size} variant="outline" data-start-steward="" disabled={!agents || gate.lock !== null} onClick={() => start("steward")}><Play />Start Steward</Button>,

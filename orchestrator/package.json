@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-orchestrator",
-  "version": "1.45.52",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "description": "Orchestration for bb: roles, decisions, mail and the Steward, in one plugin.",
@@ -25,9 +25,11 @@
     ]
   },
   "scripts": {
-    "test": "node --test --disable-warning=ExperimentalWarning test/*.test.ts cloud/test/*.test.ts gameboy/test/*.test.ts multiplayer/test/*.test.ts",
+    "test": "node --test --test-timeout=600000 --disable-warning=ExperimentalWarning test/*.test.ts cloud/test/*.test.ts gameboy/test/*.test.ts multiplayer/test/*.test.ts",
+    "bench:inbox": "node --disable-warning=ExperimentalWarning core/inbox-replay.ts",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build": "bb plugin build"
+    "build": "bb plugin build",
+    "check:layout": "bb plugin build && node --disable-warning=ExperimentalWarning layout-check.ts"
   },
   "dependencies": {
     "@get-bb/plugin-sdk": "0.6.132",

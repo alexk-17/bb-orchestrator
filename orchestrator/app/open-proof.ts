@@ -1,9 +1,4 @@
-// Every proof item opens inside bb (2026-11-16: "make sure any links open it up as a pane within BB"): a file on a host
-// (image, video, text, doc) in bb's file preview pane, a URL (a PR, a claude.ai link) through bb's link handling, which is
-// the in-app browser pane on desktop (bb's "open links in app browser" preference, on by default) and the system browser
-// where bb has no browser pane (web, phone). One helper for every kind, so no card decides on its own.
 import type { BbNavigate } from "@get-bb/plugin-sdk/app";
-import { requestDeliverable } from "./reveal.ts";
 
 /**
  * What a proof item, an output, a PR link or a reference in the command center's text (refs.ts) carries that says where
@@ -27,9 +22,9 @@ export function openInBb(nav: Nav, o: Openable): boolean {
     return true;
   }
   if (o.panel && nav.toPluginPanel) {
-    nav.toPluginPanel(PANEL_PATH, { subPath: o.panel.subPath });
-    if (o.panel.deliverable) requestDeliverable(o.panel.deliverable); // its folder opens first (reveal.ts)
-    if (o.panel.selector) reveal(o.panel.selector);
+    const { subPath, deliverable } = o.panel;
+    nav.toPluginPanel(PANEL_PATH, { subPath: subPath === "deliverables" && deliverable ? `deliverables/${encodeURIComponent(deliverable)}` : subPath });
+    if (!deliverable && o.panel.selector) reveal(o.panel.selector);
     return true;
   }
   return !!o.url && HTTP.test(o.url) && nav.openUrl(o.url);

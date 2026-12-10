@@ -2,7 +2,7 @@
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode, type RefObject } from "react";
 import { ChevronDown, ChevronLeft, ChevronRight, Columns2, GripVertical, Rows2, X } from "lucide-react";
 import { capped } from "../core/content-width.ts";
-import { gripsAt, minSize, panes, type Edge, type Layout, type Node, type Pane } from "./layout.ts";
+import { gripsAt, minSize, panes, shapeKey, type Edge, type Layout, type Node, type Pane } from "./layout.ts";
 import { dragFrom } from "./drag.ts";
 import { Card } from "./ui/card.tsx";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "./ui/resizable.tsx";
@@ -12,6 +12,7 @@ import { PaneContext } from "./key-state.ts";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { Button } from "./ui/button.tsx";
 import { Btn, cx } from "./ui.tsx";
+import { isEditableTarget } from "./two-pane-model.ts";
 
 /** A view that lays out its own scroll regions opts in through usePaneFits, and its pane then scrolls nothing itself. */
 const PaneFits = createContext<(delta: 1 | -1) => void>(() => {});
@@ -76,7 +77,7 @@ type Props = {
   solo: boolean;
   /** A pane header's title: where the pane is */
   title: (route: Route) => string;
-  render: (pane: { id: string; route: Route; width: number }) => ReactNode;
+  render: (pane: { id: string; route: Route; width: number; height?: number; editing?: boolean }) => ReactNode;
   /** Views that fill the pane themselves (the chat): no padding, no page scroll */
   fill: (view: string) => boolean;
   /** Views that use the pane's whole width (Projects, layout B: the list beside the project), not the reading column */
@@ -133,7 +134,8 @@ export function PaneLayout(p: Props) {
     }
   }, []);
   // when the tree changes it may move a slot without resizing it; sizes alone come through the ResizeObserver, so a commit
-  // that changes no tree (the picker opening) forces no layout here
+  // that changes no tree (the picker opening, a pane's route) forces no layout here
+  const shape = shapeKey(p.layout.root);
   useLayoutEffect(() => {
     const s = p.settle?.current;
     const from = new Map((s?.kind === "move" ? s.ids : []).map((id) => [id, els.current.get(id)?.style] as const).map(([id, st]) => [id, { l: parseFloat(st?.left ?? ""), t: parseFloat(st?.top ?? "") }]));
@@ -165,7 +167,7 @@ export function PaneLayout(p: Props) {
     b.querySelectorAll("[data-pane-slot]").forEach((s) => ro.current!.observe(s));
     // the panels settle their sizes in a render of their own after this effect; follow them before the frame, not a frame late
     queueMicrotask(place);
-  }, [p.layout.root, p.solo, p.solo ? p.layout.focus : null, place]);
+  }, [shape, p.solo, p.solo ? p.layout.focus : null, place]);
   useEffect(() => () => ro.current?.disconnect(), []);
   // the library's own cursor is a page-wide rule that restyles every element on each change; this layer holds it instead
   useEffect(() => {
@@ -344,12 +346,16 @@ function PaneAction({ label, icon, ...p }: { label: string; icon: ReactNode; onC
 
 function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onSplit, onView, pending, overlay, onCancelPending, solo, focused, many, hold, grip }: Props & { pane: Pane; focused: boolean; many: boolean; hold: (id: string, el: HTMLElement | null) => void; grip: (e: ReactPointerEvent) => void }) {
   const ref = useRef<HTMLElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const viewTip = useTip();
-  const measured = useWidth(ref);
-  // a hidden pane (a phone draws only the focused one) keeps the width it had, so its layout stays as it was
-  const last = useRef(0);
-  if (measured > 0) last.current = measured;
-  const width = last.current;
+  const measured = useSize(bodyRef);
+  // a hidden pane (a phone draws only the focused one) keeps the size it had, so its layout stays as it was
+  const last = useRef({ w: 0, h: 0 });
+  if (measured.w > 0) last.current = measured;
+  const { w: width, h: height } = last.current;
+  const [editing, setEditing] = useState(false);
+  const blurTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (blurTimer.current) clearTimeout(blurTimer.current); }, []);
   const setRef = useCallback((el: HTMLElement | null) => {
     ref.current = el;
     hold(pane.id, el);
@@ -366,7 +372,7 @@ function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onS
   const addFits = useCallback((d: 1 | -1) => setAsks((n) => n + d), []);
   const fits = asks > 0;
   const over = overlay?.paneId === pane.id ? overlay.node : null;
-  const body = waiting ? null : render({ id: pane.id, route: pane.route, width });
+  const body = waiting ? null : render({ id: pane.id, route: pane.route, width, height, editing });
   return (
     <section
       ref={setRef}
@@ -379,7 +385,23 @@ function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onS
       onPointerDownCapture={(e) => {
         if (!(e.target as Element).closest("[data-pane-header]")) take();
       }}
-      onFocusCapture={take}
+      onFocusCapture={(e) => {
+        take();
+        if (isEditableTarget(e.target)) {
+          if (blurTimer.current) { clearTimeout(blurTimer.current); blurTimer.current = null; }
+          setEditing(true);
+        }
+      }}
+      onBlurCapture={(e) => {
+        if (!isEditableTarget(e.target)) return;
+        if (isEditableTarget(e.relatedTarget) && e.relatedTarget instanceof Element && ref.current?.contains(e.relatedTarget)) return;
+        if (blurTimer.current) clearTimeout(blurTimer.current);
+        blurTimer.current = setTimeout(() => {
+          blurTimer.current = null;
+          const active = typeof document !== "undefined" ? document.activeElement : null;
+          if (!active || !ref.current?.contains(active) || !isEditableTarget(active)) setEditing(false);
+        }, 350);
+      }}
     >
       {/* two panes: each names where it is and can close; the focused one has the cue the Sidebar acts on. One pane draws no header */}
       {many ? (
@@ -424,7 +446,7 @@ function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onS
                 type="button"
                 variant="outline"
                 size="sm"
-                className={cx("h-7 min-w-[72px] shrink justify-start gap-1.5 px-2 font-normal", focused ? "text-foreground" : "text-muted-foreground")}
+                className={cx("min-w-[72px] shrink justify-start px-2 font-normal", focused ? "text-foreground" : "text-muted-foreground")}
                 aria-label={`Change view, now ${title(pane.route)}`}
                 aria-haspopup="dialog"
                 aria-expanded={!!over}
@@ -446,7 +468,7 @@ function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onS
           )}
         </header>
       ) : null}
-      <div className={cx("relative flex min-h-0 flex-1 flex-col", waiting && "bg-muted")} data-pane-body="">
+      <div ref={bodyRef} className={cx("relative flex min-h-0 flex-1 flex-col", waiting && "bg-muted")} data-pane-body="">
         {waiting ? null : (
           <PaneContext.Provider value={pane.id}>
           <PaneShown.Provider value={!solo || focused}>
@@ -455,7 +477,7 @@ function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onS
               <div className="flex min-h-0 flex-1 flex-col pt-2">{body}</div>
             ) : (
               <div className="orch-pane__scroll min-h-0 flex-1 overflow-y-auto" data-fits={fits || undefined}>
-                <div className={cx(column, "pb-8", many ? "px-3 pt-3" : "px-4 pt-4")} style={columnStyle}>{body}</div>
+                <div className={cx(column, "pb-8", many ? "px-3 pt-3 [--orch-pane-pad:0.75rem]" : "px-4 pt-4 [--orch-pane-pad:1rem]")} style={columnStyle}>{body}</div>
               </div>
             )}
           </PaneFits.Provider>

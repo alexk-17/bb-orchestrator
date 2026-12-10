@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { experimental_useRpcQuery, useRealtime } from "@get-bb/plugin-sdk/app";
+import { useRealtime } from "@get-bb/plugin-sdk/app";
+import { useDetailQuery } from "./detail-query.ts";
 import { ChevronDown, Info } from "lucide-react";
-import { WRITES, rpcContract, type BoardColumn, type BoardSince as Strip } from "../contract.ts";
+import { CHANGED_CHANNEL, WRITES, rpcContract, type BoardColumn, type BoardSince as Strip } from "../contract.ts";
 import { fileThemText, parseChoice, sinceOf, SINCE_MAX_MS, typedSince, WEEKDAY, type SinceChoice, type SinceMove, type SincePick } from "../core/since.ts";
 import { KIND_TONES, css } from "./palette.ts";
 import { styleHref } from "./style-href.ts";
 import { pillsOf, type Pill } from "./since-pills.ts";
 import type { BoardShown } from "./work-board.tsx";
 import { touches } from "../change-notice.ts";
-import { useChangeNotice } from "./change-listener.ts";
+import { useBoardRefresh } from "./change-listener.ts";
 import { storage } from "./column-widths.ts";
 import { write } from "./store.ts";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.tsx";
 import { Input } from "./ui/input.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { cx } from "./ui.tsx";
 
@@ -97,9 +99,9 @@ export function MovedChip({ move, now }: { move: SinceMove | undefined; now: num
   const text = move.isNew ? "new" : move.to === "shipped" ? `shipped ${day}` : `moved ${day}`;
   const path = `${move.from ? COLUMN_NAMES[move.from] : "New"} → ${COLUMN_NAMES[move.to]}, ${shortWhen(move.at, now)}`;
   return (
-    <span data-moved-chip className="inline-flex h-5 items-center rounded-sm bg-primary/10 px-1.5 text-xs font-semibold text-primary" title={path} aria-label={path}>
+    <Badge variant="secondary" data-moved-chip className="bg-primary/10 font-semibold text-primary" title={path} aria-label={path}>
       {text}
-    </span>
+    </Badge>
   );
 }
 
@@ -123,26 +125,12 @@ export function BoardSince({ project, onLens, shown }: { project: string | null;
     return () => clearInterval(t);
   }, []);
   const since = choice.kind === "looked" ? null : sinceOf(choice, now, null);
-  const q = experimental_useRpcQuery({ contract: rpcContract, method: "boardSince", input: { since, project } });
+  const q = useDetailQuery({ contract: rpcContract, method: "boardSince", input: { since, project } });
   const data: Strip | undefined = q.data;
-  const refetch = useRef(q.refetch);
-  refetch.current = q.refetch;
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const soon = useCallback(() => {
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => {
-      if (typeof document === "undefined" || document.visibilityState !== "hidden") void refetch.current();
-    }, REFETCH_MS);
-  }, []);
+  const soon = useBoardRefresh(q.refetch, REFETCH_MS);
   const typed = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(
-    () => () => {
-      clearTimeout(timer.current);
-      clearTimeout(typed.current);
-    },
-    [],
-  );
-  useChangeNotice(useCallback((n: unknown) => void (touches(n, "boardSince") && soon()), [soon]));
+  useEffect(() => () => clearTimeout(typed.current), []);
+  useRealtime(CHANGED_CHANNEL, useCallback((n: unknown) => { if (touches(n, "boardSince")) soon(); }, [soon]));
   useRealtime(SINCE_CHANNEL, soon);
 
   useEffect(() => {
@@ -185,10 +173,10 @@ export function BoardSince({ project, onLens, shown }: { project: string | null;
       </style>
       <Popover open={open} onOpenChange={setOpen}>
         <PopoverTrigger asChild>
-          <Button variant="outline" size="sm" data-since-picker className="h-8 gap-1 px-2 font-semibold" aria-haspopup="menu">
+          <Button variant="outline" size="sm" data-since-picker className="font-semibold" aria-haspopup="menu">
             {label}
             {T !== null && <span className="font-normal text-muted-foreground">· {hours(now - T)}</span>}
-            <ChevronDown className="size-3 text-muted-foreground" aria-hidden />
+            <ChevronDown className="size-3.5 text-muted-foreground" aria-hidden />
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" className="w-64 p-1" role="menu">
@@ -219,7 +207,7 @@ export function BoardSince({ project, onLens, shown }: { project: string | null;
           <div className="px-2 pb-1 text-xs text-muted-foreground">Saved per viewer</div>
         </PopoverContent>
       </Popover>
-      <Button variant="ghost" size="sm" role="switch" aria-checked={onlyMoved} data-only-moved onClick={toggleOnly} className="h-8 gap-2 px-1 font-normal hover:bg-transparent">
+      <Button variant="ghost" size="sm" role="switch" aria-checked={onlyMoved} data-only-moved onClick={toggleOnly} className="gap-2 px-1 font-normal hover:bg-transparent">
         <span className={cx("relative inline-block h-4 w-7 shrink-0 rounded-full transition-colors", onlyMoved ? "bg-primary" : "bg-muted-foreground/30")}>
           <span className={cx("absolute top-0.5 left-0 size-3 rounded-full bg-background transition-transform", onlyMoved ? "translate-x-3.5" : "translate-x-0.5")} />
         </span>

@@ -67,6 +67,14 @@ export type FileItem = {
 /** The revision a deliverable shows: its current one, else its last. */
 export const shownRevision = (d: Deliverable) => d.revisions.find((r) => r.rev === d.rev) ?? d.revisions[d.revisions.length - 1];
 
+/** Compact revision label: omitted for single-rev deliverables; names both when showing an earlier rev. */
+export function shownRevLabel(d: Deliverable): string | null {
+  const shown = shownRevision(d)?.rev ?? d.rev;
+  const max = Math.max(d.rev, ...d.revisions.map((r) => r.rev));
+  if (max <= 1) return null;
+  return shown < max ? `showing rev ${shown} of ${max}` : `rev ${shown}`;
+}
+
 const byUpdated = (a: Deliverable, b: Deliverable) => b.updatedAt - a.updatedAt || (a.id < b.id ? 1 : -1);
 const byAt = (a: FileItem, b: FileItem) => b.at - a.at || (a.key < b.key ? 1 : -1);
 const base = (p: string) => p.split("/").filter(Boolean).pop() ?? p;

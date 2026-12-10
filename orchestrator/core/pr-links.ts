@@ -55,6 +55,7 @@ export async function readThreadPrs(engine: Engine, bb: ReadonlyMap<string, PrRe
     let r = readings.get(t.url);
     if (r === undefined) {
       r = await io.read(t.url).catch(() => null);
+      if (signal?.aborted) break;
       readings.set(t.url, r);
       if (r) covered.push(r);
       if (r && r.outcome !== "unavailable") out.read++;

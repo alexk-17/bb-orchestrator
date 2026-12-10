@@ -46,7 +46,7 @@ test("a turn past the threshold gets one steered line naming the count and sende
   const s = setup();
   s.e.setStatus(s.worker.threadId, "active");
   await s.run(60_000);
-  s.e.send(s.lead, s.worker.address, "GO for the deploy", null);
+  s.e.send(s.lead, s.worker.address, "GO for the deploy", null, null, { severity: "ACTION" });
   await s.run(0);
   await s.run(STEER - 60_000 - 1);
   assert.equal(s.nudges().length, 0, "the turn is one millisecond short of the threshold");
@@ -67,17 +67,17 @@ test("a turn past the threshold gets one steered line naming the count and sende
 test("at most one nudge per wake token, also under concurrent flushes; new mail after an ack gets its own", async () => {
   const s = setup();
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.cos, s.lead.address, "one", null);
+  s.e.send(s.cos, s.lead.address, "one", null, null, { severity: "ACTION" });
   await s.run(STEER);
   await Promise.all([s.e.flush(), s.e.flush()]);
   await s.e.batch.nudgesSettled();
-  s.e.send(s.cos, s.lead.address, "two", null);
+  s.e.send(s.cos, s.lead.address, "two", null, null, { severity: "ACTION" });
   await s.run(60_000);
   await s.run(10 * 60_000);
   assert.equal(s.nudges(s.lead.threadId).length, 1, "one per token, however long the turn and however much more mail");
   const r = s.e.batch.read(s.lead);
   s.e.batch.ack(s.lead, r.cursor!);
-  s.e.send(s.cos, s.lead.address, "three", null);
+  s.e.send(s.cos, s.lead.address, "three", null, null, { severity: "ACTION" });
   await s.run(0);
   assert.equal(s.nudges(s.lead.threadId).length, 2, "a new wake token, still mid-turn past the threshold: one more");
   assert.equal(s.nudges(s.lead.threadId)[1]!.text, "[orchestrator] 1 actionable item waiting (cos): call orch_inbox now.");
@@ -85,7 +85,7 @@ test("at most one nudge per wake token, also under concurrent flushes; new mail 
 
 test("a turn its own digest started is not nudged about that digest, and a GO later in the turn still is", async () => {
   const s = setup();
-  s.e.send(s.cos, s.lead.address, "the plan", null);
+  s.e.send(s.cos, s.lead.address, "the plan", null, null, { severity: "ACTION" });
   await s.run(0);
   await s.run(2000);
   assert.equal(s.wakes(s.lead.threadId).length, 1, "the idle lead gets its digest");
@@ -93,7 +93,7 @@ test("a turn its own digest started is not nudged about that digest, and a GO la
   await s.run(STEER);
   await s.run(60_000);
   assert.equal(s.nudges().length, 0, "the turn already holds that mail");
-  s.e.send(s.cos, s.lead.address, "GO", null);
+  s.e.send(s.cos, s.lead.address, "GO", null, null, { severity: "ACTION" });
   await s.run(0);
   assert.equal(s.nudges().length, 1, "the token's one nudge was not spent on the digest");
   assert.equal(s.nudges()[0]!.text, "[orchestrator] 1 actionable item waiting (cos): call orch_inbox now.", "counts only the GO");
@@ -103,7 +103,7 @@ test("a nudge bb queued is the plugin's own: a move never forwards it as mail", 
   const s = setup();
   s.delivery(async (it) => (it.id.startsWith("nudge:") ? { delivery: "queued", queuedMessageId: "q-nudge" } : { delivery: "sent" }));
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.cos, s.lead.address, "GO", null);
+  s.e.send(s.cos, s.lead.address, "GO", null, null, { severity: "ACTION" });
   await s.run(STEER);
   assert.equal(s.nudges().length, 1);
   assert.deepEqual(s.e.batch.queuedOn(s.lead.threadId), ["q-nudge"]);
@@ -112,7 +112,7 @@ test("a nudge bb queued is the plugin's own: a move never forwards it as mail", 
 test("the owner's Resend gives the wake a new token, and with it a new nudge", async () => {
   const s = setup();
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.cos, s.lead.address, "GO", null);
+  s.e.send(s.cos, s.lead.address, "GO", null, null, { severity: "ACTION" });
   await s.run(STEER);
   assert.equal(s.nudges().length, 1);
   s.e.batch.retry(s.lead.address);
@@ -146,7 +146,7 @@ test("INFO from a qualifying sender does not make another sender's ACTION a nudg
   const s = setup();
   s.e.setStatus(s.lead.threadId, "active");
   s.e.send(s.cos, s.lead.address, "FYI", null, null, { severity: "INFO" });
-  s.e.send(s.other, s.lead.address, "a peer lead's ask", null);
+  s.e.send(s.other, s.lead.address, "a peer lead's ask", null, null, { severity: "ACTION" });
   await s.run(STEER);
   await s.run(60_000);
   assert.equal(s.nudges().length, 0);
@@ -155,7 +155,7 @@ test("INFO from a qualifying sender does not make another sender's ACTION a nudg
 test("only mail from the agent's lead, the CoS or the owner counts", async () => {
   const s = setup();
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.other, s.lead.address, "a peer lead's ask", null);
+  s.e.send(s.other, s.lead.address, "a peer lead's ask", null, null, { severity: "ACTION" });
   await s.run(STEER);
   await s.run(60_000);
   assert.equal(s.nudges(s.lead.threadId).length, 0, "another lead is not this lead's lead");
@@ -169,7 +169,7 @@ test("the owner is named by the ownerName setting", async () => {
   const s = setup({ owner: "Sam" });
   s.e.setStatus(s.lead.threadId, "active");
   s.e.ownerMessage("demo", "ship it");
-  s.e.send(s.cos, s.lead.address, "and this", null);
+  s.e.send(s.cos, s.lead.address, "and this", null, null, { severity: "ACTION" });
   await s.run(STEER);
   assert.equal(s.nudges()[0]!.text, "[orchestrator] 2 actionable items waiting (Sam, cos): call orch_inbox now.");
 });
@@ -177,7 +177,7 @@ test("the owner is named by the ownerName setting", async () => {
 test("the idle path is unchanged: after a nudge, idle still brings the full digest at its debounce, gap and token as before", async () => {
   const s = setup({ inboxGapMs: 120_000 });
   s.e.setStatus(s.lead.threadId, "active");
-  const m = s.e.send(s.cos, s.lead.address, "GO", null);
+  const m = s.e.send(s.cos, s.lead.address, "GO", null, null, { severity: "ACTION" });
   await s.run(STEER);
   assert.equal(s.nudges().length, 1);
   const token = s.e.batch.wakes()[0]!.token;
@@ -199,7 +199,7 @@ test("the idle path is unchanged: after a nudge, idle still brings the full dige
 test("a stopped, held-project or fenced agent is never nudged; a held delivery leaves the nudge unspent", async () => {
   const s = setup();
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.cos, s.lead.address, "GO", null);
+  s.e.send(s.cos, s.lead.address, "GO", null, null, { severity: "ACTION" });
   s.e.setHold("demo", true);
   await s.run(STEER);
   assert.equal(s.nudges().length, 0, "held project");
@@ -230,7 +230,7 @@ test("a stopped, held-project or fenced agent is never nudged; a held delivery l
 test("the setting at 0 turns it off", async () => {
   const s = setup({ inboxSteerAfterMs: 0 });
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.cos, s.lead.address, "GO", null);
+  s.e.send(s.cos, s.lead.address, "GO", null, null, { severity: "ACTION" });
   await s.run(STEER);
   await s.run(60 * 60_000);
   assert.equal(s.nudges().length, 0);
@@ -240,7 +240,7 @@ test("the wake timer fires when a turn reaches the threshold, and the nudge is l
   const s = setup();
   s.e.setStatus(s.lead.threadId, "active");
   const activeAt = s.clock.t;
-  s.e.send(s.cos, s.lead.address, "GO", null);
+  s.e.send(s.cos, s.lead.address, "GO", null, null, { severity: "ACTION" });
   await s.run(0);
   await s.run(5000);
   assert.equal(s.e.nextWakeAt(), activeAt + STEER, "the pending wake is past due, so only the threshold can bring the next flush");
@@ -254,8 +254,8 @@ test("the wake timer fires when a turn reaches the threshold, and the nudge is l
 test("a steer bb is slow to take never holds up another agent's idle digest in the same flush", async () => {
   const s = setup();
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.cos, s.lead.address, "GO", null);
-  s.e.send(s.lead, s.other.address, "for the idle lead", null);
+  s.e.send(s.cos, s.lead.address, "GO", null, null, { severity: "ACTION" });
+  s.e.send(s.lead, s.other.address, "for the idle lead", null, null, { severity: "ACTION" });
   await s.run(0);
   s.delivery((it) => (it.id.startsWith("nudge:") ? new Promise<DeliverResult>(() => {}) : Promise.resolve({ delivery: "sent" })));
   s.clock.t += STEER;
@@ -270,8 +270,8 @@ test("a steer bb is slow to take never holds up another agent's idle digest in t
 test("a threshold crossed while a flush waits on a slow delivery is caught in that flush", async () => {
   const s = setup();
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.cos, s.lead.address, "GO", null);
-  s.e.send(s.lead, "cos", "for the idle CoS", null);
+  s.e.send(s.cos, s.lead.address, "GO", null, null, { severity: "ACTION" });
+  s.e.send(s.lead, "cos", "for the idle CoS", null, null, { severity: "ACTION" });
   await s.run(0);
   s.delivery(async (it) => {
     if (it.id.startsWith("wake:")) s.clock.t += STEER;
@@ -285,7 +285,7 @@ test("a threshold crossed while a flush waits on a slow delivery is caught in th
 test("a threshold crossed after a flush looked and before the timer was armed gets one catch-up flush", async () => {
   const s = setup();
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.cos, s.lead.address, "GO", null);
+  s.e.send(s.cos, s.lead.address, "GO", null, null, { severity: "ACTION" });
   await s.run(0);
   s.clock.t += STEER + 5000;
   assert.equal(s.e.nextWakeAt(), s.clock.t + 1, "due already: the timer fires at once instead of never");
@@ -297,7 +297,7 @@ test("a threshold crossed after a flush looked and before the timer was armed ge
 test("just before bb gets it, a nudge is checked again: still mid-turn, unheld, unfenced, mail still waiting", async () => {
   const s = setup();
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.cos, s.lead.address, "GO", null);
+  s.e.send(s.cos, s.lead.address, "GO", null, null, { severity: "ACTION" });
   await s.run(STEER);
   const token = s.e.batch.wakes()[0]!.token;
   assert.equal(s.e.nudgeDue(s.lead.threadId, token), true);
@@ -320,10 +320,10 @@ test("a queued nudge leaves queuedOn once bb dispatches or cancels it, and its l
   let n = 0;
   s.delivery(async (it) => (it.id.startsWith("nudge:") ? { delivery: "queued", queuedMessageId: `q-${++n}` } : { delivery: "sent" }));
   s.e.setStatus(s.lead.threadId, "active");
-  s.e.send(s.cos, s.lead.address, "one", null);
+  s.e.send(s.cos, s.lead.address, "one", null, null, { severity: "ACTION" });
   await s.run(STEER);
   s.e.batch.ack(s.lead, s.e.batch.read(s.lead).cursor!);
-  s.e.send(s.cos, s.lead.address, "two", null);
+  s.e.send(s.cos, s.lead.address, "two", null, null, { severity: "ACTION" });
   await s.run(0);
   assert.deepEqual(s.e.batch.queuedOn(s.lead.threadId).sort(), ["q-1", "q-2"]);
   s.e.batch.dispatched("q-1");

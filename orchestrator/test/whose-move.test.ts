@@ -46,7 +46,7 @@ test("undo within three seconds cancels the tracked message", (t) => {
 test("Show the board restores the original Projects view switcher", async () => {
   const { readFileSync } = await import("node:fs");
   const projects = readFileSync(new URL("../app/projects.tsx", import.meta.url), "utf8");
-  assert.match(projects, /const legacy = showBoard \|\|/);
+  assert.match(projects, /const legacy = !target && \(showBoard \|\|/);
   assert.match(projects, /if \(!legacy\) return q.data \? <MoveProjects/);
   for (const tab of ["list", "board", "left"]) assert.ok(projects.includes(`data-view-pick="${tab}"`));
 });

@@ -55,7 +55,7 @@ export function ReplyHint({ children, detail, ...data }: { children: ReactNode; 
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" variant="ghost" size="xs" className="h-6 gap-1 px-1.5 text-xs font-normal text-muted-foreground" title={detail} {...data}>
+        <Button type="button" variant="ghost" size="xs" className="font-normal text-muted-foreground" title={detail} {...data}>
           {children}
           <Info aria-hidden />
         </Button>

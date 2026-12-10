@@ -1,9 +1,13 @@
+import { matchesAction } from "./action-cache.ts";
+import { useActionDraft } from "./action-draft.ts";
+import { ActionError, Sent } from "./action-feedback.tsx";
+import { useDetailQuery } from "./detail-query.ts";
 // Deliverables (docs/deliverables-plan.md): what leads hand the owner, each with its proof shown inline, newest first. The owner
 // approves one, or requests changes in their own words and the lead re-delivers. Decided and withdrawn ones move to the
 // past list below (past.ts, past-view.tsx), with the outputs that aren't any deliverable's proof under its Files filter. Writes go through the page's one write gate (store.ts): one at a time, every button off while one is in
 // flight, and each write carries the revision the owner is looking at (a newer one is refused, never approved blind).
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Markdown, experimental_useRpcQuery, useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
+import { createContext, type ReactNode, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { Markdown, useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 import { X } from "lucide-react";
 import { capped } from "../core/content-width.ts";
 import { manualSectionOrder, sidebarOrder } from "../core/project-order.ts";
@@ -21,7 +25,7 @@ import { AgentFace } from "./face.tsx";
 import { personaName } from "./faces.ts";
 import { Blocks } from "./blocks.tsx";
 import { lessText, plainSummary } from "./less-text.ts";
-import { GALLERY, Points, SHOT } from "./visual-blocks.tsx";
+import { FlatBlocks, GALLERY, Points, SHOT } from "./visual-blocks.tsx";
 import { prKind } from "./palette.ts";
 import { openInBb } from "./open-proof.ts";
 import { ProofLink } from "./proof-link.tsx";
@@ -30,14 +34,14 @@ import { gate, useGate, write } from "./store.ts";
 import { APPROVE_MS, pressApprove } from "./keys.ts";
 import { keyState, say, emitKeys } from "./key-state.ts";
 import { useViewKeys } from "./key-view.ts";
+import { keyRowData } from "./answer-option.ts";
 import { age } from "./lanes.ts";
-import { useTouchPhone } from "./phone.ts";
+import { useCoarsePointer, useTouchPhone } from "./phone.ts";
 import { Btn, EmptyState, Kind, PageError, ReadState, Who, when } from "./ui.tsx";
 import { FileFull, FoldedOutputs, OpenFolder } from "./files.tsx";
 import { START, deliverablesTab, fold, offBoards, shownDeliverable, shownRevision, type FileItem, type View } from "./past.ts";
 import { FilesAndWithdrawn, OFF_PAGE, PastControls, PastRows, STATE_WORD, type FoldersState } from "./past-view.tsx";
-import { useElementWidth } from "./panes.tsx";
-import { requestDeliverable } from "./reveal.ts";
+import { useElementWidth, usePaneFits } from "./panes.tsx";
 import { useCardRead, useDeliverableIndex } from "./deliverable-prefetch.tsx";
 import { isWide } from "./source.ts";
 import { expand, isPartial } from "./deliverable-data.ts";
@@ -57,6 +61,9 @@ export { inReview, inScope, onDeliverablesTab } from "./kit.ts";
 import { onDeliverablesTab } from "./kit.ts";
 import { useChangeNotice } from "./change-listener.ts";
 import { spaced } from "./fresh-read.ts";
+import { PhoneStep } from "./phone-steps.tsx";
+import { ComposerDock } from "./composer-dock.tsx";
+import { arriveScroll, keepScroll } from "./step-nav.ts";
 
 /** A Markdown proof (a .md or .markdown file) is rendered the way bb renders a chat message, not shown as its source. */
 const isMarkdown = (p: { path?: string | null; caption: string }) => /\.(md|markdown)$/i.test(p.path ?? "");
@@ -178,24 +185,49 @@ export function ProofView({ p }: { p: Proof }) {
  * request. Off while any write runs. The change box is the compact bar (reply-composer.tsx): one bordered field,
  * focused, with a 32 px Cancel (an X) and Send back beside it; in the full card and the phone's closed one.
  */
-function Review({ d, refetchAll, compact = false }: { d: Deliverable; refetchAll: () => void; compact?: boolean }) {
-  const [asking, setAsking] = useState(false);
-  const [text, setText] = useState("");
-  const [next, setNext] = useState("");
+/** Whether the pane still shows this proof, asked at the moment a decision is sent. Outside Delivered a card is its own proof. */
+const ShowsProof = createContext<(id: string) => boolean>(() => true);
+
+function Review({ d, refetchAll, compact = false, onDone }: { d: Deliverable; refetchAll: () => void; compact?: boolean; onDone?: () => void }) {
+  const shows = useContext(ShowsProof);
+  const stale = () => {
+    if (shows(d.id)) return false;
+    say("This proof is no longer the one shown: nothing was sent");
+    return true;
+  };
+  const [asking, setAsking] = useActionDraft(`review:${d.id}@${d.rev}:asking`, false);
+  const [text, setText] = useActionDraft(`review:${d.id}@${d.rev}:text`, "");
+  const [next, setNext] = useActionDraft(`review:${d.id}@${d.rev}:next`, "");
   const busy = gate.lock !== null;
   const action = next.trim();
   const approve = async () => {
+    if (stale()) return;
     const body: z.input<typeof approveBody> = { id: d.id, rev: d.rev, note: null, next: action || null };
-    const out = await write(WRITES.approve, body, { kind: "other", where: d.id, after: refetchAll });
-    if (out?.ok) setNext("");
+    await write(WRITES.approve, body, {
+      kind: "other",
+      where: d.id,
+      project: d.project,
+      after: refetchAll,
+      onSuccess: () => {
+        setNext("");
+        onDone?.();
+      },
+    });
   };
   const sendBack = async () => {
+    if (stale()) return;
     const body: z.input<typeof requestChangesBody> = { id: d.id, rev: d.rev, text: text.trim() };
-    const out = await write(WRITES.requestChanges, body, { kind: "other", where: d.id, after: refetchAll });
-    if (out?.ok) {
-      setAsking(false);
-      setText("");
-    }
+    await write(WRITES.requestChanges, body, {
+      kind: "other",
+      where: d.id,
+      project: d.project,
+      after: refetchAll,
+      onSuccess: () => {
+        setAsking(false);
+        setText("");
+        onDone?.();
+      },
+    });
   };
   // compact (a phone's closed card): the two answers on one row with 44 px targets; a next move is written in the opened
   // card. Request changes opens the same change box as the full card
@@ -210,7 +242,8 @@ function Review({ d, refetchAll, compact = false }: { d: Deliverable; refetchAll
             Done, nothing more
           </Btn>
         </div>
-        <PageError where={d.id} />
+        <ActionError id={d.id} rev={d.rev} />
+        {!gate.error?.retry ? <PageError where={d.id} rev={d.rev} /> : null}
       </div>
     );
   return (
@@ -284,7 +317,8 @@ function Review({ d, refetchAll, compact = false }: { d: Deliverable; refetchAll
           </p>
         </>
       )}
-      <PageError where={d.id} />
+      <ActionError id={d.id} rev={d.rev} />
+      {!gate.error?.retry ? <PageError where={d.id} rev={d.rev} /> : null}
     </div>
   );
 }
@@ -321,11 +355,12 @@ export function NextLine({ n }: { n: NonNullable<Deliverable["next"]> }) {
 
 /** Earlier revisions and the owner's feedback on each, folded under the card. */
 export function History({ d }: { d: Deliverable }) {
+  const flat = useContext(FlatBlocks);
   const earlier = d.revisions.filter((r) => r.rev < d.rev);
   if (earlier.length === 0 && d.feedback.length === 0) return null;
   return (
     <Fold label={`History (${d.revisions.length} revision${d.revisions.length === 1 ? "" : "s"})`} className="mt-3 text-xs" data-history="">
-      <ol className="m-0 mt-2 grid list-none gap-2 p-0">
+      <ol className={cn("m-0 mt-2 grid list-none gap-2 p-0", flat && "px-4 text-xs")}>
         {d.revisions.map((r) => (
           <li key={r.rev} className="rounded-md bg-muted/50 p-2">
             <div className="text-muted-foreground">
@@ -365,13 +400,13 @@ function Head({ d }: { d: Deliverable }) {
 }
 
 /** "in review · rev 2" while it waits for the owner; afterwards its state (the wide tab's detail shows past ones too). */
-function StateChip({ d }: { d: Deliverable }) {
+export function StateChip({ d }: { d: Deliverable }) {
   if (d.state !== "review") return <Kind of={d.state}>{STATE_WORD[d.state]}</Kind>;
   return <Kind of="review">{d.rev > 1 ? `in review · rev ${d.rev}` : "in review"}</Kind>;
 }
 
 /** Where a past deliverable's review controls were: why it was withdrawn, and the owner's next action and its outcome. */
-function Settled({ d }: { d: Deliverable }) {
+export function Settled({ d }: { d: Deliverable }) {
   if (!d.withdrawn && !d.next) return null;
   return (
     <div className="mt-3" data-settled={d.id}>
@@ -396,7 +431,7 @@ function Settled({ d }: { d: Deliverable }) {
 // the last whole read of each deliverable, kept across mounts: a card approved in place moves from the
 // in-review card to the past one, a new component, and must not draw loading in between
 const wholeSeen = new Map<string, Deliverable>();
-function useWhole(d: Deliverable): Deliverable | null {
+export function useWhole(d: Deliverable): Deliverable | null {
   const need = isPartial(d);
   // read by its one owner at the app's root (deliverable-prefetch.tsx): drawn from the cached copy at once and read
   // again behind it on each opening, then after each notice that touches it (its PRs' live state)
@@ -424,12 +459,14 @@ function CardLoading({ d }: { d: Deliverable }) {
   );
 }
 
-export function DeliverableCard(props: { d: Deliverable; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; closed?: boolean }) {
+export function DeliverableCard(props: { d: Deliverable; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; closed?: boolean; onOpen?: (id: string) => void; dock?: boolean; onDone?: () => void }) {
+  useGate();
   const whole = useWhole(props.d);
+  if (matchesAction(gate.lock?.action, props.d.id, props.d.rev)) return <Sent />;
   return whole ? <WholeCard {...props} d={whole} /> : <CardLoading d={props.d} />;
 }
 
-function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false }: { d: Deliverable; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; closed?: boolean }) {
+function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false, onOpen, dock = false, onDone }: { d: Deliverable; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; closed?: boolean; onOpen?: (id: string) => void; dock?: boolean; onDone?: () => void }) {
   const latest = d.revisions.find((r) => r.rev === d.rev) ?? d.revisions[d.revisions.length - 1];
   const proof = latest?.proof ?? [];
   const media = proof.filter((p) => p.kind === "image" || p.kind === "video");
@@ -438,11 +475,11 @@ function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false }: { d
   // `closed`: Delivered's own list on a phone starts each card closed; a tap opens it. Where a deliverable is already
   // the opened item (the feed's item, Scope, a past one) it is whole
   const phone = useTouchPhone();
-  const [opened, setOpened] = useState(false);
-  if (closed && phone && !opened) return <CompactCard d={d} summary={latest?.summary ?? d.summary} shot={media.find((m) => m.kind === "image") ?? null} refetchAll={refetchAll} onOpen={() => setOpened(true)} />;
-  if (short && latest) return <ShortCard d={d} rev={latest} layout={short} media={media} rest={rest} refetchAll={refetchAll} outputs={outputs} outputsAfter={outputsAfter} />;
-  return (
-    <Card role="article" data-deliverable={d.state === "review" ? d.id : undefined} data-shown={d.id} className="gap-4 py-5">
+  const [opened, setOpened] = useActionDraft(`review:${d.id}@${d.rev}:opened`, false);
+  if (closed && phone && !opened) return <CompactCard d={d} summary={latest?.summary ?? d.summary} shot={media.find((m) => m.kind === "image") ?? null} refetchAll={refetchAll} onOpen={() => (onOpen ? onOpen(d.id) : setOpened(true))} />;
+  if (short && latest) return <ShortCard d={d} rev={latest} layout={short} media={media} rest={rest} refetchAll={refetchAll} outputs={outputs} outputsAfter={outputsAfter} dock={dock} onDone={onDone} />;
+  const card = (
+    <Card role="article" data-deliverable={!dock && d.state === "review" ? d.id : undefined} {...(!dock && d.state === "review" ? keyRowData(d.id, null) : {})} data-shown={d.id} className="gap-4 py-5">
       <Head d={d} />
       <CardContent className="px-5">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -469,11 +506,22 @@ function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false }: { d
             ))}
           </div>
         ) : null}
-        {d.state === "review" ? <Review d={d} refetchAll={refetchAll} /> : <Settled d={d} />}
+        {d.state === "review" ? (dock ? null : <Review d={d} refetchAll={refetchAll} onDone={onDone} />) : <Settled d={d} />}
         <History d={d} />
         <FoldedOutputs outputs={outputs} after={outputsAfter} />
       </CardContent>
     </Card>
+  );
+  if (!dock) return card;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-deliverable={d.state === "review" ? d.id : undefined} {...(d.state === "review" ? keyRowData(d.id, null) : {})}>
+      <div className="min-h-0 flex-1 overflow-y-auto pb-4">{card}</div>
+      {d.state === "review" ? (
+        <ComposerDock data-step-bar="">
+          <Review d={d} refetchAll={refetchAll} onDone={onDone} />
+        </ComposerDock>
+      ) : null}
+    </div>
   );
 }
 
@@ -483,7 +531,7 @@ function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false }: { d
  */
 function CompactCard({ d, summary, shot, refetchAll, onOpen }: { d: Deliverable; summary: string; shot: Proof | null; refetchAll: () => void; onOpen: () => void }) {
   return (
-    <Card role="article" data-deliverable={d.state === "review" ? d.id : undefined} data-shown={d.id} data-layout="compact" className="gap-0 p-3">
+    <Card role="article" data-deliverable={d.state === "review" ? d.id : undefined} {...(d.state === "review" ? keyRowData(d.id, null) : {})} data-shown={d.id} data-layout="compact" className="gap-0 p-3">
       <div className="flex min-w-0 items-start gap-3">
         <Button type="button" variant="ghost" className="block h-auto min-h-11 min-w-0 flex-1 p-0 text-left font-normal whitespace-normal hover:bg-transparent" onClick={onOpen} data-open-deliverable={d.id}>
           <span role="heading" aria-level={3} className="line-clamp-2 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">
@@ -513,7 +561,9 @@ function CompactCard({ d, summary, shot, refetchAll, onOpen }: { d: Deliverable;
  * kind and size, and Open folder; then its links and PRs, and its history.
  */
 export function PastDeliverable(props: { d: Deliverable; files: FileItem[]; folders: FoldersState; refetchAll: () => void; outputsAfter: () => void }) {
+  useGate();
   const whole = useWhole(props.d);
+  if (matchesAction(gate.lock?.action, props.d.id, props.d.rev)) return <Sent />;
   return whole ? <PastWhole {...props} d={whole} /> : <CardLoading d={props.d} />;
 }
 
@@ -585,7 +635,7 @@ function PastWhole({ d, files, folders, refetchAll, outputsAfter }: { d: Deliver
 }
 
 /** A deliverable with points: pictures, then each decision and finding in a line; the rest closed. */
-function ShortCard({ d, rev, layout, media, rest, refetchAll, outputs, outputsAfter }: { d: Deliverable; rev: Deliverable["revisions"][number]; layout: NonNullable<ReturnType<typeof lessText>>; media: Proof[]; rest: Proof[]; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void }) {
+function ShortCard({ d, rev, layout, media, rest, refetchAll, outputs, outputsAfter, dock = false, onDone }: { d: Deliverable; rev: Deliverable["revisions"][number]; layout: NonNullable<ReturnType<typeof lessText>>; media: Proof[]; rest: Proof[]; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; dock?: boolean; onDone?: () => void }) {
   const part = (p: (typeof layout.parts)[number]) => {
     switch (p) {
       case "context":
@@ -611,7 +661,7 @@ function ShortCard({ d, rev, layout, media, rest, refetchAll, outputs, outputsAf
           </div>
         );
       case "review":
-        return d.state === "review" ? <Review key={p} d={d} refetchAll={refetchAll} /> : <Settled key={p} d={d} />;
+        return d.state === "review" ? (dock ? null : <Review key={p} d={d} refetchAll={refetchAll} onDone={onDone} />) : <Settled key={p} d={d} />;
       case "details":
         // Details starts closed; its content stays in the page, hidden, so the order holds open or closed
         return (
@@ -630,8 +680,8 @@ function ShortCard({ d, rev, layout, media, rest, refetchAll, outputs, outputsAf
         return <History key={p} d={d} />;
     }
   };
-  return (
-    <Card role="article" data-deliverable={d.state === "review" ? d.id : undefined} data-shown={d.id} data-layout="short" className="gap-4 py-5">
+  const card = (
+    <Card role="article" data-deliverable={!dock && d.state === "review" ? d.id : undefined} {...(!dock && d.state === "review" ? keyRowData(d.id, null) : {})} data-shown={d.id} data-layout="short" className="gap-4 py-5">
       <Head d={d} />
       <CardContent className="px-5">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -645,6 +695,17 @@ function ShortCard({ d, rev, layout, media, rest, refetchAll, outputs, outputsAf
       </CardContent>
     </Card>
   );
+  if (!dock) return card;
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-deliverable={d.state === "review" ? d.id : undefined} {...(d.state === "review" ? keyRowData(d.id, null) : {})}>
+      <div className="min-h-0 flex-1 overflow-y-auto pb-4">{card}</div>
+      {d.state === "review" ? (
+        <ComposerDock data-step-bar="">
+          <Review d={d} refetchAll={refetchAll} onDone={onDone} />
+        </ComposerDock>
+      ) : null}
+    </div>
+  );
 }
 
 /**
@@ -652,7 +713,7 @@ function ShortCard({ d, rev, layout, media, rest, refetchAll, outputs, outputsAf
  * the viewer through the page's bb client, applied to the server's placing order. Read once per visit; the placing order if bb can't say.
  */
 const anything = z.unknown();
-function useSidebarOrder(place: ProjectOrder | undefined): ProjectOrder {
+function useSidebarOrder(place: ProjectOrder | undefined, saved = false): ProjectOrder {
   const sdk = useSdk();
   const [bbOrder, setBbOrder] = useState<{ sections: { id: string; name: string }[]; manual: string[] } | null>(null);
   useEffect(() => {
@@ -666,10 +727,10 @@ function useSidebarOrder(place: ProjectOrder | undefined): ProjectOrder {
   }, [sdk]);
   return useMemo(() => {
     if (!place) return [];
-    if (!bbOrder) return place;
+    if (saved || !bbOrder) return place;
     const type = new Map(place.map((p) => [p.slug, p.monType] as const));
     return sidebarOrder(place.map((p) => p.slug), bbOrder.sections, bbOrder.manual).map((slug) => ({ slug, monType: type.get(slug) ?? null }));
-  }, [place, bbOrder]);
+  }, [place, bbOrder, saved]);
 }
 
 /**
@@ -677,7 +738,12 @@ function useSidebarOrder(place: ProjectOrder | undefined): ProjectOrder {
  * below it every past deliverable and, under Files, the outputs that never became proof. `files`: opened from an old
  * Outputs link, so the list starts on Files.
  */
-export function DeliverablesView({ q, refetchAll, files = false }: { q: Query; refetchAll: () => void; files?: boolean }) {
+/** `item` is the pane's own address and the only source of which proof it shows; `onItem` changes this pane's address. */
+function HistoryRows({ children }: { children: ReactNode }) {
+  return useDeferredValue(children);
+}
+
+export function DeliverablesView({ q, refetchAll, item, onItem, onScope, onBoard, files = false, onStep, onBack }: { onBoard?: (id: string) => void; onScope?: (slug: string, task?: string) => void; item?: string; onItem: (id: string) => void; q: Query; refetchAll: () => void; files?: boolean; onStep?: (id: string) => void; onBack?: () => void }) {
   useGate();
   const root = useRef<HTMLDivElement | null>(null);
   // the pane's own width, not the window's: the board can sit in a split pane (Projects measures the same way)
@@ -690,17 +756,35 @@ export function DeliverablesView({ q, refetchAll, files = false }: { q: Query; r
     [measure],
   );
   const wide = isWide(width);
-  const [picked, setPicked] = useState<string | null>(null);
-  const outputs = experimental_useRpcQuery({ contract: rpcContract, method: "outputs", input: null });
+  const phone = useTouchPhone();
+  const coarse = useCoarsePointer();
+  usePaneFits(wide && coarse);
+  const lastStep = useRef<string | null>(null);
+  const linkedId = item?.replace(/^deliverable:/, "");
+  const picked = linkedId ?? null;
+  const [revealId, setRevealId] = useState(linkedId);
+  // a pick in this list keeps the list as it is; a link from elsewhere opens the list fresh at its proof
+  const ownPick = useRef(linkedId);
+  const pick = useCallback((id: string) => {
+    ownPick.current = id;
+    onItem(id);
+  }, [onItem]);
+  const showing = useRef<(id: string) => boolean>(() => false);
+  const lastShown = useRef<string | null>(null);
+  const lastReviewIds = useRef<Set<string>>(new Set());
+  const shows = useCallback((id: string) => showing.current(id), []);
+  const outputs = useDetailQuery({ contract: rpcContract, method: "outputs", input: null });
   // the sidebar's project order, for the project filter
-  const order = experimental_useRpcQuery({ contract: rpcContract, method: "projectOrder", input: null });
+  const order = useDetailQuery({ contract: rpcContract, method: "projectOrder", input: null });
+  const orderPref = useDetailQuery({ contract: rpcContract, method: "projectOrderPref", input: null });
   // every deliverable's own folder, listed: its files beside its proof, and a thread's notes
-  const folders = experimental_useRpcQuery({ contract: rpcContract, method: "deliverableFolders", input: null });
-  const latestOutputs = useRef({ outputs: outputs.refetch, order: order.refetch, folders: folders.refetch });
-  latestOutputs.current = { outputs: outputs.refetch, order: order.refetch, folders: folders.refetch };
+  const folders = useDetailQuery({ contract: rpcContract, method: "deliverableFolders", input: null });
+  const latestOutputs = useRef({ outputs: outputs.refetch, order: order.refetch, orderPref: orderPref.refetch, folders: folders.refetch });
+  latestOutputs.current = { outputs: outputs.refetch, order: order.refetch, orderPref: orderPref.refetch, folders: folders.refetch };
   const refetchOutputs = useCallback((n?: unknown) => {
     if (touches(n, "outputs")) void latestOutputs.current.outputs();
     if (touches(n, "projectOrder")) void latestOutputs.current.order();
+    if (touches(n, "projectOrderPref")) void latestOutputs.current.orderPref();
     if (touches(n, "deliverableFolders")) void latestOutputs.current.folders();
   }, []);
   useChangeNotice(refetchOutputs);
@@ -722,11 +806,18 @@ export function DeliverablesView({ q, refetchAll, files = false }: { q: Query; r
       disk.stop();
     };
   }, []);
-  const sorted = useSidebarOrder(order.data);
+  const sorted = useSidebarOrder(order.data, orderPref.data?.saved === true);
   const [view, setView] = useState<View>({ ...START, filter: files ? "files" : "decided" });
   useEffect(() => {
     if (files) setView((v) => ({ ...v, filter: "files" }));
   }, [files]);
+  useEffect(() => {
+    if (linkedId === ownPick.current) return;
+    ownPick.current = linkedId;
+    setView({ ...START, filter: files ? "files" : "decided" });
+    setRevealId(linkedId);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [linkedId]);
   // Search, Files and the rows' file counts read every revision (the index read). Delivered first draws once an index
   // is in, so counts and search don't change under the owner; if it fails, from the rows alone. Its owner reads it again
   // after a notice that touches it, and only then (deliverable-reads.ts): it is never judged against the list, which may
@@ -735,12 +826,31 @@ export function DeliverablesView({ q, refetchAll, files = false }: { q: Query; r
   const index = useDeliverableIndex();
   const drawn = index.error !== null || index.data !== undefined;
   const data = useMemo(() => expand(q.data, index.data), [q.data, index.data]);
+  const linked = data?.find(d => d.id === linkedId);
+  const listId = linked && onDeliverablesTab(linked) ? linked.id : null;
+  const stepProof = phone && onStep && !wide && linked ? linked : null;
+  lastStep.current = stepProof?.id ?? null;
+  const place = phone && onStep ? (stepProof ? `proof:${stepProof.id}` : "delivered") : null;
+  const placed = useRef<string | null>(null);
+  useEffect(() => {
+    const was = placed.current;
+    placed.current = place;
+    if (!place || was === null || was === place) return;
+    arriveScroll(place, document.querySelector(`[data-deliverables-width]`));
+  }, [place]);
+  useEffect(() => {
+    if (!drawn || !listId) return;
+    const id = listId;
+    root.current?.querySelector(`[data-deliverable="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "center" });
+  }, [drawn, listId]);
   // Keys: J/K select a deliverable; A, twice within APPROVE_MS, is "Done, nothing more". It clicks the card's own
   // button, so the page lock applies; with words in the next-move box the button is "Send to lead", which A never presses.
-  // Only in-review cards carry data-deliverable, so J/K never select a past row.
-  useViewKeys("deliverables", root, "[data-deliverable]", (el) => el.dataset.deliverable ?? "", (a, sel) => {
-    if (a.t !== "approve" || !sel) return false;
-    const btn = sel.el.querySelector<HTMLButtonElement>(`[data-approve="${CSS.escape(sel.id)}"]`);
+  // Only in-review cards carry data-deliverable, so J/K never select a past row. The selected card is the one the
+  // pane's address names, so a link that changes the address moves the selection with it.
+  useViewKeys((a, row) => {
+    const id = row?.dataset.deliverable;
+    if (a.t !== "approve" || !row || !id) return false;
+    const btn = row.querySelector<HTMLButtonElement>(`[data-approve="${CSS.escape(id)}"]`);
     if (!btn || btn.disabled) {
       say("Can't close this one now");
       return true;
@@ -749,7 +859,7 @@ export function DeliverablesView({ q, refetchAll, files = false }: { q: Query; r
       say("The next-move box has words: use Send to lead");
       return true;
     }
-    const r = pressApprove(keyState.arm, sel.id, performance.now());
+    const r = pressApprove(keyState.arm, id, performance.now());
     keyState.arm = r.arm;
     if (r.fire) {
       say("Closed", 1200);
@@ -759,54 +869,90 @@ export function DeliverablesView({ q, refetchAll, files = false }: { q: Query; r
       emitKeys();
     }
     return true;
-  });
+  }, { selected: picked, select: pick });
   if (!data || !drawn) return <ReadState q={data ? { ...q, data: undefined, error: null } : q} what="the deliverables" />;
   // a scoping project's deliverables in review are reviewed in the Scope tab; once decided they file here as usual
+  if (linkedId && !listId) {
+    return <div ref={setRoot} data-deliverables-width={width}>
+      {linked?.board ? <Btn onClick={() => onBoard?.(linked.board!.id)}>{linked.title} · Open Multiplayer</Btn>
+        : linked?.scope && linked.project ? <Btn onClick={() => onScope?.(linked.project!, linked.scopeTask)}>{linked.title} · Open Scope</Btn>
+        : <EmptyState title="Proof unavailable" text="This proof could not be found." />}
+    </div>;
+  }
   const all = data.filter(onDeliverablesTab);
   const tab = deliverablesTab(all, offBoards(data, outputs.data ?? []), view, sorted, folders.data?.folders ?? {});
   const review = tab.review;
+  const reviewAction = gate.lock?.action?.kind === "approve" || gate.lock?.action?.kind === "changes" ? gate.lock.action : null;
+  const scoped = data.filter(d => d.scope && !d.board && d.state === "review" && d.project);
+  const scopeLinks = scoped.map(d => <Btn key={d.id} tone="ghost" className="min-h-11 justify-start" onClick={() => onScope?.(d.project!, d.scopeTask)}>{d.title} · Open Scope</Btn>);
   const filesState = { loaded: outputs.data !== undefined, error: outputs.error?.message ?? null };
   const foldersState: FoldersState = { data: folders.data, error: folders.error?.message ?? null };
   const empty = <EmptyState title="Nothing to review" text="Leads deliver finished work here with proof (orch_deliver). You approve it or send it back." />;
+  const nothing = <p className="m-0 text-sm text-muted-foreground">Nothing to review.</p>;
   const off = OFF_PAGE.includes(view.filter);
   const heading = off ? "Files and withdrawn" : view.filter === "decided" ? "Decided" : "Past deliverables";
   // a file's deliverable link: back to the list, with that deliverable picked (wide) or opened (narrow)
   const showDeliverable = (id: string) => {
     setView(() => START);
-    setPicked(id);
-    requestDeliverable(id); // pending too, so the list that mounts in the nav opens its folder (reveal.ts)
+    setRevealId(id);
+    pick(id);
   };
   const rows = (pick?: { id: string | null; on: (id: string) => void }) => (
-    <PastRows tab={tab} view={view} setView={setView} outputs={filesState} folders={foldersState} outputsAfter={refetchOutputs} refetchAll={refetchAll} pick={pick} onDeliverable={showDeliverable} />
+    <HistoryRows>
+      <PastRows revealId={revealId} onRevealed={() => setRevealId(undefined)} tab={tab} view={view} setView={setView} outputs={filesState} folders={foldersState} outputsAfter={refetchOutputs} refetchAll={refetchAll} pick={pick} onDeliverable={showDeliverable} />
+    </HistoryRows>
   );
-  if (!wide)
+  if (!wide) {
+    if (!reviewAction) lastReviewIds.current = new Set(review.map((r) => r.d.id));
+    const reviewingHere = !!reviewAction && (review.some((r) => r.d.id === reviewAction.id) || lastReviewIds.current.has(reviewAction.id));
+    showing.current = (id) => review.some((r) => r.d.id === id);
+    if (stepProof)
+      return (
+        <div ref={setRoot} data-deliverables-width={width} className="flex min-h-0 flex-1 flex-col">
+          <PhoneStep key={stepProof.id} item={{ kind: "review", proof: stepProof, project: stepProof.project, at: stepProof.updatedAt, title: stepProof.title, id: stepProof.id }} presets={[]} refetchAll={refetchAll} onBack={onBack ?? (() => onItem(""))} />
+        </div>
+      );
+    const open = onStep && phone ? (id: string) => {
+      keepScroll("delivered", root.current);
+      onStep(id);
+    } : undefined;
     return (
+      <ShowsProof.Provider value={shows}>
       <div ref={setRoot} data-deliverables-width={width}>
         <div className="flex flex-col gap-4 pb-8" data-layout="column" style={{ maxWidth: capped(768), marginInline: "auto" }}>
           <ReadState q={q} what="the deliverables" />
-          {off ? null : review.length === 0 ? empty : review.map((r) => <DeliverableCard key={r.d.id} d={r.d} refetchAll={refetchAll} outputs={r.outputs} outputsAfter={refetchOutputs} closed />)}
+          {reviewingHere ? <Sent /> : null}
+          {off ? null : scopeLinks}
+          {off ? null : review.length === 0 ? (scoped.length ? null : phone ? nothing : empty) : review.map((r) => <DeliverableCard key={r.d.id} d={r.d} refetchAll={refetchAll} outputs={r.outputs} outputsAfter={refetchOutputs} closed onOpen={open} />)}
           <h2 className="m-0 text-base leading-6 font-semibold">{heading}</h2>
           <PastControls tab={tab} view={view} setView={setView} />
           {rows()}
           {off ? null : <FilesAndWithdrawn tab={tab} setView={setView} />}
         </div>
       </div>
+      </ShowsProof.Provider>
     );
+  }
   // wide: the list (in review on top, then the past deliverables) beside the picked deliverable; under Files, the files
   // take the detail's place
   const shown = shownDeliverable(all, picked);
+  if (!reviewAction) lastShown.current = shown?.id ?? null;
+  const reviewingHere = !!reviewAction && (shown?.id === reviewAction.id || picked === reviewAction.id || lastShown.current === reviewAction.id);
   const shownOutputs = shown ? (fold(all, outputs.data ?? []).byDeliverable.get(shown.id) ?? []) : [];
   const filesView = view.filter === "files";
+  showing.current = (id) => !filesView && shown?.id === id;
   return (
-    <div ref={setRoot} data-deliverables-width={width}>
-      <div className="pb-8" data-layout="list-detail">
+    <ShowsProof.Provider value={shows}>
+    <div ref={setRoot} data-deliverables-width={width} data-fits-pane={coarse ? "" : undefined} className={coarse ? "flex min-h-0 flex-1 flex-col" : undefined}>
+      <div className={coarse ? "flex min-h-0 flex-1 flex-col" : "pb-8"} data-layout="list-detail">
         <ReadState q={q} what="the deliverables" />
-        <div className="grid grid-cols-[minmax(340px,420px)_minmax(0,1fr)] items-start gap-6">
-          <nav className="flex min-w-0 flex-col gap-6" aria-label="Deliverables">
+        <div className={coarse ? "grid min-h-0 flex-1 grid-cols-[minmax(300px,360px)_minmax(0,1fr)] items-stretch gap-4 overflow-hidden" : "grid grid-cols-[minmax(340px,420px)_minmax(0,1fr)] items-start gap-6"}>
+          <nav className={coarse ? "flex min-h-0 min-w-0 flex-col gap-6 overflow-y-auto pb-8" : "flex min-w-0 flex-col gap-6"} aria-label="Deliverables">
             <section aria-label="In review" hidden={off}>
-              <h2 className="m-0 mb-2 text-base leading-6 font-semibold">In review · {review.length}</h2>
-              {review.length === 0 ? (
-                <p className="m-0 text-sm text-muted-foreground">Nothing to review.</p>
+              <h2 className="m-0 mb-2 text-base leading-6 font-semibold">In review · {review.length + scoped.length}</h2>
+              {scopeLinks}
+              {review.length === 0 && !scoped.length ? (
+                nothing
               ) : (
                 <ul className="m-0 grid list-none gap-0.5 p-0" role="list">
                   {review.map(({ d }) => (
@@ -816,7 +962,7 @@ export function DeliverablesView({ q, refetchAll, files = false }: { q: Query; r
                         className="h-auto w-full flex-col items-start gap-0.5 p-2 text-start font-normal whitespace-normal aria-[current=true]:bg-accent"
                         data-review-row={d.id}
                         aria-current={shown?.id === d.id || undefined}
-                        onClick={() => setPicked(d.id)}
+                        onClick={() => pick(d.id)}
                       >
                         <span className="text-sm leading-5 font-semibold [overflow-wrap:anywhere]">{d.title}</span>
                         <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
@@ -831,21 +977,25 @@ export function DeliverablesView({ q, refetchAll, files = false }: { q: Query; r
             <section className="grid grid-cols-[minmax(0,1fr)] gap-3" aria-label={heading}>
               <h2 className="m-0 text-base leading-6 font-semibold">{heading}</h2>
               <PastControls tab={tab} view={view} setView={setView} />
-              {filesView ? null : rows({ id: shown?.id ?? null, on: setPicked })}
+              {filesView ? null : rows({ id: shown?.id ?? null, on: pick })}
               {off ? null : <FilesAndWithdrawn tab={tab} setView={setView} />}
             </section>
           </nav>
           {filesView ? (
-            <div className="min-w-0" data-detail="files">
+            <div className={coarse ? "min-h-0 min-w-0 overflow-y-auto pb-8" : "min-w-0"} data-detail="files">
               {rows()}
             </div>
           ) : (
-            <div className="min-w-0" data-detail={shown?.id ?? ""}>
-              {shown ? (
+            <div className={coarse ? "flex min-h-0 min-w-0 flex-col overflow-hidden" : "min-w-0"} data-detail={shown?.id ?? ""}>
+              {reviewingHere ? (
+                <Sent />
+              ) : shown ? (
                 shown.state === "review" ? (
-                  <DeliverableCard key={shown.id} d={shown} refetchAll={refetchAll} outputs={shownOutputs} outputsAfter={refetchOutputs} />
+                  <DeliverableCard key={shown.id} d={shown} refetchAll={refetchAll} outputs={shownOutputs} outputsAfter={refetchOutputs} dock={coarse} />
                 ) : (
-                  <PastDeliverable key={shown.id} d={shown} files={tab.filesBy.get(shown.id) ?? []} folders={foldersState} refetchAll={refetchAll} outputsAfter={refetchOutputs} />
+                  <div className={coarse ? "min-h-0 flex-1 overflow-y-auto pb-8" : undefined}>
+                    <PastDeliverable key={shown.id} d={shown} files={tab.filesBy.get(shown.id) ?? []} folders={foldersState} refetchAll={refetchAll} outputsAfter={refetchOutputs} />
+                  </div>
                 )
               ) : (
                 empty
@@ -855,5 +1005,6 @@ export function DeliverablesView({ q, refetchAll, files = false }: { q: Query; r
         </div>
       </div>
     </div>
+    </ShowsProof.Provider>
   );
 }

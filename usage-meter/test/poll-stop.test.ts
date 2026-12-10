@@ -22,6 +22,12 @@ async function startFixture({ system, plugins }: Record<string, unknown>) {
   const logs: string[] = [];
   await plugin({
     onDispose: (fn: () => void) => { dispose = fn; },
+    settings: {
+      define: (descriptors: Record<string, { default?: unknown }>) => {
+        const values = Object.fromEntries(Object.entries(descriptors).map(([k, v]) => [k, v.default]));
+        return { get: async () => ({ ...values }), onChange: () => {} };
+      },
+    },
     sdk: { system, plugins },
     rpc: { register: (_contract: unknown, handlers: { state: typeof state }) => { state = handlers.state; } },
     background: { service: (name: string, service: { start: typeof start }) => {

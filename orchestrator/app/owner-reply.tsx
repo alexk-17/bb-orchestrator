@@ -34,7 +34,7 @@ export function OwnerReply({
 }) {
   return (
     <CompactBar
-      className={`owner-reply w-full pb-3 [&_[data-bar-row]]:items-center max-sm:[&_[data-bar-row]]:grid-cols-1 ${className}`}
+      className={`owner-reply @container w-full [&_[data-bar-row]]:items-center @max-sm:[&_[data-bar-row]]:grid-cols-1 ${className}`}
       field={
         <ReplyField
           value={value}
@@ -50,7 +50,7 @@ export function OwnerReply({
             }
           } : undefined}
           maxLength={maxLength}
-          className="w-full min-h-8 py-1 placeholder-shown:h-auto [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:py-2.5"
+          className="w-full min-h-8 py-1 placeholder-shown:h-auto [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:max-h-[132px] [@media(pointer:coarse)]:py-2.5 [@media(pointer:coarse)]:overflow-y-auto [@media(pointer:coarse)]:placeholder-shown:h-11 [@media(pointer:coarse)]:placeholder-shown:overflow-hidden"
         />
       }
       actions={

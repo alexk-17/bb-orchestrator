@@ -5,7 +5,7 @@ const argv = process.argv.slice(2);
 const live = argv.includes("--live");
 const [given, out] = argv.filter((a) => a !== "--live");
 const base = checkBase(given, live);
-const PAGE = `${base}/plugins/orchestrator/home`;
+const PAGE = `${base}/plugins/orchestrator/home/alerts`;
 // Playwright loads only after the base passed the guard
 const { chromium } = await import("playwright-core");
 // overlay scrollbars, as on the owner's Mac (hidden until scrolled): the smallest pane's list must still show it has more rows
@@ -33,9 +33,9 @@ const contexts = [];
 // read-only on the seeded data: a stray press must not answer a shared card (2026-11-20: one did, and broke P12 in panes.mjs)
 const writes = [];
 let routed = 0;
-// Home takes the focus by its header's free space: a press in its list could land on an answer
-async function focusHome(page) {
-  const h = paneOf(page, "home").locator("[data-pane-header]");
+// Alerts takes the focus by its header's free space
+async function focusAlerts(page) {
+  const h = paneOf(page, "alerts").locator("[data-pane-header]");
   const b = await h.boundingBox();
   await h.click({ position: { x: Math.round(b.width * 0.55), y: Math.round(b.height / 2) } });
   await page.waitForTimeout(300);
@@ -133,8 +133,8 @@ try {
     // the open Sidebar's own items, in its order, and its places' icons, read before any picker is open (since 1.40.0 every
     // item is a picker row: Home's filters under Home but All, which is Home's own row, a place's sections, then all of Tools)
     const sidebar = await page.evaluate(() => ({
-      ids: [...new Set([...document.querySelectorAll("[data-page-sidebar] [data-beside], [data-page-sidebar] [data-tools-group] [data-tool]")].map((b) => b.getAttribute("data-beside") ?? b.getAttribute("data-tool")))].filter((id) => id !== "home/all"),
-      main: ["home", "chat", "projects", "open-prs"].map((id) => {
+      ids: [...new Set([...document.querySelectorAll("[data-page-sidebar] [data-beside], [data-page-sidebar] [data-tools-group] [data-tool]")].map((b) => b.getAttribute("data-beside") ?? b.getAttribute("data-tool")))],
+      main: ["projects", "deliverables", "chat", "alerts", "open-prs"].map((id) => {
         const b = document.querySelector(`[data-page-sidebar] [data-nav="${id}"]`);
         return { id, label: b?.textContent?.replace(/\d+$/, "").trim(), icon: b?.querySelector("svg")?.getAttribute("class") };
       }),
@@ -182,12 +182,12 @@ try {
       must(Math.abs(r.dx) <= 1 && Math.abs(r.dy) <= 1 && r.gaps.every((g) => g >= 16), JSON.stringify(r));
       return r;
     });
-    await check("P4 The rows are the open Sidebar's items in its order (Home's filters, sections, then all of Tools); each place has its label and icon, Tools rows none", async () => {
+    await check("P4 The rows are the open Sidebar's items in its order (places, sections, then all of Tools); each place has its label and icon, Tools rows none", async () => {
       const r = await page.evaluate(() =>
         [...document.querySelectorAll("[data-picker-row]")].map((row) => ({ id: row.getAttribute("data-picker-row"), label: row.querySelector(".truncate")?.textContent, icon: row.querySelector("svg:not([data-picker-current])")?.getAttribute("class") ?? null })),
       );
       const lucide = (c) => c?.split(" ").find((x) => x.startsWith("lucide-"));
-      must(sidebar.ids.length > 8 && sidebar.tools.length > 0, `the Sidebar read nothing: ${JSON.stringify(sidebar.ids)}`);
+      must(sidebar.ids.length >= 6 && sidebar.tools.length > 0, `the Sidebar read nothing: ${JSON.stringify(sidebar.ids)}`);
       must(JSON.stringify(r.map((x) => x.id)) === JSON.stringify(sidebar.ids), `${r.map((x) => x.id)} ≠ ${sidebar.ids}`);
       for (const m of sidebar.main) {
         const row = r.find((x) => x.id === m.id);
@@ -228,24 +228,24 @@ try {
       must(close1(t0, t1) && close1(t0, t2), `${t0} → ${t1} → ${t2}`);
       return { t0, t1, t2 };
     });
-    await check("P9 rev, need and zzz filter as the Sidebar reads; no match says so and Enter does nothing", async () => {
+    await check("P9 rev, ale and zzz filter as the Sidebar reads; no match says so and Enter does nothing", async () => {
       const q = async (s) => {
         await page.locator("[data-picker-input]").fill(s);
         await page.waitForTimeout(150);
         return rowsShown(page);
       };
       const rev = await q("rev");
-      const need = await q("need");
-      const needLabel = await page.locator('[data-picker-row="home/needs"]').textContent();
+      const ale = await q("ale");
+      const aleLabel = await page.locator('[data-picker-row="alerts"]').textContent();
       const zzz = await q("zzz");
       const empty = await card(page).textContent();
       await shot(page, "no-match");
       await page.keyboard.press("Enter");
       await page.waitForTimeout(300);
       const still = await card(page).count();
-      must(JSON.stringify(rev) === '["open-prs"]' && JSON.stringify(need) === '["home/needs"]' && /^Needs you/.test(needLabel?.trim() ?? "") && zzz.length === 0 && /No views match\./.test(empty) && still === 1, JSON.stringify({ rev, need, needLabel, zzz, still }));
+      must(JSON.stringify(rev) === '["open-prs"]' && JSON.stringify(ale) === '["alerts"]' && /^Alerts/.test(aleLabel?.trim() ?? "") && zzz.length === 0 && /No views match\./.test(empty) && still === 1, JSON.stringify({ rev, ale, aleLabel, zzz, still }));
       await page.locator("[data-picker-input]").fill("");
-      return { rev, need, zzz };
+      return { rev, ale, zzz };
     });
     await check("P8 Nothing is written while pending: the saved layout, the URL and the history", async () => {
       const now = await state(page);
@@ -291,9 +291,9 @@ try {
       const a = (await panes(page)).length;
       await paneOf(page, "projects").locator("[data-split-down]").click();
       await page.waitForTimeout(400);
-      // a point in Home's body that is no control, so the press can't answer a card
+      // a point in Alerts' body that is no control
       const blank = await page.evaluate(() => {
-        const p = document.querySelector('[data-pane][data-pane-view="home"]');
+        const p = document.querySelector('[data-pane][data-pane-view="alerts"]');
         const r = p.getBoundingClientRect();
         for (let y = r.top + 80; y < r.bottom - 20; y += 24)
           for (let x = r.left + 20; x < r.right - 20; x += 40) {
@@ -302,13 +302,13 @@ try {
           }
         return null;
       });
-      must(blank, "no point in Home's body free of controls");
-      await paneOf(page, "home").click({ position: blank });
+      must(blank, "no point in Alerts' body free of controls");
+      await paneOf(page, "alerts").click({ position: blank });
       await page.waitForTimeout(400);
       const b = await panes(page);
       const focusIn = await page.evaluate(() => document.activeElement?.closest("[data-pane]")?.getAttribute("data-pane-view") ?? document.activeElement?.tagName);
       must(a === 2 && b.length === 2 && !(await card(page).count()), `${a}, ${say(b)}`);
-      must(b.find((p) => p.view === "home").focused && focusIn !== "projects", `the press in Home lost to the opener: ${say(b)}, focus in ${focusIn}`);
+      must(b.find((p) => p.view === "alerts").focused && focusIn !== "projects", `the press in Alerts lost to the opener: ${say(b)}, focus in ${focusIn}`);
     });
     await check("P12 A Sidebar click while the picker is open is a pick: that page fills the new pane", async () => {
       await paneOf(page, "projects").locator("[data-split-right]").click();
@@ -400,7 +400,7 @@ try {
     await page.waitForTimeout(700);
     await page.keyboard.press("Enter");
     await page.waitForTimeout(1500);
-    await paneOf(page, "home").locator("[data-split-down]").click();
+    await paneOf(page, "alerts").locator("[data-split-down]").click();
     await page.waitForTimeout(1200);
     await page.keyboard.press("Escape");
     await page.waitForTimeout(1200);
@@ -412,7 +412,7 @@ try {
     const page = await open("desktop", { video: "keyboard" });
     await openBeside(page, "projects");
     await check("P15 - in a pane opens the picker with its field focused; Esc restores the layout and puts the focus back in that pane", async () => {
-      await focusHome(page);
+      await focusAlerts(page);
       await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
       const s0 = await state(page);
       const n0 = (await panes(page)).length;
@@ -423,10 +423,10 @@ try {
       await page.waitForTimeout(400);
       const s1 = await state(page);
       const focusIn = await page.evaluate(() => document.activeElement?.closest("[data-pane]")?.getAttribute("data-pane-view"));
-      must(opened === n0 + 1 && s1.layout === s0.layout && focusIn === "home" && (await panes(page)).length === n0, JSON.stringify({ opened, n0, focusIn }));
+      must(opened === n0 + 1 && s1.layout === s0.layout && focusIn === "alerts" && (await panes(page)).length === n0, JSON.stringify({ opened, n0, focusIn }));
     });
     await check("P9 The page's keys are dead while the picker is open: ? opens no shortcut sheet there (and does when it is closed)", async () => {
-      await focusHome(page);
+      await focusAlerts(page);
       await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
       const sheet = () => page.locator("[data-key-help]").count();
       await page.keyboard.press("Shift+Slash");
@@ -445,15 +445,13 @@ try {
       must(closed > 0 && open === 0 && typed === "?", JSON.stringify({ closed, open, typed }));
       return { closed, open, typed };
     });
-    await check("P9 j with the picker open moves no Home selection: it is typed into the field", async () => {
-      // Home's Needs you list is where j and k walk the cards
-      await focusHome(page);
-      await page.locator('[data-page-sidebar] [data-feed-filter="needs"]').first().click();
+    await check("P9 j with the picker open moves no selection: it is typed into the field", async () => {
+      await focusAlerts(page);
+      await page.locator('[data-page-sidebar] [data-nav="deliverables"]').first().click();
       await page.waitForTimeout(1200);
-      await focusHome(page);
       await page.evaluate(() => document.activeElement instanceof HTMLElement && document.activeElement.blur());
       const selected = () => page.evaluate(() => {
-        const cards = [...document.querySelectorAll('[data-pane-view="home"] [data-selected=""]')];
+        const cards = [...document.querySelectorAll('[data-pane-view="deliverables"] [data-selected=""]')];
         return cards.length ? cards.map((c) => c.textContent.slice(0, 40)).join(",") : null;
       });
       await page.keyboard.press("j");
@@ -470,9 +468,7 @@ try {
       const typed = await page.locator("[data-picker-input]").inputValue();
       await page.keyboard.press("Escape");
       await page.waitForTimeout(300);
-      // back to All on the Home pane (a Sidebar filter acts on the focused pane, which Esc left on Projects)
-      await focusHome(page);
-      await page.locator('[data-page-sidebar] [data-feed-filter="all"]').first().click();
+      await page.locator('[data-page-sidebar] [data-nav="alerts"]').first().click();
       await page.waitForTimeout(800);
       must(before !== null && during === before && typed === "jj", JSON.stringify({ before, during, typed }));
       return { before, during, typed };
@@ -512,18 +508,18 @@ try {
     await tagAll(page);
     const p0 = await panes(page);
     const h0 = (await state(page)).history;
-    await check("P10 Change view on the Home pane: Chat replaces it in place (same pane, same rect), the other pane untouched, one Back step", async () => {
-      await paneOf(page, "home").locator("[data-view-control]").click();
+    await check("P10 Change view on the Alerts pane: Chat replaces it in place (same pane, same rect), the other pane untouched, one Back step", async () => {
+      await paneOf(page, "alerts").locator("[data-view-control]").click();
       await page.waitForTimeout(400);
       const r0 = await page.evaluate(() => ({
         mode: document.querySelector("[data-view-picker]")?.getAttribute("data-view-picker"),
         check: document.querySelector("[data-picker-current]")?.closest("[data-picker-row]")?.getAttribute("data-picker-row"),
         sel: document.querySelector('[data-picker-row][data-selected="true"]')?.getAttribute("data-picker-row"),
         placeholder: document.querySelector("[data-picker-input]")?.getAttribute("placeholder"),
-        under: !!document.querySelector('[data-pane-view="home"] [data-feed]'),
+        under: !!document.querySelector('[data-pane-view="alerts"] [data-alerts]'),
       }));
       await shot(page, "change-view");
-      must(r0.mode === "change" && r0.check === "home" && r0.sel === "home" && r0.placeholder === "Change this pane's view" && r0.under, JSON.stringify(r0));
+      must(r0.mode === "change" && r0.check === "alerts" && r0.sel === "alerts" && r0.placeholder === "Change this pane's view" && r0.under, JSON.stringify(r0));
       await page.locator('[data-picker-row="chat"]').click();
       await page.waitForTimeout(1200);
       const p1 = await panes(page);
@@ -535,7 +531,7 @@ try {
       await page.goBack();
       await page.waitForTimeout(1500);
       const p2 = await panes(page);
-      must(p2.find((p) => p.id === p0[0].id)?.view === "home", `after Back: ${say(p2)}`);
+      must(p2.find((p) => p.id === p0[0].id)?.view === "alerts", `after Back: ${say(p2)}`);
       return say(p1);
     });
     await check("A second click on the control closes the picker; Esc closes it with the pane unchanged", async () => {
@@ -665,8 +661,8 @@ try {
     await check("P14 No long task over 50 ms from the click to the picker's first frame, beyond the idle baseline (with a focus change and an Open beside of the same pane measured for comparison)", async () => {
       const change = [], splitM = [], focus = [];
       for (let i = 0; i < 3; i++) {
-        focus.push(await long(`document.querySelector('[data-pane-view="${i % 2 ? "home" : "projects"}"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`));
-        change.push(await long(`document.querySelector('[data-pane-view="home"] [data-view-control]').click()`));
+        focus.push(await long(`document.querySelector('[data-pane-view="${i % 2 ? "alerts" : "projects"}"]').dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }))`));
+        change.push(await long(`document.querySelector('[data-pane-view="alerts"] [data-view-control]').click()`));
         await esc();
         splitM.push(await long(`document.querySelector('[data-pane-view="projects"] [data-split-right]').click()`));
         await esc();
@@ -744,7 +740,7 @@ try {
     await openBeside(page, "chat");
     await page.setViewportSize({ width: 1180, height: 820 });
     await page.waitForTimeout(800);
-    await openBeside(page, "home");
+    await openBeside(page, "alerts");
     await page.waitForTimeout(500);
     await check("P13 One at a time (the switcher): no view control, no picker", async () => {
       const sw = await page.locator("[data-pane-switcher]").count();

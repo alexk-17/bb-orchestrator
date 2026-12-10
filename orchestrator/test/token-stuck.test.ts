@@ -104,7 +104,7 @@ test("a failed thread reaches its lead once: bb tells it under stuck, so the plu
   await w.emit("thread.failed", { thread: w.stuck, error: "401" });
   await w.settle();
   assert.equal(w.leadWakes().length, 0, "no plugin wake on top of bb's");
-  assert.match(w.unread(), /notice from orchestrator; INFO\n[^\n]*a turn failed/, "the detail waits in the digest");
+  assert.match(w.unread(), /notice from orchestrator; low [^\n]*a turn failed/, "the detail waits in the digest");
 });
 
 test("a failed thread bb doesn't tell its lead about (no bb parent) wakes the lead through the plugin", async () => {
@@ -130,7 +130,7 @@ test("a plain turn end goes into the lead's next digest as INFO and wakes no one
   await w.emit("thread.idle", { thread: w.stuck, lastAssistantText: "parser done" });
   await w.settle();
   assert.equal(w.leadWakes().length, 0);
-  assert.match(w.unread(), /notice from orchestrator; INFO\n[^\n]*finished a turn\. Last words: "parser done"/);
+  assert.match(w.unread(), /notice from orchestrator; low [^\n]*finished a turn\. Last words: "parser done"/);
 });
 
 test("a thread spawned under auto is left as it was: bb tells its lead, the plugin adds nothing", async () => {
@@ -159,7 +159,7 @@ for (const kind of ["handed-off successor", "adopted thread"] as const)
     await w.emit("thread.idle", { thread: t, lastAssistantText: "done for now" });
     await w.settle();
     assert.equal(w.leadWakes().length, 0, "a turn end wakes no one");
-    assert.match(w.unread(), /INFO\n[^\n]*finished a turn\. Last words: "done for now"/, "it rides in the next digest");
+    assert.match(w.unread(), /low [^\n]*finished a turn\. Last words: "done for now"/, "it rides in the next digest");
     await w.emit("interaction.pending", { thread: t, interaction: { id: "int-s" } });
     await w.settle();
     assert.equal(w.leadWakes().length, 1, "a thread blocked on a prompt still wakes its lead");
@@ -172,6 +172,6 @@ test("nothing in the server sets auto any more: spawn, handoff and the startup r
   const spawn = src.slice(src.indexOf('name: "orch_spawn_thread"'), src.indexOf('name: "orch_resolve"'));
   assert.match(spawn, /parentNotifications: "stuck"/);
   assert.equal(src.match(/parentNotifications: "auto"/g), null);
-  assert.equal(src.match(/parentNotifications: "stuck"/g)?.length, 4, "spawn, handoff, the startup reconcile (notify-level.test.ts), and a moved auto child while it changes parent, which then gets its own level back");
+  assert.equal(src.match(/parentNotifications: "stuck"/g)?.length, 5, "spawn, handoff (plain create and keyed intent), the startup reconcile (notify-level.test.ts), and a moved auto child while it changes parent, which then gets its own level back");
   assert.match(src, /parent: async \(id, parentThreadId, notify\) => \{ await bb\.sdk\.threads\.update\(\{ threadId: id, parentThreadId, parentNotifications: notify \}\)/);
 });

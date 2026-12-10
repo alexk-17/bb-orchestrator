@@ -35,7 +35,7 @@ export const lanesCss = /* css */ `
 .wb-pname b { font-weight: 600; min-width: 0; overflow-wrap: anywhere; }
 .wb-pname svg { width: 14px; height: 14px; flex: none; color: var(--muted-foreground); }
 .wb-dot { width: 8px; height: 8px; border-radius: 9999px; flex: none; background: var(--wb-tone, var(--muted-foreground)); }
-.wb-badge { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9999px; flex: none; font-size: 12px; font-weight: 600; line-height: 18px; text-align: center; background: ${tint(KIND_TONES.asked)}; color: ${css(KIND_TONES.asked)}; }
+.wb-badge { min-width: 20px; height: 20px; padding: 0 6px; border-radius: 9999px; flex: none; font-size: 11px; font-weight: 600; line-height: 20px; text-align: center; background: ${tint(KIND_TONES.asked)}; color: ${css(KIND_TONES.asked)}; }
 .wb-pm { grid-row: 2; grid-column: 1; display: flex; align-items: center; gap: 6px; padding-left: 20px; height: 16px; }
 .wb-now { grid-row: 2; grid-column: 2; min-width: 0; font-size: 12px; line-height: 16px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .wb-now.wide { grid-column: 1 / -1; padding-left: 20px; }
@@ -53,7 +53,7 @@ export const lanesCss = /* css */ `
 .wb-mini .t { font-size: 12px; font-weight: 500; line-height: 16px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .wb-lane.open .wb-mini .t { -webkit-line-clamp: 4; }
 .wb-rp { display: block; font-size: 12px; line-height: 16px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wb-k { display: inline-block; height: 16px; padding: 0 4px; margin-right: 4px; border-radius: 3px; font-style: normal; font-size: 12px; font-weight: 600; line-height: 16px; white-space: nowrap; background: var(--accent); color: var(--muted-foreground); }
+.wb-k { display: inline-flex; align-items: center; height: 20px; padding: 0 6px; margin-right: 4px; border-radius: 9999px; font-style: normal; font-size: 11px; font-weight: 600; line-height: 20px; white-space: nowrap; background: var(--accent); color: var(--muted-foreground); }
 .wb-note { display: flex; align-items: center; gap: 4px; min-height: 20px; padding: 0 5px; border: 1px dashed var(--input); border-radius: 5px; font-size: 12px; color: var(--muted-foreground); min-width: 0; }
 .wb-note svg { width: 12px; height: 12px; flex: none; }
 .wb-note span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

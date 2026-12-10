@@ -16,15 +16,36 @@ export function isThreadGone(e: unknown): boolean {
  * not-found. A not-found counts only in a pass where bb found at least one thread: a bb that comes up answering
  * not-found for every thread retires nobody.
  */
-export async function lookThreads<T extends { status?: string; archivedAt?: number | null }>(engine: Engine, agents: Agent[], get: (threadId: string) => Promise<T>, signal?: AbortSignal): Promise<Map<string, T>> {
+export async function lookThreads<T extends { status?: string; archivedAt?: number | null }>(
+  engine: Engine,
+  agents: Agent[],
+  get: (threadId: string) => Promise<T>,
+  signal?: AbortSignal,
+  syncStatus = false,
+): Promise<Map<string, T>> {
   const found = new Map<string, T>();
   const missing: string[] = [];
   for (const a of agents) {
     if (signal?.aborted) return found;
+    const before = engine.agentByThread(a.threadId);
     try {
       const thread = await get(a.threadId);
+      if (signal?.aborted) return found;
       found.set(a.threadId, thread);
-      engine.threadFound(a.threadId, thread.archivedAt ? "archived" : thread.status);
+      const next = thread.archivedAt ? "archived" : thread.status;
+      engine.threadFound(a.threadId, next);
+      if (syncStatus && before && next) {
+        const cur = engine.agentByThread(a.threadId);
+        if (
+          cur &&
+          cur.status === before.status &&
+          cur.activeAt === before.activeAt &&
+          cur.status !== next &&
+          !(cur.status === "stopped" && !thread.archivedAt)
+        ) {
+          engine.setStatus(a.threadId, next);
+        }
+      }
     } catch (e) {
       if (isThreadGone(e)) missing.push(a.threadId);
     }

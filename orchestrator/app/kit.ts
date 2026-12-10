@@ -114,6 +114,7 @@ export function listRow(p: Project, lanes: Lane[] | undefined, now: number, quie
   const needs = needCount(p, lanes) + scoping;
   const blocked = blockersOf(p).length;
   const waits = p.summary?.waits.length ?? 0;
+  const foldedWaits = p.summary?.staleWaits?.length ?? 0;
   const prs = prsInFlight(p).length;
   const number: ChipSpec | null = needs
     ? { tone: "need", icon: "you", word: `${needs} for you` }
@@ -121,9 +122,11 @@ export function listRow(p: Project, lanes: Lane[] | undefined, now: number, quie
       ? { tone: "blocked", icon: "blocked", word: `${blocked} blocked` }
       : waits
         ? { tone: "quiet", icon: "wait", word: `${waits} ${waits === 1 ? "wait" : "waits"}` }
-        : prs
-          ? { tone: "quiet", icon: "pr", word: `${prs} ${prs === 1 ? "PR" : "PRs"}` }
-          : null;
+        : foldedWaits
+          ? { tone: "quiet", icon: "wait", word: `${foldedWaits} folded ${foldedWaits === 1 ? "wait" : "waits"}` }
+          : prs
+            ? { tone: "quiet", icon: "pr", word: `${prs} ${prs === 1 ? "PR" : "PRs"}` }
+            : null;
   const t = p.summary?.threads;
   const s = p.status;
   const out = !!p.summary?.statusOutOfDate;
@@ -246,7 +249,7 @@ type Planner = NonNullable<NonNullable<ScopeProject["tasks"]>[number]["planner"]
 export interface ScopeEntry {
   key: string;
   slug: string;
-  task: { id: string; name: string } | null;
+  task: { id: string; name: string; openedAt?: number } | null;
   /** The task's live scoping thread (1.13.0); none for the whole project, or while the lead plans the task itself. */
   planner?: Planner | null;
 }
@@ -256,7 +259,12 @@ export const scopeKey = (slug: string, task: string | null) => (task ? `${slug}/
 export function scopeEntries(projects: ScopeProject[]): ScopeEntry[] {
   return projects.flatMap((p) => [
     ...(p.whole !== false ? [{ key: p.slug, slug: p.slug, task: null }] : []),
-    ...(p.tasks ?? []).map((t) => ({ key: scopeKey(p.slug, t.id), slug: p.slug, task: { id: t.id, name: t.name }, planner: t.planner ?? null })),
+    ...(p.tasks ?? []).map((t) => ({
+      key: scopeKey(p.slug, t.id),
+      slug: p.slug,
+      task: { id: t.id, name: t.name, ...(t.openedAt != null ? { openedAt: t.openedAt } : {}) },
+      planner: t.planner ?? null,
+    })),
   ]);
 }
 
