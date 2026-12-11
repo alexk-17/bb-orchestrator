@@ -4,9 +4,11 @@ import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import plugin from "../server.ts";
+import { MIGRATIONS, migrate } from "../core/db.ts";
 import { Engine } from "../core/engine.ts";
 import { checked, spawnSelection } from "../core/provider.ts";
 import { matchPlanThreadSpec } from "../core/profiles.ts";
+import { resolveJobProfileWithFallbacks } from "../core/readiness.ts";
 import { WRITES } from "../contract.ts";
 
 const SCRATCH = join(import.meta.dirname, "..", ".scratch-test");
@@ -110,7 +112,23 @@ const DEFAULT_PROVIDERS: Record<string, { provider: CatalogProvider; models: Cat
   },
 };
 
-async function harness(opts: { settings?: Record<string, unknown>; providers?: typeof DEFAULT_PROVIDERS } = {}) {
+type HarnessPoolState = {
+  enabled: boolean;
+  status?: unknown;
+  resources?: { resources: { id: string; providerId?: string }[] };
+  error?: Error;
+  listError?: Error;
+  stalled?: boolean;
+};
+
+async function harness(opts: {
+  settings?: Record<string, unknown>;
+  providers?: typeof DEFAULT_PROVIDERS;
+  pool?: HarnessPoolState;
+  usageLimits?: Record<string, unknown>;
+  disabledProviders?: Set<string>;
+  catalogError?: Error;
+} = {}) {
   const root = mkdtempSync(join(SCRATCH, "profiles-"));
   roots.push(root);
   const repo = join(root, "repo");
@@ -122,6 +140,9 @@ async function harness(opts: { settings?: Record<string, unknown>; providers?: t
   const dbPath = join(root, "data.db");
   const db = Object.assign(new DatabaseSync(dbPath), { name: dbPath });
   const catalog = opts.providers ?? DEFAULT_PROVIDERS;
+  const disabledProviders = opts.disabledProviders ?? new Set<string>();
+  const poolState: HarnessPoolState = opts.pool ?? { enabled: false };
+  let catalogError: Error | null = opts.catalogError ?? null;
   const spawned: Record<string, unknown>[] = [];
   const tools = new Map<string, { execute: (args: any, ctx: { threadId: string }) => Promise<{ content: { text: string }[]; isError?: boolean }> }>();
   const routes = new Map<string, (c: any) => Promise<any>>();
@@ -134,6 +155,7 @@ async function harness(opts: { settings?: Record<string, unknown>; providers?: t
     system: {
       version: async () => ({ version: "0.70.0" }),
       config: async () => ({ primaryHostId: "host-1" }),
+      ...(opts.usageLimits ? { usageLimits: async () => opts.usageLimits } : {}),
     },
     hosts: { list: async () => [{ id: "host-1", type: "persistent", status: "connected", lifecycle: { phase: "active" } }] },
     projects: {
@@ -143,7 +165,14 @@ async function harness(opts: { settings?: Record<string, unknown>; providers?: t
     },
     environments: { get: async () => ({ id: "env-lead", hostId: "host-1", path: repo }) },
     providers: {
-      catalog: async () => Object.values(catalog).map((c) => ({ id: c.provider.id, displayName: c.provider.displayName ?? c.provider.id, enabled: true })),
+      catalog: async () => {
+        if (catalogError) throw catalogError;
+        return Object.values(catalog).map((c) => ({
+          id: c.provider.id,
+          displayName: c.provider.displayName ?? c.provider.id,
+          enabled: !disabledProviders.has(c.provider.id),
+        }));
+      },
       list: async () => Object.values(catalog).map((c) => c.provider),
       models: async ({ providerId }: { providerId?: string }) => {
         const entry = providerId ? catalog[providerId] : Object.values(catalog)[0];
@@ -164,7 +193,22 @@ async function harness(opts: { settings?: Record<string, unknown>; providers?: t
       queuedMessages: { list: async () => [] },
       experimental_listPluginMetadata: async () => ({ threads: [] }),
     },
-    plugins: { list: async () => ({ plugins: [] }) },
+    plugins: {
+      list: async () => {
+        if (poolState.listError) throw poolState.listError;
+        return { plugins: poolState.enabled ? [{ id: "account-pool", enabled: true }] : [] };
+      },
+      callRpc: async ({ pluginId, method, outputSchema }: { pluginId: string; method: string; outputSchema: { parse: (v: unknown) => unknown } }) => {
+        if (pluginId !== "account-pool") throw new Error(`unexpected rpc ${pluginId}.${method}`);
+        if (poolState.stalled) return new Promise(() => {});
+        if (method === "provider-usage.v1.listResources") {
+          return outputSchema.parse(poolState.resources ?? { resources: [] });
+        }
+        if (method !== "status.get") throw new Error(`unexpected rpc ${pluginId}.${method}`);
+        if (poolState.error) throw poolState.error;
+        return outputSchema.parse(poolState.status);
+      },
+    },
   };
 
   const bb: any = new Proxy({}, {
@@ -226,7 +270,24 @@ async function harness(opts: { settings?: Record<string, unknown>; providers?: t
     return { status, ...payload };
   };
 
-  return { root, dbPath, db, e, cos, lead, spawned, callTool, post, rpcs, approvePlan, sdk, runCli: (args: string[]) => cliRun!(args, {}) };
+  return {
+    root,
+    dbPath,
+    db,
+    e,
+    cos,
+    lead,
+    spawned,
+    callTool,
+    post,
+    rpcs,
+    approvePlan,
+    sdk,
+    poolState,
+    disabledProviders,
+    setCatalogError: (err: Error | null) => { catalogError = err; },
+    runCli: (args: string[]) => cliRun!(args, {}),
+  };
 }
 
 test("a spawn by profile uses the profile's provider, model and effort", async () => {
@@ -618,4 +679,471 @@ test("review-fix-6: orch_spawn_thread reply includes resolved provider, model, e
   assert.match(rProfile.text, /claude-opus-4-6/);
   assert.match(rProfile.text, /high/);
   assert.match(rProfile.text, /accept-edits/);
+});
+
+const THREE_PROVIDERS: typeof DEFAULT_PROVIDERS = {
+  "vendor-a": {
+    provider: { id: "vendor-a", displayName: "Vendor A", available: true, capabilities: { permissionModes: ["accept-edits", "full"] } },
+    permissionCeiling: "full",
+    models: [{ id: "model-alpha", model: "model-alpha", isDefault: true, reasoningDiscovery: "known", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }] }],
+  },
+  "vendor-b": {
+    provider: { id: "vendor-b", displayName: "Vendor B", available: true, capabilities: { permissionModes: ["accept-edits", "full"] } },
+    permissionCeiling: "full",
+    models: [{ id: "model-beta", model: "model-beta", isDefault: true, reasoningDiscovery: "known", defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }] }],
+  },
+  "vendor-c": {
+    provider: { id: "vendor-c", displayName: "Vendor C", available: true, capabilities: { permissionModes: ["accept-edits", "full"] } },
+    permissionCeiling: "full",
+    models: [{ id: "model-gamma", model: "model-gamma", isDefault: true, reasoningDiscovery: "known", defaultReasoningEffort: "low", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }, { reasoningEffort: "high" }] }],
+  },
+};
+
+async function seedThreeProfiles(h: Awaited<ReturnType<typeof harness>>) {
+  assert.equal((await h.callTool("orch_profiles", { action: "set_profile", name: "tier-a", provider: "vendor-a", model: "model-alpha", reasoning: "high" })).ok, true);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_profile", name: "tier-b", provider: "vendor-b", model: "model-beta", reasoning: "medium" })).ok, true);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_profile", name: "tier-c", provider: "vendor-c", model: "model-gamma", reasoning: "low" })).ok, true);
+}
+
+test("fallback validation rejects unknown profiles, duplicates, primary in list, and cycles", async () => {
+  const h = await harness({ providers: THREE_PROVIDERS });
+  await seedThreeProfiles(h);
+
+  const unknown = await h.callTool("orch_profiles", { action: "set_job", job: "review", profile: "tier-a", fallbacks: ["no-such-profile"] });
+  assert.equal(unknown.ok, false);
+  assert.match(unknown.text, /unknown fallback profile/i);
+
+  const dup = await h.callTool("orch_profiles", { action: "set_job", job: "review", profile: "tier-a", fallbacks: ["tier-b", "tier-b"] });
+  assert.equal(dup.ok, false);
+  assert.match(dup.text, /duplicate fallback/i);
+
+  const primaryInList = await h.callTool("orch_profiles", { action: "set_job", job: "review", profile: "tier-a", fallbacks: ["tier-b", "tier-a"] });
+  assert.equal(primaryInList.ok, false);
+  assert.match(primaryInList.text, /cannot contain primary/i);
+
+  assert.equal((await h.callTool("orch_profiles", { action: "set_profile", name: "job-a", provider: "vendor-a", model: "model-alpha" })).ok, true);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_profile", name: "job-b", provider: "vendor-b", model: "model-beta" })).ok, true);
+  const selfCycle = await h.callTool("orch_profiles", { action: "set_job", job: "job-a", profile: "tier-a", fallbacks: ["job-a"] });
+  assert.equal(selfCycle.ok, false);
+  assert.match(selfCycle.text, /cycle/i);
+
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "job-a", profile: "tier-a", fallbacks: ["job-b"] })).ok, true);
+  const twoCycle = await h.callTool("orch_profiles", { action: "set_job", job: "job-b", profile: "tier-b", fallbacks: ["job-a"] });
+  assert.equal(twoCycle.ok, false);
+  assert.match(twoCycle.text, /cycle/i);
+});
+
+test("orch_profiles sets, lists, reorders, clears fallbacks and logs every change in history", async () => {
+  const h = await harness({ providers: THREE_PROVIDERS });
+  await seedThreeProfiles(h);
+
+  const set1 = await h.callTool("orch_profiles", { action: "set_job", job: "review", profile: "tier-a", fallbacks: ["tier-b", "tier-c"] });
+  assert.equal(set1.ok, true, set1.text);
+  assert.match(set1.text, /fallbacks: tier-b, tier-c/);
+
+  const listed = await h.callTool("orch_profiles", { action: "list" }, h.lead.threadId);
+  assert.equal(listed.ok, true, listed.text);
+  assert.match(listed.text, /review -> tier-a \(fallbacks: tier-b, tier-c\)/);
+
+  const reordered = await h.post(WRITES.jobMapSet, { job: "review", profile: "tier-a", fallbacks: ["tier-c", "tier-b"] });
+  assert.equal(reordered.ok, true);
+  assert.deepEqual(h.e.jobMapping("review")?.fallbacks, ["tier-c", "tier-b"]);
+
+  const cleared = await h.callTool("orch_profiles", { action: "set_job", job: "review", fallbacks: [] });
+  assert.equal(cleared.ok, true, cleared.text);
+  assert.deepEqual(h.e.jobMapping("review")?.fallbacks, []);
+
+  const mappingHistory = h.e.profileHistory(20).filter((x) => x.kind === "mapping" && x.name === "review");
+  assert.equal(mappingHistory.length, 3);
+  assert.deepEqual((mappingHistory[0]!.prev as { fallbacks?: string[] }).fallbacks, ["tier-c", "tier-b"]);
+  assert.deepEqual((mappingHistory[0]!.next as { fallbacks?: string[] }).fallbacks, []);
+  assert.deepEqual((mappingHistory[1]!.prev as { fallbacks?: string[] }).fallbacks, ["tier-b", "tier-c"]);
+  assert.deepEqual((mappingHistory[1]!.next as { fallbacks?: string[] }).fallbacks, ["tier-c", "tier-b"]);
+  assert.equal(mappingHistory[2]!.prev, null);
+  assert.deepEqual((mappingHistory[2]!.next as { fallbacks?: string[] }).fallbacks, ["tier-b", "tier-c"]);
+});
+
+test("spawn steps down to fallback when primary reports 0 ready accounts", async () => {
+  const h = await harness({
+    providers: THREE_PROVIDERS,
+    pool: {
+      enabled: true,
+      status: {
+        accepting: true,
+        routing: { "vendor-a": true, "vendor-b": true },
+        accounts: [
+          { provider: "vendor-a", enabled: true, status: "exhausted", limitWindows: [] },
+          { provider: "vendor-b", enabled: true, status: "ready", limitWindows: [{ utilization: 0.2, resetAt: Date.now() + 60_000 }] },
+        ],
+      },
+    },
+  });
+  await seedThreeProfiles(h);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "review", profile: "tier-a", fallbacks: ["tier-b", "tier-c"] })).ok, true);
+
+  const plan = h.approvePlan("1. Review change", 1);
+  const r = await h.callTool("orch_spawn_thread", { plan, title: "Review change", prompt: "Inspect code.", job: "review" }, h.lead.threadId);
+  assert.equal(r.ok, true, r.text);
+  assert.equal(h.spawned.length, 1);
+  assert.equal(h.spawned[0]!.providerId, "vendor-b");
+  assert.equal(h.spawned[0]!.model, "model-beta");
+  assert.equal((h.spawned[0]!.pluginMetadata as Record<string, unknown>).profile, "tier-b");
+  assert.equal((h.spawned[0]!.pluginMetadata as Record<string, unknown>).job, "review");
+  assert.match(r.text, /fallback 1 of 2: primary tier-a has 0 ready accounts/);
+});
+
+test("spawn selects first ready profile across a 3-profile chain", async () => {
+  const h = await harness({
+    providers: THREE_PROVIDERS,
+    pool: {
+      enabled: true,
+      status: {
+        accepting: true,
+        routing: { "vendor-a": true, "vendor-c": true },
+        accounts: [
+          { provider: "vendor-a", enabled: true, status: "exhausted", limitWindows: [] },
+          { provider: "vendor-c", enabled: true, status: "ready", limitWindows: [] },
+        ],
+      },
+    },
+  });
+  await seedThreeProfiles(h);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "build", profile: "tier-a", fallbacks: ["tier-b", "tier-c"] })).ok, true);
+  h.disabledProviders.add("vendor-b");
+
+  const plan = h.approvePlan("1. Build module", 1);
+  const r = await h.callTool("orch_spawn_thread", { plan, title: "Build module", prompt: "Ship it.", job: "build" }, h.lead.threadId);
+  assert.equal(r.ok, true, r.text);
+  assert.equal(h.spawned.length, 1);
+  assert.equal(h.spawned[0]!.providerId, "vendor-c");
+  assert.equal(h.spawned[0]!.model, "model-gamma");
+  assert.match(r.text, /fallback 2 of 2: primary tier-a has 0 ready accounts; tier-b is not enabled/);
+});
+
+test("unknown readiness keeps the primary profile and records why in the selection note", async () => {
+  const h = await harness({
+    providers: THREE_PROVIDERS,
+    pool: {
+      enabled: true,
+      error: new Error("pool rpc timed out"),
+    },
+  });
+  await seedThreeProfiles(h);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "review", profile: "tier-a", fallbacks: ["tier-b"] })).ok, true);
+
+  const plan = h.approvePlan("1. Check diff", 1);
+  const r = await h.callTool("orch_spawn_thread", { plan, title: "Check diff", prompt: "Verify.", job: "review" }, h.lead.threadId);
+  assert.equal(r.ok, true, r.text);
+  assert.equal(h.spawned.length, 1);
+  assert.equal(h.spawned[0]!.providerId, "vendor-a");
+  assert.equal(h.spawned[0]!.model, "model-alpha");
+  assert.match(r.text, /readiness unknown, kept primary/i);
+  assert.match(r.text, /pool rpc timed out/i);
+});
+
+test("explicit profile or provider/model override ignores job fallbacks", async () => {
+  const h = await harness({
+    providers: THREE_PROVIDERS,
+    pool: {
+      enabled: true,
+      status: {
+        accepting: true,
+        routing: { "vendor-a": true, "vendor-b": true },
+        accounts: [
+          { provider: "vendor-a", enabled: true, status: "exhausted", limitWindows: [] },
+          { provider: "vendor-b", enabled: true, status: "ready", limitWindows: [] },
+        ],
+      },
+    },
+  });
+  await seedThreeProfiles(h);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "review", profile: "tier-a", fallbacks: ["tier-b"] })).ok, true);
+
+  const plan = h.approvePlan("1. Direct profile\n2. Direct provider", 2, [
+    { title: "Direct profile", job: "review" },
+    { title: "Direct provider", job: "review" },
+  ]);
+
+  const r1 = await h.callTool("orch_spawn_thread", { plan, title: "Direct profile", prompt: "Run.", profile: "tier-a" }, h.lead.threadId);
+  assert.equal(r1.ok, true, r1.text);
+  assert.equal(h.spawned[0]!.providerId, "vendor-a");
+  assert.doesNotMatch(r1.text, /fallback/i);
+
+  const r2 = await h.callTool("orch_spawn_thread", { plan, title: "Direct provider", prompt: "Run.", job: "review", provider: "vendor-a", model: "model-alpha" }, h.lead.threadId);
+  assert.equal(r2.ok, true, r2.text);
+  assert.equal(h.spawned[1]!.providerId, "vendor-a");
+  assert.doesNotMatch(r2.text, /fallback/i);
+});
+
+test("deleting a profile listed in a fallback chain is refused until removed from the fallback list", async () => {
+  const h = await harness({ providers: THREE_PROVIDERS });
+  await seedThreeProfiles(h);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "review", profile: "tier-a", fallbacks: ["tier-b", "tier-c"] })).ok, true);
+
+  const refusedTool = await h.callTool("orch_profiles", { action: "delete_profile", name: "tier-b" });
+  assert.equal(refusedTool.ok, false);
+  assert.match(refusedTool.text, /fallback/i);
+  assert.match(refusedTool.text, /review/);
+
+  const refusedHttp = await h.post(WRITES.profileDelete, { name: "tier-b" });
+  assert.equal(refusedHttp.ok, false);
+  assert.match(refusedHttp.error.message, /fallback/i);
+
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "review", profile: "tier-a", fallbacks: ["tier-c"] })).ok, true);
+
+  const deleted = await h.callTool("orch_profiles", { action: "delete_profile", name: "tier-b" });
+  assert.equal(deleted.ok, true, deleted.text);
+  assert.equal(h.e.profile("tier-b"), null);
+});
+
+test("old job_profile_map rows without fallbacks_json migrate and load cleanly", () => {
+  const root = mkdtempSync(join(SCRATCH, "old-mapping-"));
+  roots.push(root);
+  const dbPath = join(root, "legacy.db");
+  const db = new DatabaseSync(dbPath);
+  const fallbackMigIdx = MIGRATIONS.findIndex((sql) => sql.includes("fallbacks_json"));
+  assert.ok(fallbackMigIdx > 0, "fallbacks_json migration must exist");
+  db.exec(`CREATE TABLE _migrations (id INTEGER PRIMARY KEY)`);
+  MIGRATIONS.slice(0, fallbackMigIdx).forEach((sql, idx) => {
+    db.exec(sql);
+    db.prepare(`INSERT INTO _migrations (id) VALUES (?)`).run(idx);
+  });
+
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO agent_profiles (name, provider, model, reasoning, permission_mode, cache_policy, read_only, created_at, updated_at, updated_by)
+     VALUES ('tier-a', 'vendor-a', 'model-alpha', 'high', NULL, NULL, 0, ?, ?, 'owner')`,
+  ).run(now, now);
+  db.prepare(
+    `INSERT INTO job_profile_map (job, profile, updated_at, updated_by)
+     VALUES ('review', 'tier-a', ?, 'owner')`,
+  ).run(now);
+
+  migrate(db as never);
+  const e = new Engine(db as never, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} }, { batchInbox: false });
+  const loaded = e.jobMapping("review");
+  assert.ok(loaded);
+  assert.equal(loaded.job, "review");
+  assert.equal(loaded.profile, "tier-a");
+  assert.deepEqual(loaded.fallbacks, []);
+  const all = e.jobMappings();
+  assert.equal(all.length, 1);
+  assert.deepEqual(all[0]!.fallbacks, []);
+  db.close();
+});
+
+test("pool routing true with 0 enabled accounts falls through to host checks and keeps primary ready", async () => {
+  const h = await harness({
+    providers: THREE_PROVIDERS,
+    pool: {
+      enabled: true,
+      status: {
+        accepting: true,
+        routing: { "vendor-a": true, "vendor-b": true },
+        accounts: [
+          { provider: "vendor-a", enabled: false, status: "disabled", limitWindows: [] },
+          { provider: "vendor-b", enabled: true, status: "ready", limitWindows: [] },
+        ],
+      },
+    },
+  });
+  await seedThreeProfiles(h);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "review", profile: "tier-a", fallbacks: ["tier-b"] })).ok, true);
+
+  const plan = h.approvePlan("1. Review change", 1);
+  const r = await h.callTool("orch_spawn_thread", { plan, title: "Review change", prompt: "Inspect.", job: "review" }, h.lead.threadId);
+  assert.equal(r.ok, true, r.text);
+  assert.equal(h.spawned.length, 1);
+  assert.equal(h.spawned[0]!.providerId, "vendor-a");
+  assert.doesNotMatch(r.text, /fallback/i);
+});
+
+test("exhausted pool account with extraUsage allowed counts as ready", async () => {
+  const h = await harness({
+    providers: THREE_PROVIDERS,
+    pool: {
+      enabled: true,
+      status: {
+        accepting: true,
+        routing: { "vendor-a": true, "vendor-b": true },
+        accounts: [
+          {
+            provider: "vendor-a",
+            enabled: true,
+            status: "exhausted",
+            extraUsage: { status: "allowed" },
+            limitWindows: [{ utilization: 1, resetAt: Date.now() + 60_000, status: "rejected" }],
+          },
+          { provider: "vendor-b", enabled: true, status: "ready", limitWindows: [] },
+        ],
+      },
+    },
+  });
+  await seedThreeProfiles(h);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "review", profile: "tier-a", fallbacks: ["tier-b"] })).ok, true);
+
+  const plan = h.approvePlan("1. Review change", 1);
+  const r = await h.callTool("orch_spawn_thread", { plan, title: "Review change", prompt: "Inspect.", job: "review" }, h.lead.threadId);
+  assert.equal(r.ok, true, r.text);
+  assert.equal(h.spawned.length, 1);
+  assert.equal(h.spawned[0]!.providerId, "vendor-a");
+  assert.doesNotMatch(r.text, /fallback/i);
+});
+
+test("claude-vertex is not prefix-matched against pool key claude while exact metadata providerId still matches", async () => {
+  const providers: typeof DEFAULT_PROVIDERS = {
+    "claude-vertex": {
+      provider: { id: "claude-vertex", displayName: "Claude Vertex", available: true, capabilities: { permissionModes: ["accept-edits", "full"] } },
+      permissionCeiling: "full",
+      models: [{ id: "model-alpha", model: "model-alpha", isDefault: true, reasoningDiscovery: "known", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }],
+    },
+    "claude-code": {
+      provider: { id: "claude-code", displayName: "Claude Code", available: true, capabilities: { permissionModes: ["accept-edits", "full"] } },
+      permissionCeiling: "full",
+      models: [{ id: "model-alpha", model: "model-alpha", isDefault: true, reasoningDiscovery: "known", defaultReasoningEffort: "high", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }],
+    },
+    "vendor-b": THREE_PROVIDERS["vendor-b"]!,
+  };
+  const h = await harness({
+    providers,
+    pool: {
+      enabled: true,
+      status: {
+        accepting: true,
+        routing: { claude: true },
+        accounts: [
+          { id: "acc-1", provider: "claude", enabled: true, status: "exhausted", limitWindows: [] },
+        ],
+      },
+      resources: {
+        resources: [{ id: "acc-1", providerId: "claude-code" }],
+      },
+    },
+  });
+  assert.equal((await h.callTool("orch_profiles", { action: "set_profile", name: "vertex-primary", provider: "claude-vertex", model: "model-alpha", reasoning: "high" })).ok, true);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_profile", name: "code-primary", provider: "claude-code", model: "model-alpha", reasoning: "high" })).ok, true);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_profile", name: "backup", provider: "vendor-b", model: "model-beta", reasoning: "medium" })).ok, true);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "vertex-job", profile: "vertex-primary", fallbacks: ["backup"] })).ok, true);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "code-job", profile: "code-primary", fallbacks: ["backup"] })).ok, true);
+
+  const plan = h.approvePlan("1. Vertex\n2. Code", 2);
+  const rVertex = await h.callTool("orch_spawn_thread", { plan, title: "Vertex", prompt: "Run.", job: "vertex-job" }, h.lead.threadId);
+  assert.equal(rVertex.ok, true, rVertex.text);
+  assert.equal(h.spawned[0]!.providerId, "claude-vertex");
+  assert.doesNotMatch(rVertex.text, /fallback/i);
+
+  const rCode = await h.callTool("orch_spawn_thread", { plan, title: "Code", prompt: "Run.", job: "code-job" }, h.lead.threadId);
+  assert.equal(rCode.ok, true, rCode.text);
+  assert.equal(h.spawned[1]!.providerId, "vendor-b");
+  assert.match(rCode.text, /fallback 1 of 1: primary code-primary has 0 ready accounts/);
+});
+
+test("a 100% model-B usageLimits window keeps model-A primary ready while a general 100% window steps down", async () => {
+  const future = new Date(Date.now() + 3_600_000).toISOString();
+  const h = await harness({
+    providers: THREE_PROVIDERS,
+    usageLimits: {
+      "vendor-a": {
+        status: "ok",
+        accountEmail: null,
+        planLabel: null,
+        windows: [
+          { label: "Weekly limit", kind: "weekly", model: "model-beta", usedPercent: 100, resetsAt: future },
+          { label: "Extra usage", usedPercent: 100, cost: { limitUsdCents: 1000, usedUsdCents: 1000 }, resetsAt: future },
+          { label: "Opaque bucket", usedPercent: 100, resetsAt: future },
+        ],
+      },
+      "vendor-b": {
+        status: "ok",
+        accountEmail: null,
+        planLabel: null,
+        windows: [
+          { label: "Weekly limit", kind: "weekly", usedPercent: 100, resetsAt: future },
+        ],
+      },
+      "vendor-c": {
+        status: "ok",
+        accountEmail: null,
+        planLabel: null,
+        windows: [
+          { label: "Weekly limit", kind: "weekly", usedPercent: 25, resetsAt: future },
+        ],
+      },
+    },
+  });
+  await seedThreeProfiles(h);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "model-a-job", profile: "tier-a", fallbacks: ["tier-c"] })).ok, true);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "general-cap-job", profile: "tier-b", fallbacks: ["tier-c"] })).ok, true);
+
+  const plan = h.approvePlan("1. Model A\n2. General cap", 2);
+  const r1 = await h.callTool("orch_spawn_thread", { plan, title: "Model A", prompt: "Run.", job: "model-a-job" }, h.lead.threadId);
+  assert.equal(r1.ok, true, r1.text);
+  assert.equal(h.spawned[0]!.providerId, "vendor-a");
+  assert.doesNotMatch(r1.text, /fallback/i);
+
+  const r2 = await h.callTool("orch_spawn_thread", { plan, title: "General cap", prompt: "Run.", job: "general-cap-job" }, h.lead.threadId);
+  assert.equal(r2.ok, true, r2.text);
+  assert.equal(h.spawned[1]!.providerId, "vendor-c");
+  assert.match(r2.text, /fallback 1 of 1: primary tier-b is at usage limit/);
+});
+
+test("a stalled SDK call resolves to unknown within the shared 5s deadline and keeps the primary", async () => {
+  const h = await harness({
+    providers: THREE_PROVIDERS,
+    pool: {
+      enabled: true,
+      stalled: true,
+    },
+  });
+  await seedThreeProfiles(h);
+  assert.equal((await h.callTool("orch_profiles", { action: "set_job", job: "review", profile: "tier-a", fallbacks: ["tier-b"] })).ok, true);
+
+  const plan = h.approvePlan("1. Stalled readiness", 1);
+  const startedAt = Date.now();
+  const r = await h.callTool("orch_spawn_thread", { plan, title: "Stalled readiness", prompt: "Run.", job: "review" }, h.lead.threadId);
+  const elapsedMs = Date.now() - startedAt;
+  assert.equal(r.ok, true, r.text);
+  assert.ok(elapsedMs < 6_000, `expected bounded deadline under 6000ms, got ${elapsedMs}ms`);
+  assert.equal(h.spawned.length, 1);
+  assert.equal(h.spawned[0]!.providerId, "vendor-a");
+  assert.match(r.text, /readiness unknown, kept primary/i);
+  assert.match(r.text, /timed out/i);
+
+  let usageStarted = false;
+  let modelsStarted = false;
+  let bothInFlight = false;
+  const profiles = new Map([
+    ["tier-a", h.e.profile("tier-a")!],
+    ["tier-b", h.e.profile("tier-b")!],
+  ]);
+  const parallelOut = await resolveJobProfileWithFallbacks(
+    {
+      providers: {
+        models: async ({ providerId }: { providerId?: string }) => {
+          modelsStarted = true;
+          await new Promise((res) => setTimeout(res, 20));
+          if (usageStarted) bothInFlight = true;
+          return {
+            modelLoadError: null,
+            providers: [{ id: providerId ?? "vendor-a", available: true }],
+            models: [],
+          } as never;
+        },
+      },
+      system: {
+        usageLimits: async () => {
+          usageStarted = true;
+          await new Promise((res) => setTimeout(res, 20));
+          if (modelsStarted) bothInFlight = true;
+          return {};
+        },
+      },
+    },
+    { hostId: "host-1" },
+    { job: "review", profile: "tier-a", fallbacks: ["tier-b"], updatedAt: Date.now(), updatedBy: "person" },
+    (name) => profiles.get(name) ?? null,
+    { timeoutMs: 2_000 },
+  );
+  assert.equal(parallelOut.profile.name, "tier-a");
+  assert.equal(bothInFlight, true);
 });

@@ -1,6 +1,6 @@
 import { Fragment, useId, useState, type FormEvent } from "react";
 import type { z } from "zod";
-import { ChevronDown, Plus, Trash2, Pencil } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, Pencil, Plus, Trash2, X } from "lucide-react";
 import {
   WRITES,
   type ProfileCatalog,
@@ -14,6 +14,7 @@ import { JOB_TYPE_RE, PROFILE_NAME_RE } from "../core/profiles.ts";
 import { THREAD_PERMISSION_MODES, THREAD_REASONING, type PermissionMode } from "../core/provider.ts";
 import { gate, useGate, write } from "./store.ts";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
+import { Badge } from "./ui/badge.tsx";
 import { Card, CardContent } from "./ui/card.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
@@ -104,6 +105,7 @@ export function ProfilesView({
   const [jobName, setJobName] = useState("");
   const [jobProfile, setJobProfile] = useState("");
   const [jobError, setJobError] = useState<string | null>(null);
+  const [fallbackPick, setFallbackPick] = useState<Record<string, string>>({});
   const [historyOpen, setHistoryOpen] = useState(false);
 
   const nameId = useId();
@@ -237,9 +239,37 @@ export function ProfilesView({
     if (out?.ok) setJobName("");
   };
 
-  const remapJob = (job: string, profile: string) => {
-    const body: z.input<typeof jobMapSetBody> = { job, profile };
+  const saveMapping = (job: string, profile: string, fallbacks: string[]) => {
+    const body: z.input<typeof jobMapSetBody> = { job, profile, fallbacks };
     void write(WRITES.jobMapSet, body, { kind: "other", where: "profiles", after: refetchAll });
+  };
+
+  const remapJob = (m: ProfilesViewData["mappings"][number], profile: string) => {
+    const nextFallbacks = (m.fallbacks ?? []).filter((f) => f !== profile);
+    saveMapping(m.job, profile, nextFallbacks);
+  };
+
+  const addFallback = (m: ProfilesViewData["mappings"][number]) => {
+    const picked = fallbackPick[m.job];
+    if (!picked) return;
+    const current = m.fallbacks ?? [];
+    if (picked === m.profile || current.includes(picked)) return;
+    setFallbackPick((prev) => ({ ...prev, [m.job]: "" }));
+    saveMapping(m.job, m.profile, [...current, picked]);
+  };
+
+  const removeFallback = (m: ProfilesViewData["mappings"][number], index: number) => {
+    const next = (m.fallbacks ?? []).filter((_, i) => i !== index);
+    saveMapping(m.job, m.profile, next);
+  };
+
+  const moveFallback = (m: ProfilesViewData["mappings"][number], index: number, delta: -1 | 1) => {
+    const next = [...(m.fallbacks ?? [])];
+    const targetIdx = index + delta;
+    if (targetIdx < 0 || targetIdx >= next.length) return;
+    const [moved] = next.splice(index, 1);
+    next.splice(targetIdx, 0, moved!);
+    saveMapping(m.job, m.profile, next);
   };
 
   const removeJob = (job: string) => {
@@ -361,40 +391,162 @@ export function ProfilesView({
               <ItemGroup>
                 {data.mappings.map((m, idx) => {
                   const target = profileByName.get(m.profile);
+                  const fallbacks = m.fallbacks ?? [];
+                  const used = new Set([m.profile, ...fallbacks]);
+                  const availableFallbacks = data.profiles.filter((p) => !used.has(p.name));
+                  const chosenFallback = fallbackPick[m.job] ?? "";
+                  const canAddFallback = Boolean(chosenFallback && availableFallbacks.some((p) => p.name === chosenFallback));
                   return (
                     <Fragment key={m.job}>
                       {idx > 0 ? <ItemSeparator /> : null}
-                      <Item size="sm" className="min-w-0 flex-wrap items-start gap-2 px-0" data-job-row={m.job}>
-                        <ItemContent className="min-w-0 flex-1 basis-48">
-                          <ItemTitle className="min-w-0 flex-wrap gap-2">
-                            <span className="font-medium [overflow-wrap:anywhere]">{m.job}</span>
-                            {target ? (
-                              <span className="orch-mono text-muted-foreground [overflow-wrap:anywhere]">
-                                {target.provider} / {target.model}
-                              </span>
-                            ) : null}
-                          </ItemTitle>
-                          <ItemFooter className="min-w-0 flex-wrap justify-start gap-2 text-xs text-muted-foreground">
-                            <span>{m.updatedBy}</span>
-                            <span>{when(m.updatedAt)}</span>
-                          </ItemFooter>
-                        </ItemContent>
-                        <ItemActions className="shrink-0 flex-wrap">
-                          <Select value={m.profile} onValueChange={(v) => remapJob(m.job, v)} disabled={busy}>
-                            <SelectTrigger size="sm" className="max-w-40 min-w-28 [@media(pointer:coarse)]:min-h-11" aria-label={`Profile for ${m.job}`} data-job-select={m.job}>
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              {data.profiles.map((p) => (
-                                <SelectItem key={p.name} value={p.name}>
-                                  {p.name}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                          <Btn size="sm" tone="danger" icon={<Trash2 className="size-3.5" />} aria-label={`Remove ${m.job}`} data-job-delete={m.job} className="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11" disabled={busy} onClick={() => removeJob(m.job)} />
-                        </ItemActions>
-                      </Item>
+                      <div className="flex min-w-0 flex-col gap-2.5 py-3" data-job-row={m.job}>
+                        <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
+                          <div className="flex min-w-0 flex-1 basis-40 flex-wrap items-center gap-x-2 gap-y-1">
+                            <span className="font-medium [overflow-wrap:anywhere]" data-job-name={m.job}>
+                              {m.job}
+                            </span>
+                            <span className="text-xs text-muted-foreground">{m.updatedBy}</span>
+                            <span className="text-xs text-muted-foreground">{when(m.updatedAt)}</span>
+                          </div>
+                          <Btn
+                            size="sm"
+                            tone="danger"
+                            icon={<Trash2 className="size-3.5" />}
+                            aria-label={`Remove ${m.job}`}
+                            data-job-delete={m.job}
+                            className="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                            disabled={busy}
+                            onClick={() => removeJob(m.job)}
+                          />
+                        </div>
+
+                        <ol className="m-0 flex min-w-0 list-none flex-col gap-1.5 p-0" data-job-chain={m.job}>
+                          <li
+                            className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2"
+                            data-job-primary={m.job}
+                          >
+                            <div className="flex min-w-0 flex-1 basis-44 flex-wrap items-center gap-2">
+                              <Badge variant="default" className="shrink-0">
+                                1 · Primary
+                              </Badge>
+                              <Select value={m.profile} onValueChange={(v) => remapJob(m, v)} disabled={busy}>
+                                <SelectTrigger
+                                  size="sm"
+                                  className="w-auto max-w-full min-w-28 [@media(pointer:coarse)]:min-h-11"
+                                  aria-label={`Primary profile for ${m.job}`}
+                                  data-job-select={m.job}
+                                >
+                                  <SelectValue placeholder={m.profile}>{m.profile}</SelectValue>
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {data.profiles.map((p) => (
+                                    <SelectItem key={p.name} value={p.name}>
+                                      {p.name}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                              {target ? (
+                                <span className="orch-mono min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
+                                  {target.provider} / {target.model}
+                                </span>
+                              ) : null}
+                            </div>
+                          </li>
+
+                          {fallbacks.map((fbName, fbIdx) => {
+                            const fbProfile = profileByName.get(fbName);
+                            return (
+                              <li
+                                key={fbName}
+                                className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2"
+                                data-job-fallback={`${m.job}:${fbIdx}`}
+                              >
+                                <div className="flex min-w-0 flex-1 basis-40 flex-wrap items-center gap-2">
+                                  <Badge variant="secondary" className="shrink-0" data-fallback-step={String(fbIdx + 1)}>
+                                    {fbIdx + 2} · Fallback {fbIdx + 1}
+                                  </Badge>
+                                  <span className="font-medium [overflow-wrap:anywhere]">{fbName}</span>
+                                  {fbProfile ? (
+                                    <span className="orch-mono min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
+                                      {fbProfile.provider} / {fbProfile.model}
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1">
+                                  <Btn
+                                    size="sm"
+                                    tone="outline"
+                                    icon={<ArrowUp className="size-3.5" />}
+                                    aria-label={`Move fallback ${fbName} up for ${m.job}`}
+                                    data-fallback-up={`${m.job}:${fbIdx}`}
+                                    className="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                                    disabled={busy || fbIdx === 0}
+                                    onClick={() => moveFallback(m, fbIdx, -1)}
+                                  />
+                                  <Btn
+                                    size="sm"
+                                    tone="outline"
+                                    icon={<ArrowDown className="size-3.5" />}
+                                    aria-label={`Move fallback ${fbName} down for ${m.job}`}
+                                    data-fallback-down={`${m.job}:${fbIdx}`}
+                                    className="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                                    disabled={busy || fbIdx === fallbacks.length - 1}
+                                    onClick={() => moveFallback(m, fbIdx, 1)}
+                                  />
+                                  <Btn
+                                    size="sm"
+                                    tone="ghost"
+                                    icon={<X className="size-3.5" />}
+                                    aria-label={`Remove fallback ${fbName} from ${m.job}`}
+                                    data-fallback-remove={`${m.job}:${fbIdx}`}
+                                    className="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                                    disabled={busy}
+                                    onClick={() => removeFallback(m, fbIdx)}
+                                  />
+                                </div>
+                              </li>
+                            );
+                          })}
+                        </ol>
+
+                        {availableFallbacks.length > 0 ? (
+                          <div className="flex min-w-0 flex-wrap items-center gap-2" data-job-fallback-add={m.job}>
+                            <Select
+                              value={chosenFallback}
+                              onValueChange={(v) => setFallbackPick((prev) => ({ ...prev, [m.job]: v }))}
+                              disabled={busy}
+                            >
+                              <SelectTrigger
+                                size="sm"
+                                className="min-w-44 flex-1 sm:max-w-56 [@media(pointer:coarse)]:min-h-11"
+                                aria-label={`Add fallback for ${m.job}`}
+                                data-fallback-select={m.job}
+                              >
+                                <SelectValue placeholder="Choose fallback" />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {availableFallbacks.map((p) => (
+                                  <SelectItem key={p.name} value={p.name}>
+                                    {p.name}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            <Btn
+                              size="sm"
+                              tone="outline"
+                              icon={<Plus className="size-3.5" />}
+                              data-fallback-add-btn={m.job}
+                              className="[@media(pointer:coarse)]:min-h-11"
+                              disabled={busy || !canAddFallback}
+                              onClick={() => addFallback(m)}
+                            >
+                              Add fallback
+                            </Btn>
+                          </div>
+                        ) : null}
+                      </div>
                     </Fragment>
                   );
                 })}

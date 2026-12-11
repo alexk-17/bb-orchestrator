@@ -289,8 +289,29 @@ async function surfaces(): Promise<Surface[]> {
     resolvedRecent: [],
   };
 
+  const profilesFixture = {
+    data: {
+      profiles: [
+        { name: "tier-primary", provider: "vendor-a", model: "model-alpha", reasoning: "high", permissionMode: "accept-edits" as const, cachePolicy: null, readOnly: false, createdAt: NOW - 86_400_000, updatedAt: NOW - 3_600_000, updatedBy: "person" },
+        { name: "tier-backup", provider: "vendor-b", model: "model-beta", reasoning: "medium", permissionMode: "accept-edits" as const, cachePolicy: null, readOnly: false, createdAt: NOW - 86_400_000, updatedAt: NOW - 1_800_000, updatedBy: "person" },
+        { name: "tier-reserve", provider: "vendor-c", model: "model-gamma", reasoning: "low", permissionMode: null, cachePolicy: null, readOnly: true, createdAt: NOW - 86_400_000, updatedAt: NOW - 900_000, updatedBy: "person" },
+        { name: "tier-extra", provider: "vendor-d", model: "model-delta", reasoning: null, permissionMode: null, cachePolicy: null, readOnly: false, createdAt: NOW - 86_400_000, updatedAt: NOW - 600_000, updatedBy: "person" },
+      ],
+      mappings: [
+        { job: "code-review", profile: "tier-primary", fallbacks: ["tier-backup", "tier-reserve"], updatedAt: NOW - 600_000, updatedBy: "person" },
+        { job: "quick-check", profile: "tier-backup", fallbacks: [], updatedAt: NOW - 300_000, updatedBy: "cos" },
+      ],
+      history: [
+        { seq: 1, kind: "mapping" as const, action: "set" as const, name: "code-review", prev: null, next: { job: "code-review", profile: "tier-primary", fallbacks: ["tier-backup", "tier-reserve"] }, by: "person", at: NOW - 600_000 },
+      ],
+    },
+    error: null,
+    refetch: async () => {},
+  };
+
   return [
     { name: "settings", at: [390], phone: true, card: "[data-settings-page]", text: "[data-addon-row] > div:first-child", render: async () => pane(h(SettingsView, { section: "add-ons", onSection() {}, board: emptyQuery, wakeRules: emptyQuery, profiles: emptyQuery, profileCatalog: emptyQuery, inUse: new Set<string>(), reviewQueueDryRun: true, onOpenRoute() {}, refetchAll() {} })) },
+    { name: "settings profiles", at: [1440, 390, 360], phone: true, card: "[data-profiles-page]", text: "[data-job-primary]", render: async () => pane(h(SettingsView, { section: "profiles", onSection() {}, board: emptyQuery, wakeRules: emptyQuery, profiles: profilesFixture, profileCatalog: emptyQuery, inUse: new Set<string>(), reviewQueueDryRun: true, onOpenRoute() {}, refetchAll() {} })) },
     { name: "delivered past", at: [390], phone: true, card: "[data-shown]", text: "h3", render: async () => pane(h(DeliverableCard, { d: { ...busyDeliverable, state: "approved" } as never, refetchAll() {}, outputs: [], outputsAfter() {} })) },
     { name: "delivered", at: [390], phone: true, card: "[data-deliverable]", text: "h3", render: async () => pane(h(DeliverableCard, { d: busyDeliverable as never, refetchAll() {}, outputs: [], outputsAfter() {} })) },
     { name: "chat composer", at: [390], phone: true, card: "[data-chat-fixture]", text: "", skipText: true, render: async () => pane(h("div", { "data-chat-fixture": "", className: "orch-cc" }, h("style", null, directCss), h("p", null, "Made-up lead: the sample is ready for your review."), h(Composer, { project: busyProject as never, now: NOW, cos: "Made-up coordinator", busy: false, refetchAll() {}, onFocus() {} }))) },
@@ -537,7 +558,7 @@ async function lay(browser: Browser, s: Surface, at: Width, css: string, bb: { d
     const inputs: string[] = [];
     for (const el of document.querySelectorAll<HTMLElement>('button, a[href], input, textarea, select, [role="menuitem"], [role="option"]')) {
       const b = el.getBoundingClientRect();
-      if (!b.width || !b.height) continue;
+      if (!b.width || !b.height || el.getAttribute("aria-hidden") === "true") continue;
       const name = el.getAttribute("aria-label") || el.textContent?.trim().slice(0, 60) || el.tagName;
       const after = getComputedStyle(el, "::after");
       const hit = after.content !== "none" && after.content !== "normal";

@@ -120,7 +120,8 @@ import { readPersonaPack } from "./personas.ts";
 import { externalMailSchema, integrationRoutes, allowImport } from "./core/integration.ts";
 import { adoptThread, type AdoptThread } from "./core/adopt.ts";
 import { cachePolicyOption, checked, profileSelection, readOnlyOption, spawnSelection, START_DEFAULTS, successorSelection, THREAD_PERMISSION_MODES, THREAD_REASONING, threadPermissionMode, threadSelection, type PermissionMode, type Target } from "./core/provider.ts";
-import { formatProfilesSummary, formatSpawnSelectionNote, normalizeProfileInput, planThreadSpecSchema, spawnProfileMetadata, type AgentProfile } from "./core/profiles.ts";
+import { formatProfilesSummary, formatSpawnSelectionNote, normalizeProfileInput, planThreadSpecSchema, spawnProfileMetadata, type AgentProfile, type JobMapping } from "./core/profiles.ts";
+import { resolveJobProfileWithFallbacks } from "./core/readiness.ts";
 import { ALWAYS_HIGH_KINDS, CONFIGURABLE_WAKE_KINDS, formatWakeRulesSummary } from "./core/wake-rules.ts";
 import { orchHostContract } from "./host-contract.ts";
 import { AUTOCOMPACT_PCT, newProject } from "./core/new-project.ts";
@@ -1345,31 +1346,56 @@ export default async function plugin(bb: BbPluginApi) {
     return { providers, permissionCeiling };
   }
 
-  function resolveSpawnProfile(args: { profile?: string; job?: string; plan?: string; title?: string }): { profile: AgentProfile | null; job: string | null } {
+  type ResolvedSpawnProfile = {
+    profile: AgentProfile | null;
+    job: string | null;
+    mapping: JobMapping | null;
+    explicitProfile: boolean;
+    fallbackNote: string | null;
+  };
+
+  function resolveSpawnProfile(args: { profile?: string; job?: string; plan?: string; title?: string }): ResolvedSpawnProfile {
     if (args.profile && args.job) throw new EngineError("invalid", "give either profile or job, not both");
     let profileName = args.profile?.trim() || null;
     let jobName = args.job?.trim() || null;
+    let explicitProfile = Boolean(profileName);
     if (!profileName && !jobName && args.plan && args.title) {
       const spec = engine.planThreadSpec(args.plan, args.title);
-      if (spec?.profile) profileName = spec.profile;
-      else if (spec?.job) jobName = spec.job;
+      if (spec?.profile) {
+        profileName = spec.profile;
+        explicitProfile = true;
+      } else if (spec?.job) {
+        jobName = spec.job;
+      }
     }
     if (profileName) {
       const found = engine.profile(profileName);
       if (!found) throw new EngineError("not_found", `unknown profile ${profileName}`);
-      return { profile: found, job: null };
+      return { profile: found, job: null, mapping: null, explicitProfile, fallbackNote: null };
     }
     if (jobName) {
-      const found = engine.profileForJob(jobName);
-      if (!found) throw new EngineError("not_found", `no profile mapped for job ${jobName}`);
-      return { profile: found, job: jobName.toLowerCase() };
+      const mapping = engine.jobMapping(jobName);
+      const found = mapping ? engine.profile(mapping.profile) : null;
+      if (!mapping || !found) throw new EngineError("not_found", `no profile mapped for job ${jobName}`);
+      return { profile: found, job: mapping.job, mapping, explicitProfile: false, fallbackNote: null };
     }
-    return { profile: null, job: null };
+    return { profile: null, job: null, mapping: null, explicitProfile: false, fallbackNote: null };
+  }
+
+  async function applyJobFallbacks(
+    resolved: ResolvedSpawnProfile,
+    target: Target,
+    explicitChoice: { provider?: string; model?: string },
+  ): Promise<ResolvedSpawnProfile> {
+    if (resolved.explicitProfile || explicitChoice.provider?.trim() || explicitChoice.model?.trim()) return resolved;
+    if (!resolved.mapping?.fallbacks?.length) return resolved;
+    const picked = await resolveJobProfileWithFallbacks(bb.sdk, target, resolved.mapping, (name) => engine.profile(name));
+    return { ...resolved, profile: picked.profile, fallbackNote: picked.fallbackNote };
   }
 
   bb.agents.registerTool({
     name: "orch_profiles",
-    description: "View agent profiles and job-type mappings (CoS and leads). CoS only: create, update or delete profiles and set or remove job-type mappings. Profiles are validated against the provider catalog before saving; cache policy is passed only to providers that advertise a cache policy session option.",
+    description: "View agent profiles and job-type mappings (CoS and leads). CoS only: create, update or delete profiles and set or remove job-type mappings and ordered fallback lists. Profiles are validated against the provider catalog before saving; cache policy is passed only to providers that advertise a cache policy session option.",
     presentation: { label: { pending: "Managing agent profiles", completed: "Managed agent profiles" } },
     parameters: z.object({
       action: z.enum(["list", "set_profile", "delete_profile", "set_job", "unset_job"]).default("list"),
@@ -1381,7 +1407,8 @@ export default async function plugin(bb: BbPluginApi) {
       cache_policy: z.string().max(64).nullable().optional().describe("Optional cache policy, passed only when the provider advertises support (for set_profile)"),
       read_only: z.boolean().optional().describe("Require read-only mode or tool restriction; refused if the provider offers none (for set_profile)"),
       job: z.string().min(1).max(40).optional().describe("Job type name (for set_job / unset_job)"),
-      profile: z.string().min(1).max(40).optional().describe("Profile name (for set_job)"),
+      profile: z.string().min(1).max(40).optional().describe("Primary profile name (for set_job; may be omitted when updating fallbacks on an existing mapping)"),
+      fallbacks: z.array(z.string().min(1).max(40)).nullable().optional().describe("Ordered fallback profile names (for set_job; pass [] or null to clear, omit to keep existing)"),
       history_limit: z.number().int().min(0).max(50).optional().describe("History entries to include in list (default 10)"),
     }),
     execute: async (p, { threadId }) => {
@@ -1421,9 +1448,13 @@ export default async function plugin(bb: BbPluginApi) {
           return ok(`Deleted profile ${gone.name}.`);
         }
         if (action === "set_job") {
-          if (!p.job || !p.profile) throw new EngineError("invalid", "set_job needs job and profile");
-          const m = engine.setJobMapping(p.job, p.profile, a.address);
-          return ok(`Mapped job ${m.job} -> ${m.profile}.`);
+          if (!p.job) throw new EngineError("invalid", "set_job needs job and profile");
+          const existing = p.profile ? null : engine.jobMapping(p.job);
+          const targetProfile = p.profile ?? existing?.profile;
+          if (!targetProfile) throw new EngineError("invalid", "set_job needs job and profile");
+          const m = engine.setJobMapping(p.job, targetProfile, a.address, p.fallbacks);
+          const fb = m.fallbacks?.length ? ` (fallbacks: ${m.fallbacks.join(", ")})` : "";
+          return ok(`Mapped job ${m.job} -> ${m.profile}${fb}.`);
         }
         if (!p.job) throw new EngineError("invalid", "unset_job needs job");
         const gone = engine.deleteJobMapping(p.job, a.address);
@@ -1645,8 +1676,13 @@ export default async function plugin(bb: BbPluginApi) {
         const hostId = leadEnv?.hostId;
         if (!hostId) throw new EngineError("bad_state", "can't tell which machine the lead runs on");
         const requestedRepo = p.repo;
+        const finalResolved = await applyJobFallbacks(
+          resolved,
+          requestedRepo === undefined ? { hostId, projectId: lead.projectId } : { hostId },
+          p,
+        );
         const { projectId, selection } = requestedRepo === undefined
-          ? { projectId: lead.projectId, selection: await selectThread({ hostId, projectId: lead.projectId }, p, true, undefined, resolved.profile) }
+          ? { projectId: lead.projectId, selection: await selectThread({ hostId, projectId: lead.projectId }, p, true, undefined, finalResolved.profile) }
           : await oneAtATime(async () => {
               const target = await workerRepoTarget(a.project!, requestedRepo, hostId);
               if (p.base_branch) {
@@ -1655,11 +1691,11 @@ export default async function plugin(bb: BbPluginApi) {
                 if (branch === "invalid") throw new EngineError("invalid", `invalid base branch ${JSON.stringify(p.base_branch)}`);
                 if (branch === "missing") throw new EngineError("bad_state", `base branch ${JSON.stringify(p.base_branch)} does not exist in ${target.path}`);
               }
-              const selection = await selectThread(target.projectId ? { hostId, projectId: target.projectId } : { hostId }, p, true, undefined, resolved.profile);
+              const selection = await selectThread(target.projectId ? { hostId, projectId: target.projectId } : { hostId }, p, true, undefined, finalResolved.profile);
               const projectId = target.projectId ?? (await createBbProject(target.path, hostId)).projectId;
               return { projectId, selection };
             });
-        const selectionNote = formatSpawnSelectionNote(resolved, selection);
+        const selectionNote = formatSpawnSelectionNote(finalResolved, selection);
         const body = {
           projectId,
           environment: { type: "host", hostId, workspace: { type: "managed-worktree", baseBranch: p.base_branch ? { kind: "named", name: p.base_branch } : { kind: "default" } } },
@@ -1673,7 +1709,7 @@ export default async function plugin(bb: BbPluginApi) {
             project: a.project,
             plan: p.plan,
             ...(task ? { scope_task: task.id } : {}),
-            ...spawnProfileMetadata(resolved),
+            ...spawnProfileMetadata(finalResolved),
           },
         } as SpawnArgs;
         if (keyed) {
@@ -4144,7 +4180,7 @@ export default async function plugin(bb: BbPluginApi) {
     return { profile: engine.saveProfile(clean, "person"), warnings };
   });
   write(WRITES.profileDelete, profileDeleteBody, (b) => engine.deleteProfile(b.name, "person"));
-  write(WRITES.jobMapSet, jobMapSetBody, (b) => engine.setJobMapping(b.job, b.profile, "person"));
+  write(WRITES.jobMapSet, jobMapSetBody, (b) => engine.setJobMapping(b.job, b.profile, "person", b.fallbacks));
   write(WRITES.jobMapDelete, jobMapDeleteBody, (b) => engine.deleteJobMapping(b.job, "person"));
   write(WRITES.wakeRuleTier, wakeRuleTierBody, (b) => engine.setWakeRuleTier(b.kind, b.tier, "person"));
   write(WRITES.wakeRuleWindow, wakeRuleWindowBody, (b) => engine.setWakeWindowMinutes(b.lowWindowMinutes, "person"));
@@ -5368,11 +5404,12 @@ export default async function plugin(bb: BbPluginApi) {
             const choice = { provider: flag("provider"), model: flag("model"), reasoning: flag("reasoning") };
             const resolved = resolveSpawnProfile({ profile: flag("profile"), job: flag("job") });
             const workerStart = role === "thread" ? workerStartSettings(choice) : undefined;
-            const needsPlacement = Boolean(workerStart?.permissionMode || resolved.profile?.permissionMode);
+            const needsPlacement = Boolean(workerStart?.permissionMode || resolved.profile?.permissionMode || resolved.mapping?.fallbacks?.length);
             const placement = needsPlacement ? await cliWorkerPlacement(projectId, parent) : undefined;
             const target = placement ? { hostId: placement.hostId, projectId } : { projectId };
-            const selection = resolved.profile
-              ? await selectThread(target, choice, true, workerStart, resolved.profile)
+            const finalResolved = await applyJobFallbacks(resolved, target, choice);
+            const selection = finalResolved.profile
+              ? await selectThread(target, choice, true, workerStart, finalResolved.profile)
               : workerStart
                 ? await selectThread(target, choice, true, workerStart)
                 : await spawnSelection(bb.sdk.providers, target, choice, { defaults: {}, warn: (m) => bb.log.warn(m) });
@@ -5386,7 +5423,7 @@ export default async function plugin(bb: BbPluginApi) {
               pluginMetadata: {
                 role: role!,
                 project,
-                ...spawnProfileMetadata(resolved),
+                ...spawnProfileMetadata(finalResolved),
               },
             } as SpawnArgs;
             if (await keyedCore) {

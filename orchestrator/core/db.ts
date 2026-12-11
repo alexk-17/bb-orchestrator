@@ -668,6 +668,7 @@ export const MIGRATIONS: string[] = [
    ALTER TABLE agents ADD COLUMN stage_at INTEGER`,
   `CREATE TABLE IF NOT EXISTS owner_write_receipts (path TEXT NOT NULL, key TEXT NOT NULL, result TEXT NOT NULL, created_at INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(path, key)) WITHOUT ROWID`,
   `CREATE INDEX IF NOT EXISTS spawns_task ON spawns (task)`,
+  `ALTER TABLE job_profile_map ADD COLUMN fallbacks_json TEXT`,
 ];
 
 /** better-sqlite3 says `open`, node:sqlite `isOpen`; a Db that says neither counts as open. */

@@ -699,6 +699,7 @@ export const agentProfileSchema = z.object({
 export const jobMappingSchema = z.object({
   job: z.string(),
   profile: z.string(),
+  fallbacks: z.array(z.string()).optional(),
   updatedAt: z.number(),
   updatedBy: z.string(),
 });

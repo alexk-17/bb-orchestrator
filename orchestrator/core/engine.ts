@@ -51,6 +51,8 @@ import {
   matchPlanThreadSpec,
   normalizeProfileInput,
   normalizeSlug,
+  parseFallbacks,
+  validateJobMappingFallbacks,
   type AgentProfile,
   type AgentProfileInput,
   type JobMapping,
@@ -8237,8 +8239,16 @@ export class Engine {
     return tx(this.db, () => {
       const prev = this.profile(key);
       if (!prev) throw new EngineError("not_found", `unknown profile ${key}`);
-      const mapped = (this.db.prepare(`SELECT job FROM job_profile_map WHERE profile = ? ORDER BY job`).all(key) as { job: string }[]).map((r) => r.job);
+      const allMappings = this.jobMappings();
+      const mapped = allMappings.filter((m) => m.profile === key).map((m) => m.job);
+      const fallbackFor = allMappings.filter((m) => (m.fallbacks ?? []).includes(key)).map((m) => m.job);
+      if (mapped.length && fallbackFor.length) {
+        throw new EngineError("bad_state", `profile ${key} is mapped to job(s): ${mapped.join(", ")} and listed as a fallback for job(s): ${fallbackFor.join(", ")}; update or unmap them first`);
+      }
       if (mapped.length) throw new EngineError("bad_state", `profile ${key} is mapped to job(s): ${mapped.join(", ")}; unmap them first`);
+      if (fallbackFor.length) {
+        throw new EngineError("bad_state", `profile ${key} is listed as a fallback for job(s): ${fallbackFor.join(", ")}; remove it from those fallback lists first`);
+      }
       this.db.prepare(`DELETE FROM agent_profiles WHERE name = ?`).run(key);
       this.db
         .prepare(`INSERT INTO agent_profile_history (kind, action, name, prev_json, next_json, by_address, at) VALUES ('profile', 'delete', ?, ?, NULL, ?, ?)`)
@@ -8250,16 +8260,30 @@ export class Engine {
   }
 
   jobMappings(): JobMapping[] {
-    type Row = { job: string; profile: string; updated_at: number; updated_by: string };
+    type Row = { job: string; profile: string; fallbacks_json?: string | null; updated_at: number; updated_by: string };
     const rows = this.db.prepare(`SELECT * FROM job_profile_map ORDER BY job`).all() as Row[];
-    return rows.map((r) => ({ job: r.job, profile: r.profile, updatedAt: r.updated_at, updatedBy: r.updated_by }));
+    return rows.map((r) => ({
+      job: r.job,
+      profile: r.profile,
+      fallbacks: parseFallbacks(r.fallbacks_json),
+      updatedAt: r.updated_at,
+      updatedBy: r.updated_by,
+    }));
   }
 
   jobMapping(job: string): JobMapping | null {
     const key = normalizeSlug(job, JOB_TYPE_RE, "job");
-    type Row = { job: string; profile: string; updated_at: number; updated_by: string };
+    type Row = { job: string; profile: string; fallbacks_json?: string | null; updated_at: number; updated_by: string };
     const r = this.db.prepare(`SELECT * FROM job_profile_map WHERE job = ?`).get(key) as Row | undefined;
-    return r ? { job: r.job, profile: r.profile, updatedAt: r.updated_at, updatedBy: r.updated_by } : null;
+    return r
+      ? {
+          job: r.job,
+          profile: r.profile,
+          fallbacks: parseFallbacks(r.fallbacks_json),
+          updatedAt: r.updated_at,
+          updatedBy: r.updated_by,
+        }
+      : null;
   }
 
   profileForJob(job: string): AgentProfile | null {
@@ -8267,28 +8291,42 @@ export class Engine {
     return m ? this.profile(m.profile) : null;
   }
 
-  setJobMapping(job: string, profile: string, by: string): JobMapping {
+  setJobMapping(job: string, profile: string, by: string, fallbacks?: readonly string[] | null): JobMapping {
     const jobKey = normalizeSlug(job, JOB_TYPE_RE, "job");
     const profileKey = normalizeSlug(profile, PROFILE_NAME_RE, "profile");
     const at = this.now();
     return tx(this.db, () => {
-      if (!this.profile(profileKey)) throw new EngineError("not_found", `unknown profile ${profileKey}`);
-      const prev = this.jobMapping(jobKey);
+      const known = new Set(this.profiles().map((p) => p.name));
+      if (!known.has(profileKey)) throw new EngineError("not_found", `unknown profile ${profileKey}`);
+      const allMappings = this.jobMappings();
+      const prev = allMappings.find((m) => m.job === jobKey) ?? null;
+      const rawFallbacks = fallbacks === undefined
+        ? (prev?.fallbacks ?? []).filter((f) => f !== profileKey)
+        : fallbacks === null
+          ? []
+          : fallbacks;
+      const cleanFallbacks = validateJobMappingFallbacks(jobKey, profileKey, rawFallbacks, known, allMappings);
+      const fallbacksJson = cleanFallbacks.length ? JSON.stringify(cleanFallbacks) : null;
       this.db
         .prepare(
-          `INSERT INTO job_profile_map (job, profile, updated_at, updated_by)
-           VALUES (?, ?, ?, ?)
+          `INSERT INTO job_profile_map (job, profile, fallbacks_json, updated_at, updated_by)
+           VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(job) DO UPDATE SET
              profile = excluded.profile,
+             fallbacks_json = excluded.fallbacks_json,
              updated_at = excluded.updated_at,
              updated_by = excluded.updated_by`,
         )
-        .run(jobKey, profileKey, at, by);
+        .run(jobKey, profileKey, fallbacksJson, at, by);
       const next = this.jobMapping(jobKey)!;
       this.db
         .prepare(`INSERT INTO agent_profile_history (kind, action, name, prev_json, next_json, by_address, at) VALUES ('mapping', 'set', ?, ?, ?, ?, ?)`)
         .run(jobKey, prev ? JSON.stringify(prev) : null, JSON.stringify(next), by, at);
-      this.boardAdd("notice", by, null, `Job ${jobKey} -> ${profileKey}`, prev ? `was ${prev.profile}` : "new mapping", jobKey);
+      const chainLabel = cleanFallbacks.length ? `${profileKey} (fallbacks: ${cleanFallbacks.join(", ")})` : profileKey;
+      const prevLabel = prev
+        ? `was ${prev.profile}${prev.fallbacks?.length ? ` (fallbacks: ${prev.fallbacks.join(", ")})` : ""}`
+        : "new mapping";
+      this.boardAdd("notice", by, null, `Job ${jobKey} -> ${chainLabel}`, prevLabel, jobKey);
       this.ports.changed();
       return next;
     });
