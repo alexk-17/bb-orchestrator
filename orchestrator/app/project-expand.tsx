@@ -1173,6 +1173,7 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         quiet={prCount === 0}
         phone={phone}
         bar
+        capped
         data-expand-section="prs"
       >
         {() => (
@@ -1291,6 +1292,7 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
           defaultOpen={false}
           phone={phone}
           bar
+          capped
           data-expand-section="deliverable"
         >
           {() => (

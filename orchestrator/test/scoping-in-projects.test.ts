@@ -116,7 +116,7 @@ function fixture() {
     lead: { address: "lead:fjord-mobile", threadId: "thr_lead_fm", status: "active", mon: null },
     tasks: [],
   });
-  const statusCard = makeCard("d-scope-status", { title: "Status ask", statusAsk: true, options: [{ id: "1", label: "Not for me", detail: "", recommended: false }] });
+  const questionCard = makeCard("d-scope-q", { title: "Choose target audience?" });
   const planCard = makeCard("d-scope-plan", { title: "Start 2 read-only investigations?", kind: "plan" });
   const doneCard = makeCard("d-scope-done", { title: "Scoping done?", question: "Scoping done? Ready to start building?", scopingDone: { summary: "Goal and plan settled", projectMd: "/projects/harbor-docs/PROJECT.md" } });
   const taskCard = makeCard("d-scope-task", { title: "Pick storage engine?", scopeTask: "st-arch" });
@@ -132,7 +132,7 @@ function fixture() {
         mode: "scoping",
         lead: scopingProject.lead,
         tasks: [{ id: "st-arch", name: "Architecture", openedAt: NOW - 3600_000, planner: null }],
-        cards: [statusCard, planCard, doneCard, taskCard],
+        cards: [questionCard, planCard, doneCard, taskCard],
       },
     ],
     badge: 4,
@@ -153,7 +153,7 @@ function fixture() {
     ...d,
     latest: { rev: 1, summary: d.summary, at: new Date(d.updatedAt).toISOString(), proofs: 0, shot: null },
   })) as unknown as DeliverableRows;
-  return { scopingProject, activeProject, statusCard, planCard, doneCard, taskCard, regularCard, scopeDeliverable, regularDeliverable, scope, needs, deliverables, deliverableRows };
+  return { scopingProject, activeProject, questionCard, planCard, doneCard, taskCard, regularCard, scopeDeliverable, regularDeliverable, scope, needs, deliverables, deliverableRows };
 }
 
 test("scoping project, its cards and deliverables render on its project card and in the right sidebar, and nowhere else", () => {
@@ -202,7 +202,7 @@ test("scoping project, its cards and deliverables render on its project card and
   const railNeeds = html.slice(needsStart, motionStart);
   const railMotion = html.slice(motionStart, todayStart);
 
-  for (const id of ["d-scope-status", "d-scope-plan", "d-scope-done", "d-scope-task", "del-scope-1"]) {
+  for (const id of ["d-scope-q", "d-scope-plan", "d-scope-done", "d-scope-task", "del-scope-1"]) {
     assert.ok(!railNeeds.includes(id), `${id} never renders in Needs a word`);
     assert.ok(!railMotion.includes(id), `${id} never renders in Also in motion`);
   }
@@ -231,17 +231,17 @@ test("scoping project, its cards and deliverables render on its project card and
       }),
     ),
   );
-  for (const id of ["d-scope-status", "d-scope-plan", "d-scope-done", "d-scope-task", "del-scope-1"]) {
+  for (const id of ["d-scope-q", "d-scope-plan", "d-scope-done", "d-scope-task", "del-scope-1"]) {
     assert.ok(expandHtml.includes(`data-ask-item="${id}"`), `${id} renders inside the project card's Needs you bar`);
   }
   assert.match(expandHtml, /Scoping done\?/);
-  assert.match(expandHtml, /Status ask/);
+  assert.match(expandHtml, /Question/);
   assert.match(expandHtml, /Plan/);
   assert.match(expandHtml, /Architecture/);
   assert.match(expandHtml, /Scoping architecture brief/);
   assert.match(expandHtml, /data-expand-section="deliverable"/, "project card includes Deliverables bar for scoping deliverables");
 
-  for (const id of ["d-scope-status", "d-scope-plan", "d-scope-done", "d-scope-task"]) {
+  for (const id of ["d-scope-q", "d-scope-plan", "d-scope-done", "d-scope-task"]) {
     const sheetHtml = renderToStaticMarkup(
       h(DockedSheet, {
         sheet: { kind: "item", id },

@@ -86,8 +86,8 @@ function setupProps() {
 test("desktop and phone cards drop repeated inline row composers in favour of Talk to lead", () => {
   assert.doesNotMatch(plain, /<input[^>]*aria-label="Message to lead:garden"/);
   assert.match(plain, /data-talk="garden"/);
-  const phoneAsk = draw({ phone: true, queue: [{ kind: "card", id: "d", at: 1, project: "garden", title: "Choose a path", card: { statusAsk: true, id: "d", rev: 1, options: [], blocks: [], prs: [] } }] });
-  assert.match(phoneAsk, /data-ask-item="d"/, "a phone status ask renders in Needs a word");
+  const phoneAsk = draw({ phone: true, queue: [{ kind: "card", id: "d", at: 1, project: "garden", title: "Choose a path", card: { id: "d", rev: 1, options: [], blocks: [], prs: [] } }] });
+  assert.match(phoneAsk, /data-ask-item="d"/, "a phone ask renders in Needs a word");
   assert.match(phoneAsk, /data-talk="garden"/);
 });
 

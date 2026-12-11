@@ -1,9 +1,3 @@
-import { statusAskToFile } from "./status-ask.ts";
-// The orchestrator's engine: who is who, decisions, mail, rules and the board, over one SQLite database.
-//
-// Every write is a transaction on the store; delivery to a bb thread is a separate step (`flush`) that the server
-// runs through bb's SDK. An item is written before it is sent, so a crash between the two re-sends it, marked
-// "(again)" — never loses it. Nothing here calls a model: escalation, resends and dead letters are the `tick`.
 import { agentOwnerAction, answerOwnerRecheck, changeOwnerAction, sweepOwnerActions } from "./owner-actions.ts";
 import { cosLine, feedPage, feedThread, ownerMailPrint, type CosLineEntry, type FeedFilter, type FeedMsg, type FeedPage, type FeedPrompt, type FeedSource, type FeedThread } from "./feed.ts";
 import { BUSY_STATUSES } from "./attach-state.ts";
@@ -876,6 +870,7 @@ export class Engine {
     this.settleRelayedCards();
     if (this.settings.batchInbox) this.closeLegacyStuckNotices();
     else this.stopStuckAlarm();
+    this.mootStatusAsks();
     // the project page's history: once, from what the older tables say. It must never stop the plugin from starting.
     try {
       if (backfillEvents(this.db, this.now())) this.ports.log("events: backfilled the project history log");
@@ -3581,32 +3576,18 @@ export class Engine {
     return row.rev;
   }
 
-  reconcileStatusAsks(): void {
-    if (this.closed) return;
+  private mootStatusAsks(): void {
     tx(this.db, () => {
-      if (this.cursor("status-asks.backfilled") !== null) return;
-      const rows = this.db.prepare("SELECT s.project, s.json FROM lead_status s JOIN projects p ON p.slug=s.project WHERE p.archived_at IS NULL").all() as { project: string; json: string }[];
+      if (this.cursor("status-asks.mooted") !== null) return;
+      const rows = this.db
+        .prepare(`SELECT json FROM decisions WHERE state IN ('open', 'asked') AND json_extract(json, '$.orchestrator.status_ask') = 1 ORDER BY id`)
+        .all() as { json: string }[];
       for (const row of rows) {
-        const status = decodeStatus(row.json);
-        const lead = this.agentByAddress(`lead:${row.project}`);
-        if (status && lead && this.syncStatusAsk(lead, status))
-          this.db.prepare("UPDATE lead_status SET json=? WHERE project=?").run(JSON.stringify(status), row.project);
+        const d = JSON.parse(row.json) as Decision;
+        if (d.orchestrator.status_ask) this.mootTree(d, "status asks no longer file cards", "orchestrator");
       }
-      this.setCursor("status-asks.backfilled", this.now());
+      this.setCursor("status-asks.mooted", this.now());
     });
-  }
-
-  private syncStatusAsk(a: Agent, status: LeadStatus): boolean {
-    const question = statusAskToFile(this.db, a.project!, status, this.settings.owner ?? "");
-    if ((status.askCard?.question ?? null) === question) return false;
-    const previous = status.askCard && this.decision(status.askCard.id);
-    if (previous && (previous.state === "open" || previous.state === "asked")) this.mootTree(previous, "the lead changed the status ask", a.address);
-    delete status.askCard;
-    if (question) {
-      const card = this.fileOwnerBlocker(a, null, 0, "Status ask", question);
-      status.askCard = { id: card.id, question };
-    }
-    return true;
   }
 
   publishStatus(a: Agent, p: StatusParams, ownerActionHost?: string | null): LeadStatus {
@@ -3627,7 +3608,6 @@ export class Engine {
           if (marked.has(step.id)) step.ownerBlocker = true;
         }
       }
-      this.syncStatusAsk(a, s);
       const json = JSON.stringify(s);
       this.db
         .prepare(
@@ -3680,14 +3660,14 @@ export class Engine {
     else this.save(d, "notify", by, why, null);
   }
 
-  private fileOwnerBlocker(a: Agent, task: string | null, n: number, stepTitle: string, blocker: string): Decision {
+  private fileOwnerBlocker(a: Agent, task: string, n: number, stepTitle: string, blocker: string): Decision {
     const t = this.now();
-    const title = task ? `Blocked on you: ${stepTitle}` : stepTitle;
-    const options: Opt[] = task ? [
+    const title = `Blocked on you: ${stepTitle}`;
+    const options: Opt[] = [
       { id: "1", label: "Done", detail: "You gave the access or the go; the lead carries on" },
       { id: "2", label: "Not now", detail: "It stays blocked; say why in a note" },
-    ] : [{ id: "dismiss", label: "Not for me", detail: "Withdraw this status ask" }];
-    const context = !task ? "The lead asked in its status. Your reply goes to the lead." : `Step ${n} of ${a.project}'s plan can't move until you act. Your answer goes to the lead, who clears the blocker; this card closes when it does.`;
+    ];
+    const context = `Step ${n} of ${a.project}'s plan can't move until you act. Your answer goes to the lead, who clears the blocker; this card closes when it does.`;
     const d: Decision = {
       schema: 1,
       id: decisionId(t),
@@ -3697,7 +3677,7 @@ export class Engine {
       created_at: iso(t),
       updated_at: iso(t),
       project: a.project,
-      request_key: task ? `owner-blocker:${task}` : null,
+      request_key: `owner-blocker:${task}`,
       request: { by: { role: a.role, project: a.project, thread: a.threadId, terminal: null, machine: null, address: a.address }, title: title.length > 60 ? `${title.slice(0, 59)}…` : title, question: blocker, context, options, blocks: [] },
       reply_to: { labels: { "orchestrator.address": a.address }, terminal: null, machine: null },
       ask: null,
@@ -3720,10 +3700,11 @@ export class Engine {
         triage: { filed_at: null, due_at: null, triaged_at: null, by: null, escalated_at: null },
         forwarded_by: null,
         plan: null,
-        ...(task ? { task, owner_blocker: { task, cleared_at: null } } : { status_ask: true }),
+        task,
+        owner_blocker: { task, cleared_at: null },
       },
     };
-    this.save(d, "add", a.address, task ? `owner blocker on ${task}` : "owner ask from the lead status", null);
+    this.save(d, "add", a.address, `owner blocker on ${task}`, null);
     if (this.isScoping(a.project)) {
       this.fileInScope(d, a.address, false);
       return d;
@@ -3737,7 +3718,7 @@ export class Engine {
         sender: "orchestrator",
         kind: "notice",
         ref: d.id,
-        body: !task ? `${a.address} asked the owner in its status. See card ${d.id}.` : `${a.address} marked step ${n} ${JSON.stringify(stepTitle)} (${task}) blocked on ${this.owner.name}: ${JSON.stringify(blocker)}. Card ${d.id} went straight to ${this.owner.name}'s Needs you; no rule settles it. orch_moot it if it no longer needs ${this.owner.name}.`,
+        body: `${a.address} marked step ${n} ${JSON.stringify(stepTitle)} (${task}) blocked on ${this.owner.name}: ${JSON.stringify(blocker)}. Card ${d.id} went straight to ${this.owner.name}'s Needs you; no rule settles it. orch_moot it if it no longer needs ${this.owner.name}.`,
         key: `owner-blocker:${d.id}`,
         needsAck: false,
       });
@@ -4118,7 +4099,6 @@ export class Engine {
     return tx(this.db, () => {
       const d = this.mustDecision(id);
       if (d.orchestrator.asker !== by.address) throw new EngineError("forbidden", `only ${d.orchestrator.asker}, who asked ${id}, revises it`);
-      if (d.orchestrator.status_ask) throw new EngineError("invalid", "Change the question in the lead status.");
       if (d.orchestrator.owner_blocker) throw new EngineError("invalid", `${id} is a generated owner blocker: reword the step blocker in orch_status`);
       const why = oneLine(input.why ?? "", 300, "why (what made the card stale)");
       if (d.state !== "open" && d.state !== "asked") throw new EngineError("bad_state", `${id} is ${d.state}${d.withdrawn ? ` (${d.withdrawn.moot ? "moot" : "withdrawn"}: ${d.withdrawn.reason})` : ""}: only an unanswered card can be revised; ask again with a new card`);
@@ -4580,7 +4560,6 @@ export class Engine {
     return tx(this.db, () => {
       const d = this.cosDecision(by, id, revision);
       const p = this.mustDecision(into);
-      if (p.orchestrator.status_ask || d.orchestrator.status_ask) throw new EngineError("forbidden", "A status ask takes a direct reply and cannot absorb another decision.");
       if (p.id === d.id) throw new EngineError("invalid", "a decision can't merge into itself");
       // the duplicate takes the destination's answer: judged a duplicate of a version its asker has since revised, it isn't
       const now = p.orchestrator.revised?.count ?? 0;
@@ -4857,19 +4836,6 @@ export class Engine {
       if (option !== null && !opt) throw new EngineError("invalid", `no option ${option}`);
       if (!opt && !t) throw new EngineError("invalid", "pick an option or write a note");
       if (!opt && !d.ask.allow_text) throw new EngineError("invalid", "this question needs an option");
-      if (d.orchestrator.status_ask && d.project) {
-        if (opt && opt.id !== "dismiss") throw new EngineError("invalid", "Reply in text or choose Not for me.");
-        if (opt?.id === "dismiss") this.mootTree(d, t ? `Not for me — ${t}` : "Not for me", "person");
-        else {
-          const message = this.ownerMessage(d.project, t!, null, [], `decision:${d.id}`);
-          d.state = "answered";
-          d.deferred = null;
-          d.answer = { option: null, label: null, text: t, by: "person", via, at: iso(this.now()), source: message.id };
-          this.save(d, "answer", "person", "sent to the lead", rev);
-        }
-        this.releaseHeld();
-        return this.mustDecision(id);
-      }
       d.state = "answered";
       d.answer = { option: opt?.id ?? null, label: opt?.label ?? null, text: t, by: "person", via, at: iso(this.now()), source: "bb-orchestrator" };
       const wasDeferred = d.deferred !== null;

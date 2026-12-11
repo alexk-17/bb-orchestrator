@@ -38,7 +38,6 @@ export const cardSchema = z.object({
   context: z.string(),
   options: z.array(opt),
   boardReview: z.object({ deliverable: z.string(), rev: z.number() }).optional(),
-  statusAsk: z.boolean().optional(),
   allowText: z.boolean(),
   askedAt: z.string(),
   escalated: z.boolean(),

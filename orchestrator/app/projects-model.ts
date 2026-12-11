@@ -250,7 +250,7 @@ export function itemRecommendation(item: OwnerItem, now: number): string {
     const prPart = pr?.number ? `PR #${pr.number}${pr.checks === "passing" ? " passing" : ""}` : "";
     if (item.card.merge) return [prPart || "Merge decision", rec ? `Rec: ${rec.label}` : ""].filter(Boolean).join(" · ");
     if (rec) return [`Rec: ${rec.label}`, prPart].filter(Boolean).join(" · ");
-    return item.card.statusAsk ? "Reply to lead status" : "Needs your answer";
+    return "Needs your answer";
   }
   if (item.kind === "action") {
     const a = item.action.action;
@@ -399,7 +399,7 @@ export function railAskPolicy(item: OwnerItem): RailAskPolicy {
   }
   const c = item.card;
   if (c.merge || c.kind === "plan" || isPlanCard(c)) return { mode: "sheet", label: "Review" };
-  if (c.statusAsk || c.scopingDone || c.options.length === 0) return { mode: "sheet", label: "Reply" };
+  if (c.scopingDone || c.options.length === 0) return { mode: "sheet", label: "Reply" };
   const rec = c.options.find((o) => o.recommended) ?? c.options[0]!;
   if (rec.label.length > RAIL_ONE_CLICK_MAX) return { mode: "sheet", label: "Answer" };
   return { mode: "one-click-answer", label: rec.label, optionId: rec.id };
@@ -411,7 +411,6 @@ export function railItemKindLabel(item: OwnerItem): string {
   if (item.kind === "interaction") return "Prompt";
   if (item.card.merge) return "Merge";
   if (item.card.scopingDone) return "Scoping done?";
-  if (item.card.statusAsk) return "Status ask";
   if (item.card.kind === "plan" || isPlanCard(item.card)) return "Plan";
   return "Question";
 }

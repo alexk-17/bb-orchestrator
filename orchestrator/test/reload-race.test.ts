@@ -204,7 +204,6 @@ test("a closed engine's deferred entry points do nothing and never throw", async
     assert.doesNotThrow(() => e.tick(), how);
     assert.equal(e.nextWakeAt(), null, how);
     assert.doesNotThrow(() => e.ensureProject("later", null), how);
-    assert.doesNotThrow(() => e.reconcileStatusAsks(), how);
     assert.equal(delivered, 0, how);
   }
 });

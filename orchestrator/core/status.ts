@@ -32,7 +32,6 @@ export interface Wait {
 }
 
 export interface LeadStatus {
-  askCard?: { id: string; question: string };
   goal: string;
   /**
    * `id`: the step's work-board task (core/tasks.ts), set by the engine on publish; absent on statuses stored before it.
@@ -152,14 +151,12 @@ export const leadStatusSchema = z.object({
   by: z.string(),
 });
 const storedStatus = leadStatusSchema.extend({
-  askCard: z.object({ id: z.string(), question: z.string() }).optional(),
   steps: z.array(z.object({ id: z.string().optional(), title: z.string(), state: z.enum(STEP_STATES), blocker: z.string().optional(), ownerBlocker: z.literal(true).optional(), stage: z.enum(STEP_STAGES).optional(), stageAt: stamp.optional() })),
 });
 
-/** A stored status as written, or null when the row isn't one: every reader treats a damaged row as no status. */
 export function decodeStatus(json: string): LeadStatus | null {
-  const v = fromJson(json);
-  return storedStatus.safeParse(v).success ? (v as LeadStatus) : null;
+  const r = storedStatus.safeParse(fromJson(json));
+  return r.success ? (r.data as LeadStatus) : null;
 }
 
 /** A status's waits: its list, or (stored before the list) its one waitingOn, dated from the status. */

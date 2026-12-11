@@ -1009,6 +1009,7 @@ export function WorkstreamGroupedList({
       defaultOpen
       phone={phone}
       bar
+      capped
       data-expand-section="workstreams"
     >
       {() => (

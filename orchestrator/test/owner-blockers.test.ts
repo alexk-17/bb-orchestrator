@@ -5,6 +5,7 @@ import { Engine } from "../core/engine.ts";
 import { DAY_MS, prune } from "../core/retention.ts";
 import { decodeStatus, statusParams } from "../core/status.ts";
 import type { BoardTask } from "../contract.ts";
+import type { Decision } from "../core/model.ts";
 
 const T0 = Date.parse("2026-11-27T10:00:00Z");
 const MIN = 60_000;
@@ -433,84 +434,127 @@ test("a stored owner mark that isn't true reads as no status, so a later publish
   for (const junk of ["false", false, 1]) assert.equal(decodeStatus(status(junk)), null, JSON.stringify(junk));
 });
 
-test("an addressed status ask keeps its card until cleared, including after an answer", () => {
-  const { e, lead, publish } = setup();
-  const update = { working_on: ["Planning"], needs: "Owner: which day should we reserve the studio?" };
-  const first = publish([], { update }).askCard!;
-  assert.equal(e.needsYou().cards[0]?.id, first.id);
-  assert.equal(e.decision(first.id)?.ask?.question, update.needs);
-  assert.equal(publish([], { update }).askCard?.id, first.id);
-  e.personAnswer(first.id, e.decision(first.id)!.rev, null, "Friday", "desktop");
-  e.reconcileStatusAsks();
-  assert.equal(publish([], { update }).askCard?.id, first.id);
-  const other = publish([], { update: { ...update, needs: "Owner: choose a time" } }).askCard!;
-  assert.notEqual(other.id, first.id);
-  e.publishStatus(lead, { update: null });
+function seedStatusAsk(db: DatabaseSync, id: string, state: "open" | "asked" | "answered", atMs: number): void {
+  const at = new Date(atMs).toISOString();
+  const options = [{ id: "dismiss", label: "Not for me", detail: "Withdraw this status ask" }];
+  const d: Decision = {
+    schema: 1,
+    id,
+    rev: state === "open" ? 1 : 2,
+    state,
+    kind: "question",
+    created_at: at,
+    updated_at: at,
+    project: "demo",
+    request_key: null,
+    request: {
+      by: { role: "lead", project: "demo", thread: "T-lead", terminal: null, machine: null, address: "lead:demo" },
+      title: "Status ask",
+      question: "you: approve X",
+      context: "The lead asked in its status. Your reply goes to the lead.",
+      options,
+      blocks: [],
+    },
+    reply_to: { labels: { "orchestrator.address": "lead:demo" }, terminal: null, machine: null },
+    ask: state === "open" ? null : { by: "engine", at, title: "Status ask", question: "you: approve X", context: "The lead asked in its status. Your reply goes to the lead.", options: options.map((o) => ({ ...o, recommended: false })), allow_text: true },
+    answer: state === "answered" ? { option: null, label: null, text: "Approved", by: "person", via: "desktop", at, source: "i-legacy" } : null,
+    relay: null,
+    ack: null,
+    cos_notified_at: null,
+    owed_from: null,
+    merged_into: null,
+    merged: [],
+    withdrawn: null,
+    deferred: null,
+    returned: null,
+    history: [],
+    orchestrator: {
+      at_level: "person",
+      asker: "lead:demo",
+      origin: "lead:demo",
+      action: null,
+      triage: { filed_at: null, due_at: null, triaged_at: null, by: null, escalated_at: null },
+      forwarded_by: null,
+      plan: null,
+      status_ask: true,
+    },
+  };
+  db.prepare(
+    `INSERT INTO decisions (id, state, at_level, asker, origin, project, action, triage_due_at, deferred_until, deferred_manual, json, updated_at)
+     VALUES (?, ?, 'person', 'lead:demo', 'lead:demo', 'demo', NULL, NULL, NULL, 0, ?, ?)`,
+  ).run(id, state, JSON.stringify(d), atMs);
+}
+
+test("publishing a status with an owner needs line and waiting_on owner files no decision and no Needs you card", () => {
+  const { e, db, publish } = setup();
+  const st = publish([], {
+    waiting_on: { kind: "owner", label: "approve X" },
+    update: { working_on: ["Planning"], at: "ready for sign-off", needs: "you: approve X" },
+  });
+  assert.equal(st.update?.needs, "you: approve X");
+  assert.equal(st.waitingOn.kind, "owner");
+  assert.deepEqual(e.decisions(50), []);
   assert.deepEqual(e.needsYou().cards, []);
-  assert.ok(e.decision(other.id)?.withdrawn?.moot);
+
+  const legacyRow = JSON.stringify({ ...st, askCard: { id: "d-legacy-1", question: "you: approve X" } });
+  assert.equal(decodeStatus(legacyRow)?.update?.needs, "you: approve X");
+  db.prepare("UPDATE lead_status SET json = ? WHERE project = ?").run(legacyRow, "demo");
+  publish([], {
+    waiting_on: { kind: "owner", label: "approve Y" },
+    update: { working_on: ["Planning"], at: "waiting", needs: "Owner: approve Y" },
+  });
+  assert.deepEqual(e.decisions(50), []);
+  assert.deepEqual(e.needsYou().cards, []);
+  const stored = db.prepare("SELECT json FROM lead_status WHERE project = ?").get("demo") as { json: string };
+  assert.equal("askCard" in JSON.parse(stored.json), false);
 });
 
-test("a negative update, another person's wait or an existing review stays off the status-card queue", () => {
-  const { e, lead, publish } = setup();
-  for (const needs of [
-    "Nothing from the owner right now",
-    "Nothing else from you",
-    "Nothing until the chairs arrive",
-    "No review needed",
-    "Until the checks settle",
-    "The reviewer to merge the fix",
-  ]) {
-    publish([], { update: { working_on: ["Testing"], needs } });
-    assert.deepEqual(e.needsYou().cards, []);
+test("startup upgrade moots open and asked status-ask decisions exactly once", () => {
+  const { e, db, publish } = setup();
+  const blockerStatus = publish([{ title: "Wire the importer", state: "current", blocker: access }]);
+  const blockerCard = e.decisions(50)[0]!;
+  assert.equal(blockerCard.orchestrator.owner_blocker?.task, blockerStatus.steps[0]!.id);
+
+  db.prepare("DELETE FROM cursors WHERE name = 'status-asks.mooted'").run();
+  seedStatusAsk(db, "d-status-open", "open", T0 + MIN);
+  seedStatusAsk(db, "d-status-asked", "asked", T0 + 2 * MIN);
+  seedStatusAsk(db, "d-status-answered", "answered", T0 + 3 * MIN);
+
+  const ports = { now: () => T0 + 4 * MIN, deliver: async () => ({ delivery: "sent" as const }), mirror: () => {}, changed: () => {}, log: () => {} };
+  const upgraded = new Engine(db as never, ports, { owner: "the owner" });
+
+  for (const id of ["d-status-open", "d-status-asked"]) {
+    const d = upgraded.decision(id)!;
+    assert.equal(d.state, "withdrawn");
+    assert.equal(d.withdrawn?.moot, true);
+    assert.equal(d.withdrawn?.by, "orchestrator");
+    assert.equal(d.withdrawn?.reason, "status asks no longer file cards");
+    assert.ok(upgraded.items(50).some((it) => it.recipient === "lead:demo" && it.ref === id && it.kind === "notice"));
   }
-  publish([], { update: { working_on: ["Testing"], needs: "Owner: choose the window" } });
-  const d = e.needsYou().cards[0]!;
-  e.personAnswer(d.id, d.rev, "dismiss", "Ask the facilitator", "desktop");
-  assert.equal(e.decision(d.id)?.withdrawn?.moot, true);
-  assert.match(e.decision(d.id)!.withdrawn!.reason, /Ask the facilitator/);
-  assert.ok(e.items(30).some((item) => item.recipient === lead.address && item.ref === d.id && item.body.includes("Ask the facilitator")));
-  assert.deepEqual(e.publishStatus(lead, {}).askCard?.id, d.id);
+  assert.equal(upgraded.decision("d-status-answered")?.state, "answered");
+  assert.equal(upgraded.decision(blockerCard.id)?.state, "asked");
+  assert.deepEqual(upgraded.needsYou().cards.map((c) => c.id), [blockerCard.id]);
+  const cursor = db.prepare("SELECT value FROM cursors WHERE name = 'status-asks.mooted'").get() as { value: number } | undefined;
+  assert.equal(cursor?.value, T0 + 4 * MIN);
+
+  const openRev = upgraded.decision("d-status-open")!.rev;
+  const askedRev = upgraded.decision("d-status-asked")!.rev;
+  seedStatusAsk(db, "d-status-later", "asked", T0 + 5 * MIN);
+  const restarted = new Engine(db as never, { ...ports, now: () => T0 + 6 * MIN }, { owner: "the owner" });
+  assert.equal(restarted.decision("d-status-later")?.state, "asked");
+  assert.equal(restarted.decision("d-status-open")?.rev, openRev);
+  assert.equal(restarted.decision("d-status-asked")?.rev, askedRev);
 });
 
-test("an existing review holds the owner's request without a second card", () => {
-  const { e, lead, publish } = setup();
-  e.deliver(
-    lead,
-    { title: "Setup guide", summary: "Ready to read", proof: [{ kind: "link", caption: "Guide", url: "https://example.org/guide" }] },
-    { roots: [] },
-  );
-  publish([], { waiting_on: { kind: "owner" }, update: { working_on: ["Wrote the guide"], needs: "Owner: look over the setup guide" } });
-  assert.equal(e.needsYou().cards.length, 0);
-});
-
-test("an unrelated review never withdraws an already filed status ask", () => {
-  const { e, lead, publish } = setup();
-  const update = { working_on: ["Planning"], needs: "Owner: choose a day" };
-  const card = publish([], { update }).askCard!;
-  e.deliver(
-    lead,
-    { title: "Draft", summary: "For review", proof: [{ kind: "link", caption: "Draft", url: "https://example.org/draft" }] },
-    { roots: [] },
-  );
-  assert.equal(publish([], { update }).askCard?.id, card.id);
-  assert.equal(e.decision(card.id)?.state, "asked");
-});
-
-test("the direct reply and its acknowledgement belong to the same status card", () => {
-  const { e, lead, publish, at } = setup();
-  const card = publish([], { update: { working_on: ["Planning"], needs: "Owner: choose a day" } }).askCard!;
-  const answered = e.personAnswer(card.id, e.decision(card.id)!.rev, null, "Friday", "desktop");
-  const message = e.items(30).find((item) => item.id === answered.answer!.source)!;
-  assert.equal(message.kind, "owner.message");
-  assert.equal(message.about, "decision:" + card.id);
-  assert.ok(e.items(30).some((item) => item.recipient === "cos" && item.ref === message.id && !item.needsAck));
-  const when = { pr: "https://github.com/example/sample/pull/3", when: "green" };
-  const relay = e.send(lead, "cos", "The owner picked Friday", null, card.id);
-  for (const id of [card.id, message.id, relay.id]) {
-    assert.throws(() => e.ack(lead, id, "done", "Book it", when), /can.t be bound to a PR/);
-  }
-  at(1);
-  e.ack(lead, card.id, "done", "Friday is booked");
-  assert.equal(e.items(30).find((item) => item.id === message.id)?.state, "closed");
-  assert.equal(e.decision(card.id)?.ack?.note, "Friday is booked");
+test("a step owner blocker still files its card when status also carries an owner needs line and owner wait", () => {
+  const s = setup();
+  const st = s.publish([{ title: "Wire the importer", state: "current", blocker: access }], {
+    waiting_on: { kind: "owner", label: "approve X" },
+    update: { working_on: ["Importer"], at: "blocked on access", needs: "you: approve X" },
+  });
+  const all = s.e.decisions(50);
+  assert.equal(all.length, 1);
+  assert.equal(all[0]!.orchestrator.owner_blocker?.task, st.steps[0]!.id);
+  assert.equal(all[0]!.orchestrator.status_ask, undefined);
+  assert.deepEqual(s.e.needsYou().cards.map((c) => c.id), [all[0]!.id]);
 });

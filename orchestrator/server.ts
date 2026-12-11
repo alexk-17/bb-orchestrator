@@ -570,7 +570,6 @@ export default async function plugin(bb: BbPluginApi) {
     async start(signal) {
       if (signal.aborted) return;
       derived = new DerivedTables(engine.changePrints(), (name, e) => bb.log.warn(`change print ${name}: ${String(e)}`));
-      engine.reconcileStatusAsks();
       announcing = true;
       loop.start();
       changed(EVERYTHING);
@@ -3419,7 +3418,6 @@ export default async function plugin(bb: BbPluginApi) {
     context: d.ask?.context ?? d.request.context,
     options: (d.ask?.options ?? d.request.options).map((o, i) => ({ id: o.id, label: o.label, detail: o.detail, recommended: o.recommended ?? i === 0 })),
     ...(d.orchestrator.board_review ? { boardReview: d.orchestrator.board_review } : {}),
-    statusAsk: !!d.orchestrator.status_ask,
     allowText: d.ask?.allow_text ?? true,
     askedAt: d.ask?.at ?? d.created_at,
     escalated: d.orchestrator.triage.escalated_at !== null,

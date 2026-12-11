@@ -23,6 +23,7 @@ export interface FoldSectionProps {
   forceOpen?: boolean;
   phone?: boolean;
   bar?: boolean;
+  capped?: boolean;
   variant?: "expand" | "detail";
   className?: string;
   children: ReactNode | (() => ReactNode);
@@ -89,6 +90,37 @@ export const foldBarCss = `
   margin-left: 8px;
   padding-left: 8px;
 }
+[data-fold-bar="true"] .pe-bar-body[data-fold-capped="true"] {
+  max-height: min(60vh, 560px);
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 4px;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--muted-foreground) 32%, transparent) transparent;
+}
+[data-fold-bar="true"] .pe-bar-body[data-fold-capped="true"]::-webkit-scrollbar {
+  width: 6px;
+}
+[data-fold-bar="true"] .pe-bar-body[data-fold-capped="true"]::-webkit-scrollbar-track {
+  background: transparent;
+}
+[data-fold-bar="true"] .pe-bar-body[data-fold-capped="true"]::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--muted-foreground) 30%, transparent);
+  border-radius: 9999px;
+}
+[data-fold-bar="true"] .pe-bar-body[data-fold-capped="true"]::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--muted-foreground) 48%, transparent);
+}
+[data-fold-bar="true"] .pe-bar-body[data-fold-capped="true"][data-phone="true"] {
+  max-height: min(55dvh, 480px);
+}
+@media (max-width: 640px) {
+  [data-fold-bar="true"] .pe-bar-body[data-fold-capped="true"] {
+    max-height: min(55dvh, 480px);
+  }
+}
 [data-fold-bar="true"] .pe-bar-body[hidden],
 [data-fold-bar="true"] .pe-bar-body[data-state="closed"] {
   display: none;
@@ -114,6 +146,7 @@ export function FoldSection({
   forceOpen = false,
   phone = false,
   bar = false,
+  capped = false,
   variant = "expand",
   className,
   children,
@@ -258,6 +291,7 @@ export function FoldSection({
               <div
                 className={bar ? "pe-bar-body" : "flex min-w-0 flex-col gap-1.5"}
                 data-phone={bar && phone ? "true" : undefined}
+                data-fold-capped={capped ? "true" : undefined}
               >
                 {content}
               </div>

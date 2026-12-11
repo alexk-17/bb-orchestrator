@@ -20,6 +20,7 @@ const sdkApp = await import("./sdk-app-stub.ts");
 Object.assign(globalThis, { __bbPluginRuntime: { pluginSdkApp: sdkApp } });
 
 const { MoveProjects } = await importTsx<typeof import("../app/move-projects.tsx")>("app/move-projects.tsx");
+const { foldBarCss } = await importTsx<typeof import("../app/fold-section.tsx")>("app/fold-section.tsx");
 const { formatDeliverablesMetrics, formatOpenPrsMetrics, formatWaitsMetrics, projectExpandCss } = await importTsx<typeof import("../app/project-expand.tsx")>("app/project-expand.tsx");
 const { workstreamCss } = await importTsx<typeof import("../app/workstream-lines.tsx")>("app/workstream-lines.tsx");
 const { ThreadFlow, buildThreadFlow, FLOW_DEFAULT_SHOWN, threadFlowCss } = await importTsx<typeof import("../app/thread-flow.tsx")>("app/thread-flow.tsx");
@@ -1007,4 +1008,84 @@ test("clicking a Deliverables row in an opened project card opens that deliverab
   assert.ok(backBtn, "rail sheet has a Back button to close it");
   flushSync(() => backBtn.click());
   assert.equal(view.container.querySelector('[data-ask-sheet="v-1"]'), null, "sheet stays open until closed by Back");
+});
+
+test("Workstreams, Open PRs, and Deliverables bodies carry the height cap while Thread flow stays uncapped", () => {
+  const storeData = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => storeData.get(k) ?? null,
+    setItem: (k: string, v: string) => void storeData.set(k, v),
+    removeItem: (k: string) => void storeData.delete(k),
+  };
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { value: store, configurable: true });
+  try {
+    const lanes = buildLanes(sampleRoster as never, undefined);
+    const render = (phone = false) =>
+      renderToStaticMarkup(
+        h(MoveProjects, {
+          projects: [sampleProject as never],
+          roster: sampleRoster as never,
+          lanes,
+          queue: [{ kind: "card", card, project: "preview-env", at: NOW - HOUR, title: card.title, id: card.id }] as never,
+          reviews: [],
+          deliverables: [sampleDeliverable] as never,
+          now: NOW,
+          cos: "Ada",
+          phone,
+          after() {},
+          openProject() {},
+          expandOnOpen: "preview-env",
+          picked: null,
+          onPick() {},
+        }),
+      ).replace(/<style[\s\S]*?<\/style>/g, "");
+
+    const sectionBlock = (html: string, id: string) => {
+      const start = html.indexOf(`data-fold-section="${id}"`);
+      assert.ok(start >= 0, `${id} section renders`);
+      const end = html.indexOf("</section>", start);
+      assert.ok(end > start, `${id} section closes`);
+      return html.slice(start, end);
+    };
+
+    const freshHtml = render(false);
+    assert.ok(!sectionBlock(freshHtml, "prs").includes("pe-bar-body"), "closed Open PRs mounts no capped body");
+    assert.ok(!sectionBlock(freshHtml, "deliverable").includes("pe-bar-body"), "closed Deliverables mounts no capped body");
+    assert.ok(sectionBlock(freshHtml, "workstreams").includes('class="pe-bar-body" data-fold-capped="true"'), "Workstreams body carries the height cap");
+    assert.ok(sectionBlock(freshHtml, "thread-flow").includes('class="pe-bar-body"'), "Thread flow body mounts when open");
+    assert.ok(!sectionBlock(freshHtml, "thread-flow").includes("data-fold-capped"), "Thread flow body stays uncapped");
+
+    saveCollapsed(projectFoldsKey("preview-env"), new Set(["o:waits", "o:prs", "o:deliverable"]), store);
+    const openHtml = render(false);
+    for (const id of ["workstreams", "prs", "deliverable"]) {
+      assert.ok(sectionBlock(openHtml, id).includes('class="pe-bar-body" data-fold-capped="true"'), `${id} body carries the height cap when open`);
+    }
+    for (const id of ["thread-flow", "needs", "waits"]) {
+      const block = sectionBlock(openHtml, id);
+      assert.ok(block.includes('class="pe-bar-body"'), `${id} body mounts when open`);
+      assert.ok(!block.includes("data-fold-capped"), `${id} body stays uncapped`);
+    }
+
+    const phoneHtml = render(true);
+    for (const id of ["workstreams", "prs", "deliverable"]) {
+      assert.ok(sectionBlock(phoneHtml, id).includes('class="pe-bar-body" data-phone="true" data-fold-capped="true"'), `${id} body carries phone and cap markers`);
+    }
+    assert.ok(!sectionBlock(phoneHtml, "thread-flow").includes("data-fold-capped"), "Thread flow stays uncapped on phone");
+
+    const uncappedRule = foldBarCss.match(/\[data-fold-bar="true"\] \.pe-bar-body \{([^}]*)\}/)?.[1] ?? "";
+    assert.doesNotMatch(uncappedRule, /max-height|overflow-y/, "uncapped section bodies have no max-height or inner scroll");
+
+    const cappedRule = foldBarCss.match(/\[data-fold-bar="true"\] \.pe-bar-body\[data-fold-capped="true"\] \{([^}]*)\}/)?.[1] ?? "";
+    assert.match(cappedRule, /max-height:\s*min\(60vh,\s*560px\);/, "desktop cap is min(60vh, 560px)");
+    assert.match(cappedRule, /overflow-y:\s*auto;/, "capped body scrolls vertically");
+    assert.match(cappedRule, /overflow-x:\s*hidden;/, "capped body prevents horizontal scroll");
+    assert.match(cappedRule, /overscroll-behavior:\s*contain;/, "capped body prevents scroll chaining");
+    assert.match(cappedRule, /scrollbar-width:\s*thin;/, "capped body uses a thin scrollbar");
+    assert.match(foldBarCss, /max-height:\s*min\(55dvh,\s*480px\);/, "phone cap is min(55dvh, 480px)");
+    assert.doesNotMatch(foldBarCss, /#[0-9a-f]{3,8}\b|\brgba?\(|\boklch\(/i, "foldBarCss uses theme tokens with no colour literals");
+  } finally {
+    if (prevStorage) Object.defineProperty(globalThis, "localStorage", prevStorage);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
 });
