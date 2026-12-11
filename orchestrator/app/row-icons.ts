@@ -1,6 +1,7 @@
 import type { Roster } from "../contract.ts";
 import { rowIconCss } from "./faces.ts";
 import { sectionCss, type SidebarSection } from "./accent.ts";
+import { rosterMotionCss } from "./motion.ts";
 
 export type RowData = Map<string, Roster[number]>;
 
@@ -168,6 +169,7 @@ export function mountRowIcons(
     const sections = roots.length > 0 ? readSidebarSections(doc, roots) : [];
     const next = rowIconCss(current.values())
       .concat(sectionCss(current.values(), sections))
+      .concat(rosterMotionCss())
       .join("\n");
     if (el.textContent !== next) el.textContent = next;
   };

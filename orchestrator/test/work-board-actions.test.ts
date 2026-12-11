@@ -45,22 +45,6 @@ test("a message with no task is as before", () => {
   assert.equal(s.e.ownerMessage("demo", "plain").body, "plain");
 });
 
-test("the panel reuses the app's parts: Needs you's card, the deliverable card and the projects' composer, and adds no text box of its own", async () => {
-  const { readFileSync } = await import("node:fs");
-  const src = readFileSync(new URL("../app/work-board-panel.tsx", import.meta.url), "utf8");
-  for (const use of ["<CardView ", "<DeliverableCard ", "<Composer "]) assert.ok(src.includes(use), use);
-  assert.doesNotMatch(src, /<textarea|<input|<ReplyField|<Textarea/, "every text box is the shared CompactBar (the Composer)");
-});
-
-test("a message the server refuses says why in the panel: it shows the error under the same name the box to a lead files it", async () => {
-  const { readFileSync } = await import("node:fs");
-  const panel = readFileSync(new URL("../app/work-board-panel.tsx", import.meta.url), "utf8");
-  const box = readFileSync(new URL("../app/direct-line.tsx", import.meta.url), "utf8");
-  assert.match(box, /write\(w\.path, w\.body, \{ kind: "other", where: `lead:\$\{slug\}`/, "the box to a lead files a failed send under lead:<project>");
-  const section = panel.slice(panel.indexOf('aria-label="Message the lead"'));
-  assert.match(section, /<PageError where=\{`lead:\$\{t\.project\}`\} \/>/, "the panel's Message the lead shows lead:<the task's project>");
-});
-
 // ---- hand moves (piece 5)
 const opts = [{ label: "Go" }, { label: "Not now" }];
 const pr = (state: string, n = 7, checks = "passing", attention = "none") => ({ outcome: "available", pullRequest: { url: `https://github.com/o/r/pull/${n}`, number: n, state, attention, checks: { state: checks } } }) as never;

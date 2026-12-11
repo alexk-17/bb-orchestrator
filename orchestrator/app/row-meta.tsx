@@ -5,9 +5,24 @@ import { rpcContract } from "../contract.ts";
 import { touches } from "../change-notice.ts";
 import { RowLine } from "./row-line.tsx";
 import { useChangeNotice, useVisibleRefresh } from "./change-listener.ts";
+import { pickLiveRosterThreadIds } from "./motion.ts";
+import { useTouchPhone } from "./phone.ts";
 import { mountRowIcons, type RowData, type RowIconsController } from "./row-icons.ts";
 
 export type { RowData } from "./row-icons.ts";
+
+const liveRosterCache = new WeakMap<RowData, { desktop?: Set<string>; phone?: Set<string> }>();
+
+function liveRosterIdsFor(data: RowData, phone: boolean): Set<string> {
+  let entry = liveRosterCache.get(data);
+  if (!entry) {
+    entry = {};
+    liveRosterCache.set(data, entry);
+  }
+  const key = phone ? "phone" : "desktop";
+  if (!entry[key]) entry[key] = pickLiveRosterThreadIds(data.values(), phone);
+  return entry[key]!;
+}
 
 export function useRowData(): RowData {
   const q = useDetailQuery({ contract: rpcContract, method: "agents", input: null });
@@ -47,9 +62,18 @@ function useRowIcons(map: RowData): void {
   useEffect(() => {
     ctrl.current?.update(map);
   }, [map]);
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const sync = () => document.documentElement.toggleAttribute("data-motion-paused", document.hidden);
+    sync();
+    document.addEventListener("visibilitychange", sync);
+    return () => document.removeEventListener("visibilitychange", sync);
+  }, []);
 }
 
 export function RowMeta({ thread, data }: ExperimentalThreadRowMetadataProps<RowData>) {
+  const phone = useTouchPhone();
   const a = data?.get(thread.id);
-  return a ? <RowLine a={a} /> : null;
+  const live = !!(a && data && liveRosterIdsFor(data, phone).has(thread.id));
+  return a ? <RowLine a={a} live={live} /> : null;
 }

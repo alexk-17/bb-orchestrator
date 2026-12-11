@@ -159,9 +159,9 @@ export interface Decision {
     rule_proposal?: { text: string; project: string | null; match: RuleMatch | null; evidence: string[]; supersedes?: string[]; kinds?: string[]; rule_id: string | null } | null;
     /** Held off the owner's Needs you behind an earlier card from the same asker and project, until `until` at most. */
     held?: { behind: string; at: string; until: string } | null;
-    /** Filed while its project was scoping, or into a scoping task: it waits in the owner's Scope pane, never in triage or Needs you. */
+    /** Filed while scoping: waits on the project's card in Projects, never in triage or Needs you. */
     scope?: boolean;
-    /** The scoping task it was filed into (1.12.0): it groups the card in the Scope pane under that task. */
+    /** Scoping task id this card was filed into. */
     scope_task?: string | null;
     /**
      * A "Scoping done?" card: the lead's summary and its PROJECT.md. Option 1 (yes) makes the project active. With task
@@ -298,9 +298,8 @@ export interface Deliverable {
   withdrawn: { at: string; reason: string | null } | null;
   /** The owner approved it with a next action for the lead: what to do, and the needs-ack item that carries it. */
   next?: { text: string; rev: number; at: string; item: string } | null;
-  /** Delivered while its project was scoping, or into a scoping task: reviewed in the owner's Scope pane, not on Deliverables. */
+  /** Delivered while scoping: reviewed on the project's card in Projects, not on Deliverables. */
   scope?: boolean;
-  /** The scoping task it was delivered into (1.12.0). */
   scope_task?: string;
   /** Its own folder of files (core/deliverable-files.ts, 2026-11-17): images/, videos/, artifacts/ and README.md. */
   folder?: string;

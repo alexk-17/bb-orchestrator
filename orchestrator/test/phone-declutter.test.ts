@@ -58,10 +58,9 @@ test("a deliverable on a phone opens closed: title, project, state, a small shot
   // only Delivered's own list starts closed: where a deliverable is already the opened item it must be whole, or a tap
   // in the feed would open the closed card again
   assert.equal(d.match(/<DeliverableCard [^>]*\bclosed\b/g)?.length, 1, "Delivered's narrow list only");
-  assert.doesNotMatch(src("app/scope.tsx"), /<DeliverableCard [^>]*\bclosed\b/);
   const c = fn(d, "CompactCard");
   assert.match(c, /line-clamp-2 text-sm leading-5 font-semibold/, "the title, two lines at most");
-  assert.match(c, /const projectName = useProjectName\(\);[\s\S]*\{projectName\(d\.project\)\} · <span data-compact-state=\{d\.state\}>/, "the project and its state stay visible (the lead's condition)");
+  assert.match(c, /const projectName = useProjectName\(\);[\s\S]*\{projectName\(d\.project\)\} · <span data-compact-state=\{d\.state\}[^>]*>/, "the project and its state stay visible (the lead's condition)");
   assert.equal(projectDisplayName("alpha", { alpha: "Alpha" }), "Alpha");
   assert.equal(projectDisplayName(null), "No project");
   assert.match(c, /className="size-14 shrink-0 overflow-hidden rounded-md border p-0"/, "the screenshot as a 56 px square beside the title");
@@ -80,21 +79,10 @@ test("a PR card on a phone is two lines: the title, then the facts on one line w
   assert.match(fn(prs, "CiDot"), /role="img" aria-label=\{c\.text\} title=\{c\.text\}/, "the dot keeps CI's words for a screen reader and a long press");
 });
 
-test("Projects on a phone: the list comes first; the standing agents follow it, and search is one tap on an icon", () => {
-  const p = src("app/projects.tsx");
-  assert.match(p, /\{phone \? null : <StandingAgents/, "not above the list on a phone");
-  assert.match(p, /\{phone \? <StandingAgents agents=\{agents\} moves=\{moves\} full=\{lanesFrom\} busy=\{busy\} refetchAll=\{refetchAll\} \/> : null\}/);
-  assert.match(p, /className="size-11 shrink-0" icon=\{<Search aria-hidden \/>\} aria-label="Search the projects"[^>]*onClick=\{\(\) => setSearching\(true\)\}/, "a 44 px icon");
-  assert.match(p, /<SearchBox value=\{query\} onChange=\{setQuery\} autoFocus=\{searching\} \/>/, "the same search, focused (the lead's condition)");
-  assert.match(src("app/search.tsx"), /autoFocus=\{autoFocus\}/);
-});
-
 test("every new phone rule is scoped to bb's phone layout, so the web is unchanged", () => {
-  for (const f of ["app/alerts.tsx", "app/projects.tsx"]) {
-    const s = src(f);
-    for (const sel of [".k-newbar", "[data-earlier]", '[data-group="scoping"]', "[data-scope-row]", ".k-chip"]) {
-      for (const m of s.matchAll(new RegExp(`^\\[data-orch\\][^{\\n]*${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^{\\n]*\\{`, "gm"))) assert.match(m[0], /\[data-phone\]/, `${f}: ${m[0]}`);
-    }
+  const s = src("app/alerts.tsx");
+  for (const sel of [".k-newbar", "[data-earlier]", ".k-chip"]) {
+    for (const m of s.matchAll(new RegExp(`^\\[data-orch\\][^{\\n]*${sel.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^{\\n]*\\{`, "gm"))) assert.match(m[0], /\[data-phone\]/, `app/alerts.tsx: ${m[0]}`);
   }
-  assert.match(src("app/alerts.tsx"), /const touch = useTouchPhone\(\);/);
+  assert.match(s, /const touch = useTouchPhone\(\);/);
 });

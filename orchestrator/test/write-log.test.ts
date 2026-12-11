@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { ChangeTables, DerivedTables, eventKindAt, recordWrites, writtenTables } from "../core/write-log.ts";
-import { KNOWN_TABLES, NEXT_MOVES, OWNER_MAIL, STATUS } from "../change-notice.ts";
+import { KNOWN_TABLES, NEXT_MOVES, OWNER_MAIL, PR_EVENTS, STATUS } from "../change-notice.ts";
 import { Engine } from "../core/engine.ts";
 import type { Db } from "../core/db.ts";
 import { statusParams } from "../core/status.ts";
@@ -180,7 +180,7 @@ test("a derived table is named when its print moved since the last notice that w
   let calls = 0;
   const failures: string[] = [];
   let mail = "m";
-  const d = new DerivedTables({ [NEXT_MOVES]: () => (calls++, print), [OWNER_MAIL]: () => mail }, (name) => failures.push(name));
+  const d = new DerivedTables({ [NEXT_MOVES]: () => (calls++, print), [OWNER_MAIL]: () => mail, [PR_EVENTS]: () => "0:0" }, (name) => failures.push(name));
   assert.deepEqual(d.add(["items"]), ["items", NEXT_MOVES, OWNER_MAIL], "the first print has nothing to match: named");
   assert.deepEqual(d.add(["items"]), ["items"], "mail that moved no next move");
   calls = 0;
@@ -194,7 +194,7 @@ test("a derived table is named when its print moved since the last notice that w
   print = "c";
   assert.equal(d.add(null), null, "everything refetches anyway");
   assert.deepEqual(d.add(["items"]), ["items"], "the null notice's print is the one matched next");
-  const broken = new DerivedTables({ [NEXT_MOVES]: () => { throw new Error("made-up"); }, [OWNER_MAIL]: () => mail }, (name) => failures.push(name));
+  const broken = new DerivedTables({ [NEXT_MOVES]: () => { throw new Error("made-up"); }, [OWNER_MAIL]: () => mail, [PR_EVENTS]: () => "0:0" }, (name) => failures.push(name));
   assert.deepEqual(broken.add(["items"]), ["items", NEXT_MOVES, OWNER_MAIL], "a print that fails names it");
   assert.deepEqual(broken.add(["items"]), ["items", NEXT_MOVES]);
   assert.deepEqual(failures, [NEXT_MOVES, NEXT_MOVES]);

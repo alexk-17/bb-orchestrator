@@ -4,7 +4,8 @@
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import plugin from "../server.ts";
 import { Engine } from "../core/engine.ts";
@@ -51,6 +52,11 @@ async function host() {
   const folder = join(root, "projects", "demo");
   mkdirSync(repo);
   mkdirSync(folder, { recursive: true });
+  for (const id of ["E0", "E1", "E2"]) {
+    const wt = join(root, "wt", id);
+    mkdirSync(wt, { recursive: true });
+    execFileSync("git", ["-C", wt, "init", "-q"]);
+  }
   writeFileSync(join(folder, "PROJECT.md"), `# demo\n\n## Repos\n- \`${repo}\`, base \`main\`\n`);
   writeFileSync(join(folder, "handoff-2026-12-01.md"), "where demo stands");
   const db = Object.assign(new DatabaseSync(join(root, "data.db")), { name: join(root, "data.db") });
@@ -70,8 +76,10 @@ async function host() {
   const git: Record<string, unknown> = { E1: status([], 0), E2: status([], 0) };
   const prs: Record<string, unknown> = {};
   const managed = new Set(["E1", "E2"]);
+  const envHosts: Record<string, string | null> = {};
+  let primaryHost: string | null | Error = "host-1";
   const hooks: { read?: (env: string) => void; archive?: (id: string) => void; stop?: (id: string) => void; get?: (id: string) => void; pr?: () => void } = {};
-  const rec = { archived: [] as string[], unarchived: [] as string[], hidden: [] as string[], stopped: [] as string[], spawned: [] as { prompt: string; folder: string }[] };
+  const rec = { archived: [] as string[], unarchived: [] as string[], hidden: [] as string[], stopped: [] as string[], spawned: [] as { prompt: string; folder: string }[], gitReads: [] as string[] };
   let cli: { run(argv: string[], ctx: { threadId?: string }): Promise<{ exitCode: number; stdout: string; stderr?: string }> } | null = null;
   // bb's archive-all (start-server.js listArchiveCandidates): lifecycle dependents, children and hidden source threads, through archived ones
   const below = (id: string) => [...threads.values()].filter((t) => t.lifecycleOwnerThreadId === id || t.parentThreadId === id || (t.visibility === "hidden" && t.sourceThreadId === id));
@@ -79,6 +87,12 @@ async function host() {
   const routes = new Map<string, Route>();
   const noop: any = new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : noop), apply: () => noop });
   const sdk = {
+    system: {
+      config: async () => {
+        if (primaryHost instanceof Error) throw primaryHost;
+        return { primaryHostId: primaryHost };
+      },
+    },
     providers: { models: async () => ({ modelLoadError: null, providers: [{ id: "claude-code", available: true }], models: [{ id: "claude-opus-5-5", model: "claude-opus-5-5", isDefault: true, reasoningDiscovery: "known", supportedReasoningEfforts: [{ reasoningEffort: "high" }] }] }) },
     hosts: { list: async () => [{ id: "host-1", status: "connected", lifecycle: { phase: "active" } }] },
     projects: { list: async () => [{ id: "P1", name: "repo", sources: [{ hostId: "host-1", path: repo }] }], create: noop, get: noop },
@@ -131,7 +145,7 @@ async function host() {
       queuedMessages: { list: async () => [] },
       send: async () => ({ delivery: "sent" }),
     },
-    environments: { get: async ({ environmentId }: { environmentId: string }) => ({ id: environmentId, path: join(root, "wt", environmentId), hostId: "host-1", mergeBaseBranch: null, managed: managed.has(environmentId) }) },
+    environments: { get: async ({ environmentId }: { environmentId: string }) => ({ id: environmentId, path: join(root, "wt", environmentId), hostId: environmentId in envHosts ? envHosts[environmentId] : "host-1", mergeBaseBranch: null, managed: managed.has(environmentId) }) },
     plugins: {
       callRpc: async ({ pluginId, method, input }: { pluginId: string; method: string; input: { environmentId?: string; keys?: string[] } }) => {
         if (pluginId === "bb--github-pr-status") {
@@ -142,7 +156,7 @@ async function host() {
         if (pluginId !== "bb--git") throw new Error(`unexpected rpc ${pluginId}.${method}`);
         if (method === "refresh") return { ok: true };
         if (method === "branches") return { branches: ["main", "feat"], remoteBranches: [] };
-        if (method === "workspaceStatus") return (hooks.read?.(input.environmentId!), git[input.environmentId!]);
+        if (method === "workspaceStatus") return (rec.gitReads.push(input.environmentId!), hooks.read?.(input.environmentId!), git[input.environmentId!]);
         throw new Error(`unexpected ${method}`);
       },
     },
@@ -185,7 +199,23 @@ async function host() {
     };
     return (await (await routes.get(path)!(c)).json()) as { ok: boolean; result?: any; error?: { kind: string; message: string } };
   };
-  return { engine, call, post, rec, git, prs, threads, folder, managed, hooks, th, cli: (argv: string[]) => cli!.run(argv, {}) };
+  return {
+    engine,
+    call,
+    post,
+    rec,
+    git,
+    prs,
+    threads,
+    folder,
+    managed,
+    envHosts,
+    setPrimaryHost: (v: string | null | Error) => (primaryHost = v),
+    hooks,
+    th,
+    root,
+    cli: (argv: string[]) => cli!.run(argv, {}),
+  };
 }
 
 test("only the CoS archives and restores by tool", async () => {
@@ -375,4 +405,98 @@ test("sweep --apply leaves the threads an archive kept: an open PR, or a depende
   const swept = await k.cli(["sweep", "--apply"]);
   assert.equal(k.threads.get("T-1")!.archivedAt, null, "sweep would archive T-1 and its hidden fork with it");
   assert.match(swept.stdout, /T-1: kept: live children: F/);
+});
+
+// Ignored work files under .git/info/exclude (like /library/) don't show in git status, so archive must keep their worktrees while still archiving worktrees with only ignored caches or deps.
+test("archiving keeps a worktree with ignored work files (naming up to 5 on the board) and archives one with only ignored deps/caches", async () => {
+  const initRepo = (dir: string, excludes: string) => {
+    mkdirSync(dir, { recursive: true });
+    execFileSync("git", ["-C", dir, "init", "-q"]);
+    writeFileSync(join(dir, "tracked.txt"), "ok\n");
+    execFileSync("git", ["-C", dir, "add", "tracked.txt"]);
+    execFileSync("git", ["-C", dir, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init"]);
+    appendFileSync(join(dir, ".git", "info", "exclude"), excludes);
+  };
+
+  const h = await host();
+  const wt1 = join(h.root, "wt", "E1");
+  const wt2 = join(h.root, "wt", "E2");
+  initRepo(wt1, "\nnode_modules/\n__pycache__/\n");
+  mkdirSync(join(wt1, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(join(wt1, "node_modules", "pkg", "index.js"), "");
+  mkdirSync(join(wt1, "__pycache__"), { recursive: true });
+  writeFileSync(join(wt1, "__pycache__", "mod.pyc"), "");
+
+  initRepo(wt2, "\n/library/\n");
+  mkdirSync(join(wt2, "library"), { recursive: true });
+  writeFileSync(join(wt2, "library", "packet.txt"), "uncommitted input");
+
+  const r = await h.call("orch_archive_project", { slug: "demo", reason: "done" });
+  assert.equal(r.ok, true, r.text);
+  assert.deepEqual(h.rec.archived, ["T-1"], "ignored deps/caches still count as clean");
+  assert.equal(h.threads.get("T-2")!.archivedAt, null, "ignored work keeps the worktree out of bb archive");
+  assert.equal(h.threads.get("T-lead")!.archivedAt, null, "lead stays while its kept child stays");
+  assert.deepEqual(new Set(h.rec.hidden), new Set(["T-2", "T-lead"]));
+  const notice = h.engine.board().find((b) => b.kind === "notice" && b.title.includes("2 kept"))!;
+  assert.match(notice.body, /thread:demo:2 \(T-2\): dirty: ignored work in 1 path\(s\): library\//);
+  const steward = h.engine.items().find((i) => i.recipient === "steward" && i.body.includes("kept their worktrees"))!;
+  assert.match(steward.body, /library\//);
+
+  const hMany = await host();
+  const wtMany = join(hMany.root, "wt", "E2");
+  initRepo(wtMany, "\n*.dat\n");
+  for (const name of ["a.dat", "b.dat", "c.dat", "d.dat", "e.dat", "f.dat"]) writeFileSync(join(wtMany, name), "x");
+  await hMany.call("orch_archive_project", { slug: "demo", reason: "done" });
+  const manyNotice = hMany.engine.board().find((b) => b.kind === "notice" && b.title.includes("2 kept"))!;
+  assert.match(manyNotice.body, /ignored work in 6 path\(s\): a\.dat, b\.dat, c\.dat, d\.dat, e\.dat \(\+1 more\)/);
+});
+
+// Unknown local host, remote worktrees, and unreadable local git dirs must fail closed during archive rather than deleting worktrees unchecked.
+test("archiving fails closed when host identity is unknown, worktree is remote, or ignored scan errors", async () => {
+  const hUnknown = await host();
+  hUnknown.setPrimaryHost(new Error("config unavailable"));
+  const rUnknown = await hUnknown.call("orch_archive_project", { slug: "demo", reason: "done" });
+  assert.equal(rUnknown.ok, true, rUnknown.text);
+  assert.deepEqual(hUnknown.rec.archived, []);
+  assert.match(rUnknown.text, /git status unread: its ignored files couldn't be read \(couldn't determine local host\)/);
+
+  const hRemote = await host();
+  hRemote.envHosts.E2 = "host-remote";
+  const rRemote = await hRemote.call("orch_archive_project", { slug: "demo", reason: "done" });
+  assert.equal(rRemote.ok, true, rRemote.text);
+  assert.deepEqual(hRemote.rec.archived, ["T-1"]);
+  assert.equal(hRemote.threads.get("T-2")!.archivedAt, null);
+  assert.match(rRemote.text, /remote worktree ignored files cannot be checked/);
+
+  const hBroken = await host();
+  rmSync(join(hBroken.root, "wt", "E2", ".git"), { recursive: true, force: true });
+  writeFileSync(join(hBroken.root, "wt", "E2", ".git"), "gitdir: /nonexistent/broken\n");
+  const rBroken = await hBroken.call("orch_archive_project", { slug: "demo", reason: "done" });
+  assert.equal(rBroken.ok, true, rBroken.text);
+  assert.deepEqual(hBroken.rec.archived, ["T-1"]);
+  assert.equal(hBroken.threads.get("T-2")!.archivedAt, null);
+  assert.match(rBroken.text, /git status unread: its ignored files couldn't be read/);
+});
+
+// sweep and sweep --apply must keep retired threads holding ignored work (like library/ or .agent-project/) and never scan a worktree twice in --apply.
+test("sweep and sweep --apply keep ignored work and avoid duplicate worktree scans", async () => {
+  const h = await host();
+  const wt2 = join(h.root, "wt", "E2");
+  appendFileSync(join(wt2, ".git", "info", "exclude"), "\n/library/\n");
+  mkdirSync(join(wt2, "library"), { recursive: true });
+  writeFileSync(join(wt2, "library", "packet.txt"), "work");
+  await h.call("orch_archive_project", { slug: "demo", reason: "done" });
+  assert.deepEqual(h.rec.archived, ["T-1"]);
+
+  h.rec.gitReads.length = 0;
+  const listed = await h.cli(["sweep"]);
+  assert.equal(listed.exitCode, 0, listed.stderr);
+  assert.match(listed.stdout, /T-2 .* dirty: ignored work in 1 path\(s\): library\//);
+
+  h.rec.gitReads.length = 0;
+  const applied = await h.cli(["sweep", "--apply"]);
+  assert.equal(applied.exitCode, 0, applied.stderr);
+  assert.equal(h.threads.get("T-2")!.archivedAt, null);
+  assert.match(applied.stdout, /T-2: kept: dirty: ignored work in 1 path\(s\): library\//);
+  assert.equal(h.rec.gitReads.filter((e) => e === "E2").length, 1, "sweep --apply scans E2 only once");
 });

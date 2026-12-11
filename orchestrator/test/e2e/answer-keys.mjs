@@ -43,16 +43,6 @@ before(async () => {
   const views = [...MAIN.map((m) => m.id), ...Object.keys(SECTIONS), ...TOOLS];
   const found = new Set(views);
   const { page } = await open("projects");
-  for (const pick of ["board", "left"]) if (await page.locator(`[data-view-pick="${pick}"]`).count()) found.add(`projects?${pick === "board" ? "board=1" : "left=1"}`);
-  const scopes = await page.locator("button", { hasText: /^Open Scope/ }).count();
-  for (let i = 0; i < scopes; i++) {
-    await page.goto(url("projects"), { waitUntil: "commit" });
-    await page.waitForSelector("[data-orch]");
-    await page.waitForTimeout(2000);
-    await page.locator("button", { hasText: /^Open Scope/ }).nth(i).click();
-    await page.waitForTimeout(1500);
-    found.add(new URL(page.url()).pathname.replace(/^.*\/home\//, "") + new URL(page.url()).search);
-  }
   await page.close();
   for (const place of found) {
     const { page: p } = await open(place);

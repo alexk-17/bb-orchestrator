@@ -11,7 +11,7 @@ import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from "./ui/card.tsx";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "./ui/empty.tsx";
-import { Skeleton } from "./ui/skeleton.tsx";
+import { ReadStateSkeleton } from "./skeletons.tsx";
 import { cn } from "./ui/utils.ts";
 import { gate, useGate } from "./store.ts";
 import { KIND_TONES, ROLE_TONES, css, kindOf, roleOf, tint, type KindKey } from "./palette.ts";
@@ -62,7 +62,7 @@ const LOOK = `
  */
 @media (pointer: coarse) {
   :where([data-bb-plugin="orchestrator"] :is(button, a[href], label, input, textarea, select, [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="radio"], [role="tab"], summary):not([role^="menuitem"], [role="option"], [data-key], [class*="after:"], label *, [type="hidden"])):not([class~="absolute"], [class~="fixed"], [class~="sticky"]) { position: relative; }
-  :where([data-bb-plugin="orchestrator"] :is(button, a[data-slot="button"], [role="button"], [role="checkbox"], [role="switch"], [role="radio"], [role="tab"], summary):not([role^="menuitem"], [role="option"], [data-key], [class*="after:"], label *, [class*="-reverse"] *, [class*="overflow-x-auto"]:not([data-scroll-row]) *))::after { content: ""; position: absolute; top: 0; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translateX(-50%); }
+  :where([data-bb-plugin="orchestrator"] :is(button, a[data-slot="button"], a:has(> [data-pr]), [role="button"], [role="checkbox"], [role="switch"], [role="radio"], [role="tab"], summary):not([role^="menuitem"], [role="option"], [data-key], [class*="after:"], label *, [class*="-reverse"] *, [class*="overflow-x-auto"]:not([data-scroll-row]) *))::after { content: ""; position: absolute; top: 0; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translateX(-50%); }
   :where([data-bb-plugin="orchestrator"] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]) > :is(button, a[href], [role="button"])) { min-height: 44px; }
   :where([data-bb-plugin="orchestrator"] :is([role^="menuitem"], [role="option"])) { min-height: 44px; }
   :where([data-bb-plugin="orchestrator"] :is([data-next-text], [data-changes-text])) { min-height: 44px; padding-block: 10px; }
@@ -194,11 +194,7 @@ export function ReadState({ q, what }: { q: { data: unknown; error: { message: s
   return q.error ? (
     <EmptyState title={`Can't read ${what}`} text={q.error.message} icon={null} action={<Btn onClick={() => void q.refetch()}>Retry</Btn>} />
   ) : (
-    <div role="status" className="flex flex-col gap-2">
-      <span className="sr-only">Loading…</span>
-      <Skeleton className="h-4 w-48" />
-      <Skeleton className="h-4 w-72 max-w-full" />
-    </div>
+    <ReadStateSkeleton />
   );
 }
 

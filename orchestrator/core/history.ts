@@ -518,10 +518,11 @@ export function buildSummary(x: SummaryInput): ProjectSummary {
   const prWorked = (threadId: string) => workingAt.has(addressOf.get(threadId) ?? "");
   const prThreads = new Map<string, Set<string>>();
   for (const a of x.agents) prThreads.set(a.address, new Set([...(prThreads.get(a.address) ?? []), a.thread_id]));
-  const prByUrl = new Map(x.prs.filter((p) => p.url).map((p) => [p.url!, p]));
+  const normUrl = (u: string) => u.trim().replace(/\/+$/, "").toLowerCase();
+  const prByUrl = new Map(x.prs.filter((p) => p.url).map((p) => [normUrl(p.url!), p]));
   // a PR wait counts only while the thread that owns the PR isn't working on it
   const prIdle = (url: string | null) => {
-    const p = url ? prByUrl.get(url) : undefined;
+    const p = url ? prByUrl.get(normUrl(url)) : undefined;
     return !p || !prWorked(p.thread_id);
   };
   const liveWaits: SummaryWait[] = [];
@@ -537,7 +538,7 @@ export function buildSummary(x: SummaryInput): ProjectSummary {
     else if (d.kind === "pr") {
       if (prIdle(d.ref)) add({ kind: "pr-bound", ref: d.ref, label: d.label, since: d.since });
     } else if ((d.kind === "ci" || d.kind === "review") && prIdle(d.ref)) {
-      const p = d.ref ? prByUrl.get(d.ref) : undefined;
+      const p = d.ref ? prByUrl.get(normUrl(d.ref)) : undefined;
       add({ kind: d.kind, ref: d.ref, who: p?.number ? `PR #${p.number}` : null, label: null, since: p?.seen_at ?? null, unchanged: true });
     }
   }
@@ -571,7 +572,7 @@ export function buildSummary(x: SummaryInput): ProjectSummary {
   let over = false;
   for (const w of x.status?.waits ?? []) {
     let note: string | null = null;
-    const pr = w.ref ? (prByUrl.get(w.ref) ?? x.refPrs?.get(w.ref)) : undefined;
+    const pr = w.ref ? (prByUrl.get(normUrl(w.ref)) ?? x.refPrs?.get(w.ref) ?? x.refPrs?.get(normUrl(w.ref))) : undefined;
     const k = new Set(key(w));
     const same = liveWaits.filter((l) => !matched.has(l) && key(l).some((y) => k.has(y)));
     let ended = (w.kind === "pr" || w.kind === "ci") && !!pr && (pr.state === "merged" || pr.state === "closed");

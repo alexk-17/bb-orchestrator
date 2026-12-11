@@ -32,6 +32,8 @@ import { cn } from "./ui/utils.ts";
 import { useTouchPhone } from "./phone.ts";
 import { AgentFace, type Face } from "./face.tsx";
 import { Btn, EmptyState, Kind, ReadState, Section, Tag, Who, ago, when } from "./ui.tsx";
+import { NeedsYouListSkeleton } from "./skeletons.tsx";
+import { useSkeletonDelay } from "./motion.ts";
 import { OwnerActionList } from "./owner-actions.tsx";
 
 /** The device's zone, which the server works the defer presets out in. One value, so every read shares a cache entry. */
@@ -443,11 +445,12 @@ export function NeedsYouView({ queue, q, refetchAll, mons, threads, accents }: {
   });
 
   const act = cardActions(arming, refetchAll);
+  const { reveal } = useSkeletonDelay(!view && !q.error);
 
   if (!view) {
     return (
       <div ref={root}>
-        <ReadState q={q} what="Needs you" />
+        {q.error ? <ReadState q={q} what="Needs you" /> : <NeedsYouListSkeleton phone={phone} />}
       </div>
     );
   }
@@ -456,7 +459,7 @@ export function NeedsYouView({ queue, q, refetchAll, mons, threads, accents }: {
   const questions = view.interactions.filter((i) => i.questions.length > 0);
   const prompts = view.interactions.filter((i) => i.questions.length === 0);
   return (
-    <div ref={root} className="flex flex-col gap-4 pb-8">
+    <div ref={root} className="flex flex-col gap-4 pb-8" data-skeleton-reveal={reveal ? "" : undefined}>
       <style href={styleHref("orch-answer", answerCss)} precedence="default">
         {answerCss}
       </style>

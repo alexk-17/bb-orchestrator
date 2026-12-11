@@ -25,7 +25,7 @@ function setup(lead: Partial<Lead>) {
   const project = { slug: "garden", lead: { address: row.address, threadId: row.threadId, status: "idle", mon: row.mon, persona: row.persona }, status: null, monType: row.monType } as Projects[number];
   const props = {
     projects: [project], queue: [] as OwnerAsk[], reviews: [], now: 1, cos: "CoS", after() {}, openProject() {},
-    picked: null, onPick() {}, scopeChildren: new Map(), onScope() {}, roster: [row],
+    picked: null, onPick() {}, roster: [row],
     mons: new Map([[row.address, { mon: row.mon, dex: null, persona: row.persona }]]),
     accents: new Map(row.monType ? [["garden", row.monType]] : []),
   };
@@ -80,7 +80,7 @@ const plain = setup({}).html;
 const draw = (overrides = {}) => renderToStaticMarkup(createElement(MoveProjects, { ...setupProps(), ...overrides } as never));
 function setupProps() {
   const project = { slug: "garden", lead: { address: "lead:garden", threadId: "TL", status: "idle", mon: null }, status: null, monType: null } as Projects[number];
-  return { projects: [project], queue: [] as OwnerAsk[], reviews: [], now: 1, cos: "CoS", after() {}, openProject() {}, picked: null, onPick() {}, scopeChildren: new Map(), onScope() {}, roster: [] };
+  return { projects: [project], queue: [] as OwnerAsk[], reviews: [], now: 1, cos: "CoS", after() {}, openProject() {}, picked: null, onPick() {}, roster: [] };
 }
 
 test("desktop and phone cards drop repeated inline row composers in favour of Talk to lead", () => {
@@ -91,9 +91,47 @@ test("desktop and phone cards drop repeated inline row composers in favour of Ta
   assert.match(phoneAsk, /data-talk="garden"/);
 });
 
-test("open scoping tasks can be reached directly from a collapsed project", () => {
-  const row = draw({ scopeChildren: new Map([["garden", [{ entry: { key: "garden/trails", slug: "garden", task: { id: "trails", name: "Trail map" } }, waiting: 2, deliverables: 1 }]]]) });
-  assert.match(row, /Open Scope/);
+test("open scoping tasks render on the project card without an Open Scope button", () => {
+  const project = {
+    slug: "garden",
+    mode: "scoping",
+    lead: { address: "lead:garden", threadId: "TL", status: "idle", mon: null },
+    status: null,
+    monType: null,
+    tasks: [{ id: "trails", name: "Trail map", planner: null }],
+  } as Projects[number];
+  const scope = {
+    projects: [{
+      slug: "garden",
+      mode: "scoping",
+      lead: { address: "lead:garden", threadId: "TL", status: "idle", mon: null },
+      tasks: [{ id: "trails", name: "Trail map", openedAt: 1, planner: null }],
+      cards: [{
+        id: "d-trail",
+        rev: 1,
+        project: "garden",
+        asker: "lead:garden",
+        origin: "lead:garden",
+        title: "Pick trail route?",
+        question: "Pick trail route?",
+        context: "",
+        options: [{ id: "1", label: "North", detail: "", recommended: true }],
+        allowText: true,
+        askedAt: new Date(1).toISOString(),
+        escalated: false,
+        merge: false,
+        deferredUntil: null,
+        deferred: false,
+        returnedAt: null,
+        blocks: [],
+        prs: [],
+        scopeTask: "trails",
+      }],
+    }],
+  };
+  const row = draw({ projects: [project], scope });
+  assert.doesNotMatch(row, /Open Scope/);
+  assert.match(row, /data-project-scoping="garden"/);
   assert.match(row, /Trail map/);
 });
 

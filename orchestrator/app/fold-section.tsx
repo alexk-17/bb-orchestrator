@@ -1,5 +1,6 @@
-import { useEffect, useState, type ReactNode } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { ChevronRight } from "lucide-react";
+import { useFoldPresence } from "./motion.ts";
 import { defaultSectionOpen, useProjectFold } from "./pr-groups.ts";
 import type { StatusKey } from "./status-badge.tsx";
 import { styleHref } from "./style-href.ts";
@@ -65,6 +66,10 @@ export const foldBarCss = `
   min-width: 0;
   flex: 1 1 auto;
 }
+[data-fold-bar="true"] .pe-fold-bar .pe-sub {
+  margin-left: auto;
+  text-align: end;
+}
 [data-fold-bar="true"] .pe-fold-bar-phone {
   min-height: 44px;
   padding: 8px 8px;
@@ -126,7 +131,9 @@ export function FoldSection({
     setPersistedOpen(next);
   };
   const label = typeof title === "string" ? title : undefined;
-  const content = open ? (typeof children === "function" ? children() : children) : null;
+  const foldRef = useRef<HTMLDivElement>(null);
+  const fold = useFoldPresence(open, foldRef, { phone });
+  const content = fold.mounted ? (typeof children === "function" ? children() : children) : null;
 
   if (variant === "detail") {
     return (
@@ -146,7 +153,12 @@ export function FoldSection({
                 className="h-auto min-h-8 w-full max-w-full min-w-0 shrink justify-start gap-2 rounded-md px-1 py-1 text-left text-sm font-semibold whitespace-normal [@media(pointer:coarse)]:min-h-11"
                 data-fold-toggle={sectionId}
               >
-                {open ? <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+                <ChevronRight
+                  className="size-4 shrink-0 text-muted-foreground"
+                  data-fold-chevron=""
+                  data-open={open ? "true" : "false"}
+                  aria-hidden
+                />
                 <span className="min-w-0 flex-1 text-start [overflow-wrap:anywhere]">{title}</span>
                 {subtitle ? (
                   <span className="max-w-full shrink text-xs font-normal text-muted-foreground tabular-nums [overflow-wrap:anywhere]" data-fold-count="">
@@ -160,7 +172,14 @@ export function FoldSection({
               </Button>
             </CollapsibleTrigger>
           </h3>
-          <CollapsibleContent>{content}</CollapsibleContent>
+          <CollapsibleContent
+            ref={foldRef}
+            forceMount={fold.mounted || undefined}
+            className="orch-fold-grid"
+            data-fold-state={fold.phase}
+          >
+            {fold.mounted ? <div className="orch-fold-inner">{content}</div> : null}
+          </CollapsibleContent>
         </section>
       </Collapsible>
     );
@@ -199,7 +218,12 @@ export function FoldSection({
             data-fold-toggle={sectionId}
           >
             <span className={bar ? "pe-fold-bar-left" : "flex min-w-0 flex-1 items-center gap-1.5"}>
-              {open ? <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
+              <ChevronRight
+                className="size-3.5 shrink-0 text-muted-foreground"
+                data-fold-chevron=""
+                data-open={open ? "true" : "false"}
+                aria-hidden
+              />
               {icon ? (
                 <span data-sec-icon={iconStatus} aria-hidden="true">
                   {icon}
@@ -224,10 +248,21 @@ export function FoldSection({
           </Button>
         </CollapsibleTrigger>
         <CollapsibleContent
-          className={bar ? "pe-bar-body" : "flex min-w-0 flex-col gap-1.5"}
-          data-phone={bar && phone ? "true" : undefined}
+          ref={foldRef}
+          forceMount={fold.mounted || undefined}
+          className="orch-fold-grid"
+          data-fold-state={fold.phase}
         >
-          {content}
+          {fold.mounted ? (
+            <div className="orch-fold-inner">
+              <div
+                className={bar ? "pe-bar-body" : "flex min-w-0 flex-col gap-1.5"}
+                data-phone={bar && phone ? "true" : undefined}
+              >
+                {content}
+              </div>
+            </div>
+          ) : null}
         </CollapsibleContent>
       </section>
     </Collapsible>

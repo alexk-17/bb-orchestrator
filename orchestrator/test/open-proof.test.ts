@@ -63,7 +63,7 @@ test("only a plain left click is taken over; cmd/ctrl/middle clicks keep the bro
 });
 
 test("proof, outputs (folded or under Files), verdict tiles, project-page PR chips and Open PRs rows render no plain target=_blank anchor that skips bb's panes", () => {
-  for (const f of ["app/deliverables.tsx", "app/past-view.tsx", "app/files.tsx", "app/visual-blocks.tsx", "app/project-detail.tsx", "app/open-prs.tsx"]) {
+  for (const f of ["app/deliverables.tsx", "app/past-view.tsx", "app/files.tsx", "app/visual-blocks.tsx", "app/open-prs.tsx"]) {
     const src = readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
     assert.doesNotMatch(src, /<a\b[^>]*target="_blank"/, `${f} has a raw new-tab link; use ProofLink so it opens as a bb pane`);
   }

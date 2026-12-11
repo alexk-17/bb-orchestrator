@@ -1,8 +1,4 @@
-// The chat with a project's lead (1.13.0), without JSX so node --test checks it. The Scope tab and the Projects detail
-// draw the lead's own bb thread as the Chat tab draws the CoS's (the host's ThreadChat, transcript only), and the
-// orchestrator's composer stays under it: the owner's words must stay a tracked direct message (the lead acks it, the
-// CoS gets a copy, the 48 h rule applies), which ThreadChat's own composer would not send. With no live lead thread
-// there is no transcript to draw, so the 1.10.0 log of direct messages shows instead.
+// Direct chat helpers for the lead thread transcript and tracked owner messages.
 import type { z } from "zod";
 import { WRITES, type DirectLine, type Projects, type directMessageBody } from "../contract.ts";
 import { directState } from "./command-center.ts";

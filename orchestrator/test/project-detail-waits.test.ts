@@ -225,7 +225,7 @@ test("cosRef and cosModifier put 'the' on role words and bare names on names, ev
     { word: "no ack · with the Chief", dead: true },
   );
 
-  for (const f of ["app/command-center.ts", "app/direct-line.tsx", "app/work-board-panel.tsx", "app/projects.tsx"]) {
+  for (const f of ["app/command-center.ts", "app/direct-line.tsx"]) {
     const src = readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
     assert.doesNotMatch(src, /the \$\{(?:cos|cosTitle)\b/, `${f} must use cosRef instead of 'the \${cos}'`);
   }

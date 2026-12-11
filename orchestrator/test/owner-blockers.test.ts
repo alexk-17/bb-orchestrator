@@ -162,7 +162,7 @@ test("no standing rule settles an owner blocker card, though the same rule settl
   assert.throws(() => s.e.triageSettle(s.cos, d.id, r.id, "1", null), /isn't waiting for triage|owner blocker/);
 });
 
-test("in a scoping project the card waits in the owner's Scope pane, like the lead's other cards", () => {
+test("in a scoping project the card waits in scoping, like the lead's other cards", () => {
   const s = setup();
   s.e.setMode("demo", "scoping", "cos");
   s.publish([{ title: "Wire the importer", state: "current", blocker: access }]);

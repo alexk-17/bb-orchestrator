@@ -143,19 +143,19 @@ from the app's Needs you page, and write to a lead only from its Projects row (a
   new owner are told and the owner's board shows it. Intervals are the owner's settings: the CoS only lists them. Leads
   and threads still move only their own waits, with `orch_ack`.
 - **A project can start in scoping mode** (`orch_new_project` with `mode: "scoping"`, or `orch_project_mode(slug, mode)`
-  from the CoS). While it scopes, its lead's cards and deliverables wait in the owner's Scope tab only: no CoS triage,
-  no Needs you, no standing rule; the CoS gets read-only copies. The lead starts no build threads (read-only
-  investigation is fine), and ends it with `orch_ask(scoping_done={summary, project_md})`; the owner's yes makes the
-  project active.
+  from the CoS). While it scopes, its lead's cards and deliverables wait on the project's card in Projects (opened in
+  the right sidebar): no CoS triage, no Needs you, no standing rule; the CoS gets read-only copies. The lead starts no
+  build threads (read-only investigation is fine), and ends it with `orch_ask(scoping_done={summary, project_md})`; the
+  owner's yes makes the project active.
 - **Part of a project can scope too.** Its lead opens a scoping task (`orch_scope_task(action="open", name)`), may start
   a read-only scoping thread for it (`orch_spawn_thread(scope_task)`), and files its cards and deliverables with
-  `scope_task`: they wait in the owner's Scope tab under the task, the rest of the project goes the normal way.
-  `orch_ask(scoping_done={summary, doc, task})` proposes closing it; the owner's yes closes only that task.
+  `scope_task`: they wait on the project's card in Projects under the task, while the rest of the project goes the
+  normal way. `orch_ask(scoping_done={summary, doc, task})` proposes closing it; the owner's yes closes only that task.
 - **A lead publishes its status** with `orch_status` when it starts, at each step change and whenever what it waits on
   changes: goal, numbered steps (at most one `current`, with optional `stage: "planning"` while planning a step), `waiting_on` and blockers. After 2 h without one it shows as stale, and the lead is reminded once per change in its project since then. Threads set `orch_report(stage="planning")` when planning or returning to planning (it clears automatically on a draft or open PR).
 - In `update.needs`, an ask addressed to the owner (for example, “Owner: which day works?”) can file a Needs you card. Clear the line when the ask passes. Use `orch_ask` for options and mark a step blocker for a task that needs the owner.
 - **An owner blocker** is a current or next step's blocker that only the owner's access or go clears. Set
-  `steps[].blocker = {text, owner: true}` to file one card on Needs you, or in Scope while the project scopes.
+  `steps[].blocker = {text, owner: true}` to file one card on Needs you, or on the project's card in Projects while the project scopes.
   The answer goes to the lead. A project can have two standing cards, including held cards and cards already
   answered while the blocker stands. Reword the step blocker in `orch_status`. Plain text keeps the mark on an
   active step. Clear the blocker, set `owner: false`, or finish or skip the step to release the card.
@@ -189,7 +189,7 @@ Settings (`bb plugin config orchestrator set <key> <value>`): `batchInbox` (true
 `diskPath` (/), `cosCompactTokens` (0 = off, the default: Claude Code compacts on its own; a token count opts in), `stateDir` (empty: state/ in the plugin's data folder),
 `ownerName` (empty: agents say "the owner"), `cosTitle` (Chief of Staff), `projectsDir`, `projectRecord` (project.json),
 `memoryConfig` (empty: memory off), `memoryConfigEnv` (MEMORY_CONFIG), `memoryUnits`, `memoryTimers`, `dreamsEnabled` (false),
-`hiddenTabs` (empty: every tab shows; Scope still shows while something waits in it or the owner is on it), `retentionDays` and `activityRetentionDays` (0 = keep forever; `bb orchestrator prune [--dry-run]`, owner only; the Steward may run `bb orchestrator prune --dry-run`, which only counts).
+`hiddenTabs` (empty: every tab shows), `retentionDays` and `activityRetentionDays` (0 = keep forever; `bb orchestrator prune [--dry-run]`, owner only; the Steward may run `bb orchestrator prune --dry-run`, which only counts).
 
 ## CodeRabbit review queue (read-only for agents)
 

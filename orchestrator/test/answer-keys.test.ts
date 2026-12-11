@@ -25,7 +25,7 @@ test("answer buttons get their key attributes in one place only", () => {
 });
 
 test("the panes drawing answer buttons are found from the sources, and each marks its rows for the key layer", () => {
-  for (const known of ["app/projects-rail.tsx", "app/scope.tsx", "app/work-board-panel.tsx"]) assert.ok(panes.includes(known), `${known} draws answers`);
+  for (const known of ["app/projects-rail.tsx"]) assert.ok(panes.includes(known), `${known} draws answers`);
   for (const f of panes) {
     const src = read(f);
     const direct = /optionData\(/.test(src);

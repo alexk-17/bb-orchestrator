@@ -310,7 +310,7 @@ export function feedPage(source: FeedSource, opts: { cursor: string | null; filt
   const add = (c: Cand) => cands.set(c.key, c);
   const top = Number.isFinite(curAt) ? curAt : Number.MAX_SAFE_INTEGER;
 
-  // cards: the open ones as Needs you has them, the Scope tab's, and those the owner answered
+  // open cards, scoping cards, and answered cards
   const openIds = new Set<string>();
   if (want("card")) {
     for (const d of src.openCards) if (!held(d.project)) (openIds.add(d.id), add(cardCand(d, true, false)));

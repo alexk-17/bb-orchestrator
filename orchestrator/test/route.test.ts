@@ -20,8 +20,11 @@ test("every place a pane can hold survives the URL and back", () => {
     { view: "deliverables", path: [], params: { files: "1" } },
     { view: "projects", path: ["ledger-sync"], params: {} },
     { view: "projects", path: ["kite"], params: { pathways: "1" } },
-    { view: "projects", path: [], params: { scope: "kite/st-1a2b" } },
     { view: "projects", path: [], params: { open: "kite" } },
+    { view: "projects", path: [], params: { project: "kite" } },
+    { view: "projects", path: [], params: { project: "kite", item: "d-1" } },
+    { view: "projects", path: [], params: { project: "kite", open: "ledger-sync" } },
+    { view: "projects", path: ["ledger-sync"], params: { project: "kite" } },
     { view: "multiplayer", path: ["b 1"], params: {} },
     rootOf("settings"),
     { view: "settings", path: ["rules"], params: {} },
@@ -37,6 +40,10 @@ test("paths serialize cleanly for alerts and projects", () => {
   assert.equal(toPath({ view: "alerts", path: [], params: { item: "board:b-1" } }, VIEWS), "alerts/board%3Ab-1");
   assert.equal(toPath({ view: "projects", path: ["kite"], params: {} }, VIEWS), "projects/kite");
   assert.equal(toPath({ view: "projects", path: [], params: { open: "kite" } }, VIEWS), "projects/@kite");
+  assert.equal(toPath({ view: "projects", path: [], params: { project: "kite" } }, VIEWS), "projects/~project/kite");
+  assert.equal(toPath({ view: "projects", path: [], params: { project: "kite", item: "d-1" } }, VIEWS), "projects/~project/kite/~ask/d-1");
+  assert.deepEqual(fromPath("projects/~project/", VIEWS), rootOf("projects"));
+  assert.deepEqual(fromPath("projects/~project/%E0%A4%A", VIEWS), rootOf("projects"));
 });
 
 test("old Feed and Home links land on live pages", () => {
@@ -55,7 +62,11 @@ test("old Feed and Home links land on live pages", () => {
   assert.deepEqual(fromPath("home/all/merge%3Apr-42", VIEWS), { view: "projects", path: [], params: { item: "pr-42" } });
   assert.deepEqual(fromPath("home/all/board%3Ab-6b45", VIEWS), { view: "alerts", path: [], params: { item: "board:b-6b45" } });
   assert.deepEqual(fromPath("home/all/msg%3Ai-1", VIEWS), rootOf("chat"));
-  assert.deepEqual(fromPath("scope/kite%2Fst-1", VIEWS), { view: "projects", path: [], params: { scope: "kite/st-1" } });
+  assert.deepEqual(fromPath("scope", VIEWS), rootOf("projects"));
+  assert.deepEqual(fromPath("scope/kite%2Fst-1", VIEWS), rootOf("projects"));
+  assert.deepEqual(fromPath("projects/~board", VIEWS), rootOf("projects"));
+  assert.deepEqual(fromPath("projects/~board/kite/t-1", VIEWS), rootOf("projects"));
+  assert.deepEqual(fromPath("projects/~left", VIEWS), rootOf("projects"));
   assert.deepEqual(fromPath("pathways/kite", VIEWS), { view: "projects", path: ["kite"], params: { pathways: "1" } });
   assert.deepEqual(fromPath("agents", VIEWS), rootOf("projects"));
   assert.deepEqual(fromPath("rules", VIEWS), { view: "settings", path: ["rules"], params: {} });
@@ -74,5 +85,5 @@ test("the URL bb hands back compares equal to the one we gave it, however often 
   assert.equal(canonical(ours, VIEWS), ours);
   assert.equal(canonical("home/all/board%253Ab-6b45", VIEWS), ours);
   assert.equal(canonical("home/all/board:b-6b45", VIEWS), ours);
-  assert.equal(canonical("scope/kite%252Fst-1", VIEWS), "scope/kite%2Fst-1");
+  assert.equal(canonical("scope/kite%252Fst-1", VIEWS), "projects");
 });

@@ -26,7 +26,7 @@ In Chat, tell the CoS to use `orch_new_project` with the slug, title, goal, repo
 
 1. **The work:**
    - **Projects** shows active project cards alongside the **Needs a word** rail and **Also in motion**. Its number matches the Orchestrator icon and counts asks waiting on you. A dot means an unread lead note when no ask is waiting.
-   - **Delivered** lists proofs to review, then past deliveries and their files. Search or filter by project. Its number includes scoping proofs, which open in Scope.
+   - **Delivered** lists proofs to review, then past deliveries and their files. Search or filter by project. Scoping proofs stay on their project's card in Projects while in review.
    - **Chat** opens your conversation with the Chief of Staff, including tracked CoS replies.
 2. **Watch:**
    - **Alerts** shows host alarms from the Steward and escalated dead letters. **Mark all read** marks alerts read.
@@ -57,7 +57,7 @@ Optional **Add-ons** (**Cloud** and **Game Boy**) stay out of the sidebar until 
 1. **Project cards.** Open **Projects** to see active projects with each lead's status, step progress, live workstream stages (such as `planning`), priority or needs-you callouts, and **Talk to lead**. Select a project card to expand its details and Pathways view, or use **Reorder** to change the card order.
 2. **Needs a word.** On desktop, the **Needs a word** right rail lists asks waiting on you, grouped by project with **All**, **Merge**, and **Review** filters and one-click recommended answers. Drag the edge of the right rail wider, or use **Widen** / **Restore** to toggle its width. On a phone, **Needs a word** sits above the project cards; on an unfolded foldable in two-pane view, selecting an ask opens its options beside the list.
 3. **Talk to a lead.** Select **Talk to lead** on a card, or use **Tell a lead what to do…** (**⌘K**) to send a direct message or wake any lead.
-4. **Also in motion & Off the clock.** Below **Needs a word**, **Also in motion** lists scoping projects (marked `scoping`) and active timers, followed by **Today** updates. **Off the clock** at the bottom of the project list shows held and archived counts alongside standing agents (`Chief of Staff`, `Steward`).
+4. **Also in motion & Off the clock.** Below **Needs a word**, **Also in motion** lists PR waits and active timers, followed by **Today** updates. **Off the clock** at the bottom of the project list shows held and archived counts alongside standing agents (`Chief of Staff`, `Steward`).
 
 To choose a repo for a worktree, a lead can use the local repo paths listed under `## Repos` in `PROJECT.md`.
 
@@ -66,9 +66,9 @@ To choose a repo for a worktree, a lead can use the local repo paths listed unde
 ## Scoping mode
 
 - **When to use it.** Choose scoping when the owner and lead need to agree on the goal, constraints, or first plan before implementation.
-- **Review scope.** Select **Open Scope** on the Projects row to open the project's Scope pane. Review the lead's questions and deliverables there. The CoS gets read-only copies. When the plan is ready, the lead files **Scoping done?** with a summary and the updated project plan. **Yes, scoping is done** makes the project active. **Not yet** keeps it in scoping and sends your note to the lead.
-- **Switch modes.** Use the project's **⋯ → Start scoping** or **End scoping**, or ask the CoS to switch the project's mode in Chat. When the project becomes active, pending work in its project-level Scope pane returns to the ordinary workflow.
-- **Scope one task.** Ask the lead to open a scoping task with `orch_scope_task`, or use **⋯ → Scope this thread…** on a worker's row. Select the task's **Open Scope** button in Projects. Yes on its **Scoping done?** card closes that task's scoping while the project keeps its current mode.
+- **Review scope.** A scoping project appears as a normal card in **Projects** with a **Scoping** badge. Its scoping cards and deliverables sit on that card; select any item to open and answer or review it in the right sidebar. The CoS gets read-only copies. When the plan is ready, the lead files **Scoping done?** with a summary and the updated project plan. **Yes, scoping is done** makes the project active. **Not yet** keeps it in scoping and sends your note to the lead.
+- **Switch modes.** Use the project's **⋯ → Start scoping** or **End scoping**, or ask the CoS to switch the project's mode in Chat. When the project becomes active, pending project-level scoping items return to the ordinary workflow.
+- **Scope one task.** Ask the lead to open a scoping task with `orch_scope_task`, or use **⋯ → Scope this thread…** on a worker's row. Its cards and deliverables appear on the project's card in **Projects** tagged with the task name and open in the right sidebar. Yes on its **Scoping done?** card closes that task's scoping while the project keeps its current mode.
 
 ## How agents work and wake
 

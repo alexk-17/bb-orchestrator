@@ -542,17 +542,9 @@ test("between strip reads the pills count the cards of the board read at the sam
   const board = new Set([...Object.values(st.picks).flat(), ids.login].filter((id) => id !== gone));
   assert.equal(pill(board, "new").n, st.counts.new - 1, "the board no longer shows one new task: one fewer");
   assert.equal(pill(null, "new").n, st.counts.new, "no board at this T yet: the strip's own count");
-  const src = (f: string) => readFileSync(new URL(`../app/${f}`, import.meta.url), "utf8");
-  assert.match(src("board-since.tsx"), /pillsOf\(data, when, shown && shown\.since === data\.since \? shown\.ids : null\)/, "only a board read at the strip's T");
-  assert.match(src("work-board.tsx"), /since\(project, setLens, onBoard\)/, "the board hands over the cards it shows");
-  assert.match(src("projects.tsx"), /<BoardSince project=\{project\} onLens=\{onLens\} shown=\{shown\} \/>/);
 });
 
 test("What counts excludes only quiet drops: a task added and dropped with something attached counts under dropped", () => {
-  const src = readFileSync(new URL("../app/board-since.tsx", import.meta.url), "utf8");
-  const notCounted = /const NOT_COUNTED =\s*"([^"]+)"/.exec(src)?.[1] ?? "";
-  assert.match(notCounted, /^Plan edits \(quiet drops: a task dropped with nothing attached, even one added since\)/);
-  assert.doesNotMatch(notCounted, /added and dropped/, "an added task dropped with its thread is in the dropped pill");
   const row = (seq: number, from_col: string | null, to_col: string, at: number, why: string | null) => ({ task: "t-a", project: "p", from_col, to_col, at, why, seq });
   assert.equal(countMoves([row(1, null, "planned", 10, null), row(2, "planned", "dropped", 12, "dropped with attachments")], 5).counts.dropped, 1);
   assert.equal(countMoves([row(1, null, "planned", 10, null), row(2, "planned", "dropped", 12, null)], 5).counts.dropped, 0, "a quiet drop: a plan edit");
@@ -568,7 +560,6 @@ test("a typed time counts only once it is a whole time in the last 14 days, so t
 });
 
 test("every task behind a pill that filters the board is a card the board shows at that T; a task dropped since is under dropped only", async () => {
-  const { columnsOf } = await import("../app/work-board-model.ts");
   const { s, ids } = weekend();
   const tasked = "https://github.com/acme-co/widgets/pull/1290";
   linkPr(s.db as never, tasked, ids.login, "bb", "thread:demo:1", SAT);
@@ -579,8 +570,6 @@ test("every task behind a pill that filters the board is a card the board shows 
     const cards = new Set(board.projects.flatMap((p) => p.tasks.map((x) => x.id)));
     for (const [k, picked] of Object.entries(st.picks)) {
       for (const id of picked) assert.ok(cards.has(id), `${k} at ${new Date(t).toISOString()}: ${id} has a card`);
-      const shown = columnsOf(board, null, { since: t, moved: st.moved, onlyMoved: false, pick: { key: k, ids: picked } }).flatMap((c) => c.tasks);
-      assert.equal(shown.length, picked.length, `${k}: the pill shows a card for each of its tasks`);
     }
     for (const k of ["shipped", "new", "waiting", "blocked"] as const) assert.equal(st.counts[k], st.picks[k].length, `${k}: its number is its cards`);
     return st;

@@ -93,20 +93,47 @@ function hash53(s: string): string {
   return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(16).padStart(14, "0");
 }
 
+export type PrState = Pr;
+export const prStateKey = (url: string): string => prKey(url).toLowerCase();
+
 /**
  * Each PR's state, per URL: the newest of bb's readings (prs), a PR wait's gh reading (pr_readings) and the PR log (events).
  * `thread` is who bb or the log last saw hold it, by `addressOf` (thread id to address).
+ * Returned map is keyed by lowercase trimmed URL (`prStateKey`).
  */
-export function prStates(db: Db, addressOf: ReadonlyMap<string, string>): Map<string, Pr> {
+export function prStates(db: Db, addressOf: ReadonlyMap<string, string>, urls?: readonly string[]): Map<string, Pr> {
   const prs = new Map<string, Pr>();
+  let want: Set<string> | null = null;
+  let cand: string[] | null = null;
+  if (urls) {
+    const keys = [...new Set(urls.map(prStateKey).filter(Boolean))];
+    if (!keys.length) return prs;
+    want = new Set(keys);
+    if (keys.length <= 200) cand = keys;
+  }
+  const ph = cand ? cand.map(() => "?").join(",") : "";
   const take = (p: Pr) => {
-    const cur = prs.get(p.url);
-    if (!cur) return void prs.set(p.url, p);
+    const k = prStateKey(p.url);
+    if (want && !want.has(k)) return;
+    const cur = prs.get(k);
+    if (!cur) return void prs.set(k, p);
     const newer = p.at >= cur.at ? p : cur;
     const older = newer === p ? cur : p;
-    prs.set(p.url, { ...newer, number: newer.number ?? older.number, thread: cur.thread ?? p.thread, checks: newer.checks ?? older.checks, review: newer.review ?? older.review, attention: newer.attention ?? older.attention });
+    const sameState = newer.state === older.state;
+    prs.set(k, {
+      ...newer,
+      number: newer.number ?? older.number,
+      thread: newer.thread ?? older.thread,
+      checks: sameState ? (newer.checks ?? older.checks) : newer.checks,
+      review: sameState ? (newer.review ?? older.review) : newer.review,
+      attention: sameState ? (newer.attention ?? older.attention) : newer.attention,
+    });
   };
-  for (const r of db.prepare(`SELECT p.url, p.number, p.state, p.checks, p.attention, p.sig, p.seen_at, p.thread_id FROM prs p`).all() as {
+  const prsRows = (
+    cand
+      ? db.prepare(`SELECT p.url, p.number, p.state, p.checks, p.attention, p.sig, p.seen_at, p.thread_id FROM prs p WHERE lower(rtrim(trim(p.url), '/')) IN (${ph})`).all(...cand)
+      : db.prepare(`SELECT p.url, p.number, p.state, p.checks, p.attention, p.sig, p.seen_at, p.thread_id FROM prs p`).all()
+  ) as {
     url: string;
     number: number | null;
     state: string | null;
@@ -115,9 +142,14 @@ export function prStates(db: Db, addressOf: ReadonlyMap<string, string>): Map<st
     sig: string;
     seen_at: number;
     thread_id: string;
-  }[])
+  }[];
+  for (const r of prsRows)
     take({ url: prKey(r.url), number: r.number, state: r.state, checks: r.checks, review: reviewOf(r.sig), attention: r.attention, wait: null, at: r.seen_at, thread: addressOf.get(r.thread_id) ?? null, source: "orchestrator" });
-  for (const r of db.prepare(`SELECT url, number, state, checks, attention, sig, seen_at FROM pr_readings`).all() as {
+  const ghRows = (
+    cand
+      ? db.prepare(`SELECT url, number, state, checks, attention, sig, seen_at FROM pr_readings WHERE lower(rtrim(trim(url), '/')) IN (${ph})`).all(...cand)
+      : db.prepare(`SELECT url, number, state, checks, attention, sig, seen_at FROM pr_readings`).all()
+  ) as {
     url: string;
     number: number | null;
     state: string | null;
@@ -125,18 +157,26 @@ export function prStates(db: Db, addressOf: ReadonlyMap<string, string>): Map<st
     attention: string | null;
     sig: string;
     seen_at: number;
-  }[])
+  }[];
+  for (const r of ghRows)
     take({ url: prKey(r.url), number: r.number, state: r.state, checks: r.checks, review: reviewOf(r.sig), attention: r.attention, wait: null, at: r.seen_at, thread: null, source: "orchestrator" });
   // the log's last state per URL (SQLite takes the bare columns from the MAX(at) row)
-  for (const r of db.prepare(`SELECT ref AS url, value AS state, note, address, MAX(at) AS at FROM events WHERE kind = 'pr' AND ref IS NOT NULL GROUP BY ref`).all() as {
+  const evRows = (
+    cand
+      ? db.prepare(`SELECT ref AS url, value AS state, note, address, MAX(at) AS at FROM events WHERE kind = 'pr' AND ref IS NOT NULL AND lower(rtrim(trim(ref), '/')) IN (${ph}) GROUP BY ref`).all(...cand)
+      : db.prepare(`SELECT ref AS url, value AS state, note, address, MAX(at) AS at FROM events WHERE kind = 'pr' AND ref IS NOT NULL GROUP BY ref`).all()
+  ) as {
     url: string;
     state: string | null;
     note: string | null;
     address: string | null;
     at: number;
-  }[]) {
+  }[];
+  for (const r of evRows) {
     const url = prKey(r.url);
-    const cur = prs.get(url);
+    const k = prStateKey(url);
+    if (want && !want.has(k)) continue;
+    const cur = prs.get(k);
     // the log has states only; a newer bb or gh reading (checks, review) of the same state wins
     if (cur && (cur.at >= r.at || cur.state === r.state)) continue;
     take({ url, number: r.note ? Number(r.note) || null : null, state: r.state, checks: null, review: null, attention: null, wait: null, at: r.at, thread: r.address, source: "orchestrator" });
@@ -169,6 +209,7 @@ export interface Gathered {
   /** Each task's attachments, and each project's Unfiled ones (live only). */
   attached: Map<string, BoardAttachments>;
   unfiled: Map<string, BoardAttachments>;
+  prs: Map<string, Pr>;
 }
 
 /**
@@ -245,7 +286,7 @@ function gather(db: Db, only: string | null, pick: (t: TaskRow) => boolean): Gat
   const held = new Set<string>();
   for (const l of links) {
     if (taskState.has(l.task) && taskState.get(l.task) !== "dropped") held.add(l.url);
-    const s = prs.get(l.url);
+    const s = prs.get(prStateKey(l.url));
     const k = `${l.url}\n${l.task}`;
     const holder = holders.has(k) ? holders.get(k)! : l.by;
     const pr: Pr = s ? { ...s, thread: holder } : { url: l.url, number: Number(l.url.split("/").pop()) || null, state: null, checks: null, review: null, attention: null, wait: null, at: l.first_at, thread: holder, source: "orchestrator" };
@@ -287,7 +328,7 @@ function gather(db: Db, only: string | null, pick: (t: TaskRow) => boolean): Gat
     };
     put(task, r.project, (a) => a.cards.push(c));
   }
-  return { projects, status, tasks, attached, unfiled };
+  return { projects, status, tasks, attached, unfiled, prs };
 }
 
 const onBoard = (t: TaskRow) => t.state === "open" || t.state === "shipped" || (t.state === "dropped" && t.unfiled !== null);
@@ -418,7 +459,7 @@ export function shippedLog(db: Db, project: string, now: number) {
       prs: links
         .filter((l) => l.task === t.id)
         .map((l) => {
-          const s = prs.get(prKey(l.url));
+          const s = prs.get(prStateKey(l.url));
           return { url: l.url, number: s?.number ?? (Number(l.url.split("/").pop()) || null), state: s?.state ?? null };
         }),
       deliverables: dels.filter((d) => d.task === t.id).map(({ id, title, state }) => ({ id, title, state })),

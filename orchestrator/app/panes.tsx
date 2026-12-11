@@ -12,6 +12,7 @@ import { PaneContext } from "./key-state.ts";
 import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip.tsx";
 import { Button } from "./ui/button.tsx";
 import { Btn, cx } from "./ui.tsx";
+import { HairlineLoader } from "./status-badge.tsx";
 import { isEditableTarget } from "./two-pane-model.ts";
 
 /** A view that lays out its own scroll regions opts in through usePaneFits, and its pane then scrolls nothing itself. */
@@ -82,6 +83,7 @@ type Props = {
   fill: (view: string) => boolean;
   /** Views that use the pane's whole width (Projects, layout B: the list beside the project), not the reading column */
   wide?: (view: string) => boolean;
+  paneActive?: (route: Route) => boolean;
   onFocus: (paneId: string) => void;
   onClose: (paneId: string) => void;
   /** Split right or down: `from` is the button pressed, where the focus goes back on a cancel */
@@ -344,7 +346,7 @@ function PaneAction({ label, icon, ...p }: { label: string; icon: ReactNode; onC
   );
 }
 
-function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onSplit, onView, pending, overlay, onCancelPending, solo, focused, many, hold, grip }: Props & { pane: Pane; focused: boolean; many: boolean; hold: (id: string, el: HTMLElement | null) => void; grip: (e: ReactPointerEvent) => void }) {
+function PaneView({ pane, render, fill, wide, paneActive, title, icon, onFocus, onClose, onSplit, onView, pending, overlay, onCancelPending, solo, focused, many, hold, grip }: Props & { pane: Pane; focused: boolean; many: boolean; hold: (id: string, el: HTMLElement | null) => void; grip: (e: ReactPointerEvent) => void }) {
   const ref = useRef<HTMLElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const viewTip = useTip();
@@ -469,6 +471,7 @@ function PaneView({ pane, render, fill, wide, title, icon, onFocus, onClose, onS
         </header>
       ) : null}
       <div ref={bodyRef} className={cx("relative flex min-h-0 flex-1 flex-col", waiting && "bg-muted")} data-pane-body="">
+        {!waiting && paneActive?.(pane.route) ? <HairlineLoader tone="running" /> : null}
         {waiting ? null : (
           <PaneContext.Provider value={pane.id}>
           <PaneShown.Provider value={!solo || focused}>

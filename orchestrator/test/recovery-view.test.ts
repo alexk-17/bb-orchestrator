@@ -1091,3 +1091,199 @@ test("queued recovery view push updates the queued message with a visible label 
 
   raw.close();
 });
+
+test("lead recovery view flags waits older than 6h oldest-first when every task is done", () => {
+  // Why: after compaction a lead with all steps done needs a prompt to chase or clear old published waits.
+  const s = setup("");
+  const { e, db, lead } = s;
+
+  e.publishStatus(lead, {
+    goal: "Ship shard pipeline",
+    steps: [{ title: "Verify export", state: "done" }],
+    waiting_on: [{ kind: "thread", ref: "thread:kite:4", label: "Shard receipts" }],
+  });
+
+  s.advance(3 * H);
+  e.publishStatus(lead, {
+    waiting_on: [
+      { kind: "deploy", label: "Canary rollout" },
+      { kind: "lead", who: "infra", label: "Cluster window" },
+      { kind: "thread", ref: "thread:kite:4", label: "Shard receipts" },
+    ],
+  });
+  s.advance(7 * H);
+  e.publishStatus(lead, {
+    waiting_on: [
+      { kind: "deploy", label: "Canary rollout" },
+      { kind: "lead", who: "infra", label: "Cluster window" },
+      { kind: "thread", ref: "thread:kite:4", label: "Shard receipts" },
+    ],
+  });
+  s.advance(H);
+
+  const view = e.inbox(lead).text;
+  assert.match(view, /Dropped or gone quiet \(3\):/);
+  const oldestLine = '- [waiting 11h, no active step] thread:kite:4 "Shard receipts"';
+  const deployLine = '- [waiting 8h, no active step] deploy "Canary rollout"';
+  const leadLine = '- [waiting 8h, no active step] the infra lead "Cluster window"';
+  assert.ok(view.includes(oldestLine), view);
+  assert.ok(view.includes(deployLine), view);
+  assert.ok(view.includes(leadLine), view);
+  assert.ok(view.indexOf(oldestLine) < view.indexOf(deployLine), "oldest stale wait sorts first");
+  assert.ok(view.indexOf(deployLine) < view.indexOf(leadLine), "equal-age waits preserve order");
+
+  const legacy = e.register("T-lead-legacy", "lead", "birch");
+  e.publishStatus(legacy, {
+    goal: "Legacy wait fallback",
+    steps: [{ title: "Close rollout", state: "done" }],
+    waiting_on: [{ kind: "thread", ref: "thread:birch:2", label: "Batch summary" }],
+  });
+  const row = db.prepare(`SELECT json FROM lead_status WHERE project = 'birch'`).get() as { json: string };
+  const parsed = JSON.parse(row.json) as Record<string, unknown>;
+  delete parsed.waits;
+  parsed.updatedAt = s.now() - 8 * H;
+  db.prepare(`UPDATE lead_status SET json = ? WHERE project = 'birch'`).run(JSON.stringify(parsed));
+
+  const legacyView = e.inbox(legacy).text;
+  assert.match(legacyView, /Dropped or gone quiet \(1\):/);
+  assert.match(legacyView, /- \[waiting 8h, no active step\] thread:birch:2 "Batch summary"/);
+});
+
+test("lead recovery view does not flag a fresh wait until it exceeds 6h", () => {
+  // Why: short waits under 6h are normal churn and should not add noise to Dropped or gone quiet.
+  const s = setup("");
+  const { e, lead } = s;
+
+  e.publishStatus(lead, {
+    goal: "Ship shard pipeline",
+    steps: [{ title: "Verify export", state: "done" }],
+    waiting_on: [{ kind: "thread", ref: "thread:kite:4", label: "Shard receipts" }],
+  });
+
+  s.advance(5 * H);
+  e.publishStatus(lead, {
+    waiting_on: [{ kind: "thread", ref: "thread:kite:4", label: "Shard receipts" }],
+  });
+  s.advance(H);
+
+  const atSixHours = e.inbox(lead).text;
+  assert.ok(!atSixHours.includes("Dropped or gone quiet"), "wait at 6h with fresh status is not flagged");
+
+  s.advance(H);
+  const atSevenHours = e.inbox(lead).text;
+  assert.match(atSevenHours, /Dropped or gone quiet \(1\):/);
+  assert.match(atSevenHours, /- \[waiting 7h, no active step\] thread:kite:4 "Shard receipts"/);
+});
+
+test("lead recovery view does not flag an old wait or stale status while a current or next open step exists", () => {
+  // Why: an active current or next step already tracks the work, so only orphaned waits should surface.
+  const s = setup("");
+  const { e, lead } = s;
+
+  const st = e.publishStatus(lead, {
+    goal: "Ship shard pipeline",
+    steps: [{ title: "Run verification", state: "current" }],
+    waiting_on: [{ kind: "thread", ref: "thread:kite:4", label: "Shard receipts" }],
+  });
+
+  s.advance(8 * H);
+  assert.ok(!e.inbox(lead).text.includes("no active step"), "old wait with a current open step is not flagged");
+
+  e.publishStatus(lead, {
+    steps: [{ id: st.steps[0]!.id, title: "Run verification", state: "next" }],
+    waiting_on: [{ kind: "thread", ref: "thread:kite:4", label: "Shard receipts" }],
+  });
+  s.advance(3 * H);
+  const withNext = e.inbox(lead).text;
+  assert.ok(!withNext.includes("no active step"), "old wait and stale status with a next open step are not flagged");
+
+  e.publishStatus(lead, {
+    steps: [{ id: st.steps[0]!.id, title: "Run verification", state: "done" }],
+    waiting_on: [{ kind: "thread", ref: "thread:kite:4", label: "Shard receipts" }],
+  });
+  assert.match(e.inbox(lead).text, /- \[waiting 11h, no active step\] thread:kite:4 "Shard receipts"/);
+});
+
+test("lead recovery view flags a stale status with a wait without duplicating a wait line, and stays quiet on finished or held projects", () => {
+  // Why: an active wait under 6h on a stale status still deserves a nudge before it lingers, while finished or held projects have nothing to chase.
+  const s = setup("");
+  const { e, lead } = s;
+
+  e.publishStatus(lead, {
+    goal: "Ship shard pipeline",
+    steps: [{ title: "Verify export", state: "done" }],
+    waiting_on: [{ kind: "thread", ref: "thread:kite:4", label: "Shard receipts" }],
+  });
+
+  s.advance(4 * H);
+  const staleOnly = e.inbox(lead).text;
+  assert.match(staleOnly, /Dropped or gone quiet \(1\):/);
+  assert.match(staleOnly, /- \[status stale 4h, no active step\] publish orch_status or clear the wait/);
+  assert.ok(!staleOnly.includes("[waiting "), "wait under 6h does not add a wait line");
+
+  s.advance(3 * H);
+  const withStaleWait = e.inbox(lead).text;
+  assert.match(withStaleWait, /Dropped or gone quiet \(1\):/);
+  assert.match(withStaleWait, /- \[waiting 7h, no active step\] thread:kite:4 "Shard receipts"/);
+  assert.ok(!withStaleWait.includes("[status stale "), "stale status line is not duplicated when a wait line exists");
+
+  e.setHold("kite", true);
+  assert.ok(!e.inbox(lead).text.includes("Dropped or gone quiet"), "held project suppresses stale-wait and stale-status lines");
+  e.setHold("kite", false);
+  assert.match(e.inbox(lead).text, /- \[waiting 7h, no active step\] thread:kite:4 "Shard receipts"/);
+
+  const finished = e.register("T-lead-done", "lead", "cedar");
+  e.publishStatus(finished, {
+    goal: "Complete archive",
+    steps: [{ title: "Close checklist", state: "done" }],
+    waiting_on: [],
+  });
+  s.advance(5 * H);
+  assert.ok(!e.inbox(finished).text.includes("Dropped or gone quiet"), "all-done status with no waits is not nagged past 2h");
+});
+
+test("lead recovery view keeps dropped tasks ahead of stale waits under the cap of 6", () => {
+  // Why: orphaned waits must not crowd out dropped tasks when Dropped or gone quiet hits its 6-line cap.
+  const s = setup("");
+  const { e, db, lead } = s;
+
+  e.publishStatus(lead, {
+    goal: "Ship shard pipeline",
+    steps: [{ title: "Verify export", state: "done" }],
+    waiting_on: [{ kind: "thread", ref: "thread:kite:4", label: "First stale wait" }],
+  });
+  s.advance(2 * H);
+  e.publishStatus(lead, {
+    waiting_on: [
+      { kind: "thread", ref: "thread:kite:4", label: "First stale wait" },
+      { kind: "owner", label: "Second stale wait" },
+    ],
+  });
+  for (let i = 1; i <= 5; i++) {
+    db.prepare(`INSERT INTO tasks (id, project, title, norm, state, created_at, dropped_at) VALUES (?, 'kite', ?, ?, 'dropped', ?, ?)`).run(
+      `t-dr100${i}`,
+      `Dropped cleanup ${i}`,
+      `dropped cleanup ${i}`,
+      s.now() - 2 * DAY,
+      s.now() - i * H,
+    );
+  }
+  s.advance(7 * H);
+
+  const compact = e.inbox(lead).text;
+  const droppedStart = compact.indexOf("Dropped or gone quiet (7):");
+  assert.ok(droppedStart >= 0, compact);
+  const droppedSec = compact.slice(droppedStart);
+  const firstWaitLine = '- [waiting 9h, no active step] thread:kite:4 "First stale wait"';
+  assert.ok(droppedSec.includes(firstWaitLine), "oldest stale wait fills slot 6");
+  for (let i = 1; i <= 5; i++) {
+    const idx = droppedSec.indexOf(`t-dr100${i}`);
+    assert.ok(idx >= 0 && idx < droppedSec.indexOf(firstWaitLine), `dropped row ${i} stays ahead of stale waits`);
+  }
+  assert.ok(!droppedSec.includes("Second stale wait"), "second stale wait overflows past cap of 6");
+  assert.match(droppedSec, /- \+1 more: orch_inbox\(recovery=true\)/);
+
+  const expanded = e.inbox(lead, { expanded: true }).text;
+  const expandedSec = expanded.slice(expanded.indexOf("Dropped or gone quiet (7):"));
+  assert.ok(expandedSec.includes('- [waiting 7h, no active step] the owner "Second stale wait"'), "expanded view shows overflow stale wait");
+});

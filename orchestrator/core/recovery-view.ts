@@ -2,13 +2,15 @@ import type { Db } from "./db.ts";
 import { type Agent, type Decision, type Item, isPractice, iso, type Rule, type ScopingTask } from "./model.ts";
 import type { OwnerWords } from "./owner.ts";
 import { isStale, type LeadStatus, stepHeadline, waitsOf, waitTarget } from "./status.ts";
-import { addressTask, taskRow } from "./tasks.ts";
+import { addressTask, REVIVE_DROPPED_MS, taskRow } from "./tasks.ts";
 import { classifyWakeItem, type WakeRulesState } from "./wake-rules.ts";
 
 export const RECOVERY_MAX_BYTES = 8192;
 export const RECOVERY_EXPANDED_MAX_BYTES = 24_576;
 export const RECENT_WORK_DAYS = 7;
 const RECENT_WORK_MS = RECENT_WORK_DAYS * 86_400_000;
+const QUIET_TASK_MS = 24 * 3_600_000;
+const STALE_WAIT_MS = 6 * 3_600_000;
 const HOST_ALARM_WINDOW_MS = 24 * 3_600_000;
 
 export interface InboxOptions {
@@ -478,6 +480,10 @@ function buildStatusSection(ctx: RecoveryViewContext, status: LeadStatus): ViewS
   }
 
   const secondary: SectionLine[] = [];
+  const blockedNext = status.steps.filter((st) => st.state === "next" && st.blocker);
+  const plainNext = status.steps.filter((st) => st.state === "next" && !st.blocker);
+  const finished = status.steps.filter((st) => st.state === "done" || st.state === "skipped");
+  for (const st of [...blockedNext, ...plainNext]) secondary.push(formatStep(st));
   if (status.update) {
     const u = status.update;
     const parts: string[] = [];
@@ -486,18 +492,209 @@ function buildStatusSection(ctx: RecoveryViewContext, status: LeadStatus): ViewS
     if (u.needs) parts.push(`needs: ${u.needs}`);
     secondary.push({ text: `- Update (${ctx.ago(now - u.updateAt)} ago): ${parts.join("; ")}` });
   }
-  const blockedNext = status.steps.filter((st) => st.state === "next" && st.blocker);
-  const plainNext = status.steps.filter((st) => st.state === "next" && !st.blocker);
-  const finished = status.steps.filter((st) => st.state === "done" || st.state === "skipped");
-  for (const st of [...blockedNext, ...plainNext, ...finished]) secondary.push(formatStep(st));
+  for (const st of finished) secondary.push(formatStep(st));
+
+  const currentStep = status.steps.find((st) => st.state === "current");
+  const nextStep = plainNext[0] ?? blockedNext[0];
+  const footer = currentStep
+    ? `Resume current step ${currentStep.id ? `${currentStep.id} ` : ""}${JSON.stringify(flatOneLine(currentStep.title, 80))}.`
+    : nextStep
+      ? `Resume with next step ${nextStep.id ? `${nextStep.id} ` : ""}${JSON.stringify(flatOneLine(nextStep.title, 80))}.`
+      : undefined;
 
   return {
     header: `Published status (${ctx.ago(now - status.updatedAt)} ago${stale ? ", STALE" : ""}):`,
     lines: [...essential, ...secondary],
+    footer,
     hiddenBase: 0,
     pointer: (n) => `- +${n} more status ${n === 1 ? "line" : "lines"}: orch_inbox(recovery=true)`,
     priority: 4,
     minKeep: essential.length,
+  };
+}
+
+function unfiledSummary(raw: string | null): string {
+  if (!raw) return "";
+  try {
+    const u = JSON.parse(raw) as { threads?: unknown[]; deliverables?: unknown[]; cards?: unknown[] };
+    const parts: string[] = [];
+    if (u.threads?.length) parts.push(plural(u.threads.length, "thread"));
+    if (u.deliverables?.length) parts.push(plural(u.deliverables.length, "deliverable"));
+    if (u.cards?.length) parts.push(plural(u.cards.length, "card"));
+    return parts.length ? `${parts.join(", ")} unfiled` : "";
+  } catch {
+    return "";
+  }
+}
+
+function taskLastActivityById(db: Db, project: string, taskIds: readonly string[]): Map<string, number> {
+  const out = new Map<string, number>();
+  if (!taskIds.length) return out;
+  const bump = (id: string | null, at: number | null) => {
+    if (!id || at === null || !Number.isFinite(at)) return;
+    const prev = out.get(id);
+    if (prev === undefined || at > prev) out.set(id, at);
+  };
+  const CHUNK = 400;
+  for (let i = 0; i < taskIds.length; i += CHUNK) {
+    const slice = taskIds.slice(i, i + CHUNK);
+    const ph = slice.map(() => "?").join(",");
+    for (const r of db
+      .prepare(`SELECT task, MAX(at) AS at FROM task_moves WHERE task IN (${ph}) GROUP BY task`)
+      .all(...slice) as { task: string; at: number | null }[]) {
+      bump(r.task, r.at);
+    }
+    for (const r of db
+      .prepare(
+        `SELECT s.task,
+                MAX(s.created_at) AS spawn_at,
+                MAX(COALESCE(a.active_at, 0)) AS active_at,
+                MAX(COALESCE(a.idle_at, 0)) AS idle_at,
+                MAX(COALESCE(a.retired_at, 0)) AS retired_at,
+                MAX(COALESCE(b.at, 0)) AS board_at
+         FROM spawns s
+         LEFT JOIN agents a ON a.thread_id = s.thread_id
+         LEFT JOIN board b ON b.from_address = a.address AND b.project = ?
+         WHERE s.task IN (${ph})
+         GROUP BY s.task`,
+      )
+      .all(project, ...slice) as { task: string; spawn_at: number | null; active_at: number; idle_at: number; retired_at: number; board_at: number }[]) {
+      bump(r.task, Math.max(r.spawn_at ?? 0, r.active_at, r.idle_at, r.retired_at, r.board_at));
+    }
+    for (const r of db
+      .prepare(`SELECT json_extract(json, '$.task') AS task, MAX(updated_at) AS at FROM deliverables WHERE project = ? AND json_extract(json, '$.task') IN (${ph}) GROUP BY task`)
+      .all(project, ...slice) as { task: string | null; at: number | null }[]) {
+      bump(r.task, r.at);
+    }
+    for (const r of db
+      .prepare(`SELECT json_extract(json, '$.orchestrator.task') AS task, MAX(updated_at) AS at FROM decisions WHERE project = ? AND json_extract(json, '$.orchestrator.task') IN (${ph}) GROUP BY task`)
+      .all(project, ...slice) as { task: string | null; at: number | null }[]) {
+      bump(r.task, r.at);
+    }
+  }
+  return out;
+}
+
+function buildLeadTaskReviewSection(ctx: RecoveryViewContext, a: Agent, status: LeadStatus | null, proj: RecoveryProjectRow | null, expanded: boolean): ViewSection | null {
+  type BoardTaskRow = {
+    id: string;
+    title: string;
+    state: string;
+    created_at: number;
+    dropped_at: number | null;
+    col_at: number | null;
+    hand_at: number | null;
+    unfiled: string | null;
+  };
+  const rows = ctx.db
+    .prepare(
+      `SELECT id, title, state, created_at, dropped_at, col_at, hand_at, unfiled
+       FROM tasks
+       WHERE project = ? AND merged_into IS NULL AND state IN ('open', 'dropped')
+       ORDER BY created_at ASC, id ASC`,
+    )
+    .all(a.project) as BoardTaskRow[];
+  if (!rows.length && !status) return null;
+
+  const now = ctx.now();
+  const stepById = new Map<string, LeadStatus["steps"][number]>();
+  for (const s of status?.steps ?? []) if (s.id) stepById.set(s.id, s);
+
+  const unlistedOpen = rows.filter((r) => r.state === "open" && !stepById.has(r.id));
+  const recentDropped = rows.filter(
+    (r) =>
+      r.state === "dropped" &&
+      stepById.get(r.id)?.state !== "skipped" &&
+      r.dropped_at !== null &&
+      now - r.dropped_at <= REVIVE_DROPPED_MS,
+  );
+  const confirmedDrops = new Map<string, number>();
+  if (recentDropped.length) {
+    const CHUNK = 400;
+    for (let i = 0; i < recentDropped.length; i += CHUNK) {
+      const slice = recentDropped.slice(i, i + CHUNK).map((r) => r.id);
+      const ph = slice.map(() => "?").join(",");
+      for (const r of ctx.db
+        .prepare(
+          `SELECT task, MAX(at) AS at
+           FROM task_moves
+           WHERE task IN (${ph}) AND to_col = 'dropped' AND why = 'cos: confirm drop'
+           GROUP BY task`,
+        )
+        .all(...slice) as { task: string; at: number }[]) {
+        confirmedDrops.set(r.task, r.at);
+      }
+    }
+  }
+  const dropped = recentDropped
+    .filter((r) => {
+      const confirmedAt = confirmedDrops.get(r.id);
+      return confirmedAt === undefined || confirmedAt < (r.dropped_at ?? 0);
+    })
+    .sort((x, y) => Number(!!y.unfiled) - Number(!!x.unfiled) || (y.dropped_at ?? y.created_at) - (x.dropped_at ?? x.created_at) || y.id.localeCompare(x.id));
+
+  const activeOpenRows = rows.filter((r) => {
+    if (r.state !== "open") return false;
+    const st = stepById.get(r.id);
+    return st?.state === "current" || st?.state === "next";
+  });
+  const candidateQuietRows = activeOpenRows.filter(
+    (r) => now - Math.max(r.created_at, r.col_at ?? 0, r.hand_at ?? 0) > QUIET_TASK_MS,
+  );
+  const activityById = candidateQuietRows.length
+    ? taskLastActivityById(ctx.db, a.project!, candidateQuietRows.map((r) => r.id))
+    : new Map<string, number>();
+  const quietOpen = candidateQuietRows
+    .map((r) => {
+      const lastAt = Math.max(r.created_at, r.col_at ?? 0, r.hand_at ?? 0, activityById.get(r.id) ?? 0);
+      return { row: r, state: stepById.get(r.id)!.state, lastAt };
+    })
+    .filter((x) => now - x.lastAt > QUIET_TASK_MS)
+    .sort((x, y) => x.lastAt - y.lastAt || x.row.id.localeCompare(y.row.id));
+
+  const waits = status && !activeOpenRows.length && !proj?.heldAt ? waitsOf(status) : [];
+  const staleWaits = waits
+    .filter((w) => now - w.since > STALE_WAIT_MS)
+    .sort((x, y) => x.since - y.since);
+  const staleStatusLines: SectionLine[] =
+    status && waits.length && !staleWaits.length && isStale(status, now)
+      ? [{ text: `- [status stale ${ctx.ago(now - status.updatedAt)}, no active step] publish orch_status or clear the wait` }]
+      : [];
+
+  const lines: SectionLine[] = [
+    ...unlistedOpen.map((t) => ({
+      text: `- [open, not in status] ${t.id} ${JSON.stringify(flatOneLine(t.title, 65))} (opened ${ctx.ago(now - t.created_at)} ago)`,
+    })),
+    ...dropped.map((t) => {
+      const uf = unfiledSummary(t.unfiled);
+      const when = t.dropped_at ? `dropped ${ctx.ago(now - t.dropped_at)} ago` : "dropped earlier";
+      return {
+        text: `- [dropped] ${t.id} ${JSON.stringify(flatOneLine(t.title, 65))} (${when}${uf ? `; ${uf}` : ""})`,
+      };
+    }),
+    ...quietOpen.map(({ row: t, state, lastAt }) => ({
+      text: `- [${state}, quiet ${ctx.ago(now - lastAt)}] ${t.id} ${JSON.stringify(flatOneLine(t.title, 65))}`,
+    })),
+    ...staleWaits.map((w) => {
+      const wt = waitTarget(w, ctx.owner.name);
+      const target = w.ref ?? (wt && wt !== w.label ? wt : w.kind);
+      const label = w.label && w.label !== target ? ` ${JSON.stringify(flatOneLine(w.label, 65))}` : "";
+      return { text: `- [waiting ${ctx.ago(now - w.since)}, no active step] ${target}${label}` };
+    }),
+    ...staleStatusLines,
+  ];
+  if (!lines.length) return null;
+
+  const cap = expanded ? 20 : 6;
+  const shown = lines.slice(0, cap);
+  return {
+    header: `Dropped or gone quiet (${lines.length}):`,
+    lines: shown,
+    footer: !status ? "Publish orch_status to resume an open or restored task." : undefined,
+    hiddenBase: Math.max(0, lines.length - shown.length),
+    pointer: (n) => `- +${n} more: orch_inbox(recovery=true)`,
+    priority: 5,
+    minKeep: 1,
   };
 }
 
@@ -984,7 +1181,7 @@ export function buildRecoveryView(ctx: RecoveryViewContext, a: Agent, opts: Inbo
 
   if (proj && a.role === "lead") {
     intro.push(
-      `Project ${proj.slug}: priority ${proj.priority}${proj.heldAt ? `, ON HOLD since ${iso(proj.heldAt)} (mail waits; no new threads)` : ""}${proj.mode === "scoping" ? `, SCOPING with ${ctx.owner.name}: your cards and deliverables go only to ${ctx.owner.name}'s Scope pane (no CoS triage, no standing rule); ask ${ctx.owner.name} there, start no build threads (read-only investigation is fine), and when the goal, constraints and first plan are in PROJECT.md, propose the end with orch_ask(scoping_done={summary, project_md})` : ""}.`,
+      `Project ${proj.slug}: priority ${proj.priority}${proj.heldAt ? `, ON HOLD since ${iso(proj.heldAt)} (mail waits; no new threads)` : ""}${proj.mode === "scoping" ? `, SCOPING with ${ctx.owner.name}: your cards and deliverables go only to the project's card in Projects (no CoS triage, no standing rule); ask ${ctx.owner.name} there, start no build threads (read-only investigation is fine), and when the goal, constraints and first plan are in PROJECT.md, propose the end with orch_ask(scoping_done={summary, project_md})` : ""}.`,
     );
   }
 
@@ -1000,6 +1197,7 @@ export function buildRecoveryView(ctx: RecoveryViewContext, a: Agent, opts: Inbo
       const step = a.project ? ctx.leadStatus(a.project)?.steps.find((s) => s.id === tid) : undefined;
       const blocker = step?.blocker ? `; blocker: ${step.blocker}` : "";
       intro.push(t ? `Task: ${t.id} ${JSON.stringify(t.title)} (${t.state}${blocker}).` : `Task: ${tid}.`);
+      if (t && t.state === "open") intro.push(`Resume your current task ${t.id} ${JSON.stringify(flatOneLine(t.title, 80))}.`);
     }
     const rep = lastReportsByAddress(ctx.db, [a.address]).get(a.address);
     if (rep) {
@@ -1015,7 +1213,7 @@ export function buildRecoveryView(ctx: RecoveryViewContext, a: Agent, opts: Inbo
           const by = ctx.taskPlanner(t.id);
           return `${t.id} ${JSON.stringify(t.name)} (planned by ${by ? `its scoping thread ${by.address}` : "you"})`;
         })
-        .join(", ")}. What you file with scope_task=<id> (orch_ask, orch_forward, orch_deliver) goes only to ${ctx.owner.name}'s Scope pane under it; orch_ask(scoping_done={summary, doc, task}) proposes closing one.`,
+        .join(", ")}. What you file with scope_task=<id> (orch_ask, orch_forward, orch_deliver) goes only to the project's card in Projects under that task; orch_ask(scoping_done={summary, doc, task}) proposes closing one.`,
     );
   }
 
@@ -1179,6 +1377,8 @@ export function buildRecoveryView(ctx: RecoveryViewContext, a: Agent, opts: Inbo
   if (a.role === "lead" && a.project) {
     const st = ctx.leadStatus(a.project);
     if (st) sections.push(buildStatusSection(ctx, st));
+    const reviewTasks = buildLeadTaskReviewSection(ctx, a, st, proj, expanded);
+    if (reviewTasks) sections.push(reviewTasks);
     const threads = buildLeadThreadsSection(ctx, a, liveAgents, expanded ? 25 : 10);
     if (threads) sections.push(threads);
     sections.push(...buildLeadRecentAndOlderSections(ctx, a, liveAgents, expanded));

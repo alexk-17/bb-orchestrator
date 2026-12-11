@@ -12,13 +12,14 @@ import { FoldedStaleWaits, StaleWaitRule } from "./cc-lines.tsx";
 import { blockersOf, waitLine, waitWhoName } from "./command-center.ts";
 import { isPartial } from "./deliverable-data.ts";
 import { FoldSection } from "./fold-section.tsx";
-import { prRows, type PrRow, type ScopeChild } from "./kit.ts";
+import { prRows, type PrRow } from "./kit.ts";
 import { age, buildLanes, type Lane } from "./lanes.ts";
 import { openInBb } from "./open-proof.ts";
 import type { OwnerItem } from "./owner-queue.ts";
 import { KIND_TONES, css } from "./palette.ts";
 import { shownRevLabel, shownRevision } from "./past.ts";
-import { isLeadLive, isPlanCard, itemRecommendation } from "./projects-model.ts";
+import { isLeadLive, isPlanCard, isProjectRunning, itemRecommendation } from "./projects-model.ts";
+import { clampProgressRatio, pickAmberBadgeIds, pickLiveHairlineKeys, progressMotionCss, pulseForState, settleMotionCss, settledKind, useSettleIds } from "./motion.ts";
 import { compareUrgency } from "./needs-you-groups.ts";
 import { useArming } from "./needs-you.tsx";
 import { RailAskRow } from "./projects-rail.tsx";
@@ -27,23 +28,29 @@ import { gate } from "./store.ts";
 import { StatusBadge, statusBadgeCss, statusForDeliverableState, statusForPrChip } from "./status-badge.tsx";
 import { styleHref } from "./style-href.ts";
 import { ThreadFlow, buildThreadFlow } from "./thread-flow.tsx";
+import { WorkstreamRowsSkeleton } from "./skeletons.tsx";
 import { WorkstreamGroupedList } from "./workstream-lines.tsx";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 
 const ITEM_KIND_LABEL: Record<OwnerItem["kind"], string> = { card: "Ask", review: "Proof", action: "Action", interaction: "Prompt" };
 
-export const projectExpandCss = statusBadgeCss + `
+export const projectExpandCss = statusBadgeCss + progressMotionCss + settleMotionCss + `
 [data-project-expand] {
+  container-type: inline-size;
+  container-name: pexpand;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  width: 100%;
   min-width: 0;
   padding-top: 2px;
   --pe-done: ${css(KIND_TONES.done)};
   --pe-asked: ${css(KIND_TONES.asked)};
   --pe-merge: ${css(KIND_TONES.merge)};
   --pe-alarm: ${css(KIND_TONES.alarm)};
+  --pe-badge-col: 138px;
+  --pe-pr-badge-col: 108px;
 }
 [data-project-expand] .pe-sec {
   display: flex;
@@ -69,6 +76,7 @@ export const projectExpandCss = statusBadgeCss + `
   padding: 10px 10px;
 }
 [data-project-expand] .pe-progress-track {
+  position: relative;
   width: 100%;
   height: 4px;
   border-radius: 9999px;
@@ -77,10 +85,14 @@ export const projectExpandCss = statusBadgeCss + `
   margin-top: 2px;
 }
 [data-project-expand] .pe-progress-fill {
+  position: relative;
+  width: 100%;
   height: 100%;
   border-radius: 9999px;
+  overflow: hidden;
   background: var(--sb-building);
-  transition: width var(--motion-progress, 240ms) var(--motion-ease, ease);
+  transform-origin: left center;
+  transition: transform var(--motion-bar-fill, var(--motion-progress, 240ms)) var(--motion-ease, cubic-bezier(.2, 0, 0, 1));
 }
 [data-project-expand] .pe-progress-fill[data-complete="true"] {
   background: var(--sb-running);
@@ -146,7 +158,7 @@ export const projectExpandCss = statusBadgeCss + `
   min-width: 0;
   min-height: 34px;
   height: auto;
-  padding: 5px 8px;
+  padding: 4px 6px;
   border-radius: 6px;
   text-align: start;
   font-weight: 400;
@@ -162,12 +174,117 @@ export const projectExpandCss = statusBadgeCss + `
   min-width: 0;
   min-height: 34px;
   height: auto;
-  padding: 6px 10px;
+  padding: 6px 6px 6px 10px;
   border-radius: 7px;
   font-size: 12.5px;
   font-weight: 400;
   text-align: start;
   white-space: normal;
+}
+[data-project-expand] .pe-row-end {
+  display: contents;
+}
+[data-project-expand] .pe-row-meta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 132px;
+  font-size: 11.5px;
+  line-height: 16px;
+  color: var(--muted-foreground);
+  text-align: end;
+  justify-self: end;
+  font-variant-numeric: tabular-nums;
+}
+[data-project-expand] .pe-row-badge {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 4px;
+  flex: none;
+  min-width: 0;
+  width: var(--pe-badge-col);
+  justify-self: end;
+}
+[data-project-expand] .pe-need-row {
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+}
+[data-project-expand] .pe-need-row > .pe-need-title {
+  flex: 1 1 0;
+}
+[data-project-expand] .pe-blocker-row {
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+}
+[data-project-expand] .pe-blocker-row > .pe-blocker-text {
+  flex: 1 1 0;
+}
+[data-project-expand] .pe-wait-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, auto);
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+[data-project-expand] [data-stale-wait-toggle] {
+  padding-right: 6px;
+}
+[data-project-expand] [data-stale-wait-row] {
+  padding-right: 6px;
+}
+[data-project-expand] .pe-pr-row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+}
+[data-project-expand] .pe-pr-row .pe-row-badge {
+  width: auto;
+  min-width: var(--pe-pr-badge-col);
+  max-width: 100%;
+}
+[data-project-expand] .pe-handed-row {
+  display: flex;
+  align-items: center;
+  gap: 6px 8px;
+}
+[data-project-expand] .pe-handed-row .pe-row-badge {
+  width: var(--pe-pr-badge-col);
+}
+[data-project-expand] .pe-pr-main {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: 1 1 0;
+  min-width: 0;
+}
+[data-project-expand] .pe-deliv-row {
+  display: grid;
+  grid-template-columns: 16px minmax(160px, 1fr) minmax(0, auto) var(--pe-badge-col);
+  align-items: start;
+  gap: 4px 8px;
+  padding: 5px 6px;
+}
+[data-project-expand] .pe-deliv-icon {
+  margin-top: 2px;
+}
+[data-project-expand] .pe-deliv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+[data-project-expand] .pe-deliv-row .pe-row-meta {
+  padding-top: 1px;
 }
 [data-project-expand] .pe-callout[data-tone="warn"] {
   background: color-mix(in oklch, var(--warning-text) 11%, transparent);
@@ -216,8 +333,88 @@ export const projectExpandCss = statusBadgeCss + `
 [data-project-expand] .pe-asks {
   min-width: 0;
 }
+[data-project-expand] .pe-asks .p-rail-ask {
+  padding: 8px 6px;
+}
+[data-project-expand] .pe-asks .p-mini-btn,
+[data-project-expand] .pe-asks .p-rail-mark {
+  margin-left: auto;
+}
 [data-project-expand] .pe-asks > [data-expand-need]:last-child .p-rail-ask {
   border-bottom: 0;
+}
+@container pexpand (max-width: 600px) {
+  [data-project-expand] > * {
+    --pe-badge-col: 108px;
+  }
+}
+@container pexpand (max-width: 480px) {
+  [data-project-expand] .pe-deliv-row {
+    grid-template-columns: 16px minmax(160px, 1fr);
+  }
+  [data-project-expand] .pe-deliv-icon {
+    grid-column: 1;
+    grid-row: 1;
+  }
+  [data-project-expand] .pe-deliv-body {
+    grid-column: 2;
+    grid-row: 1;
+  }
+  [data-project-expand] .pe-deliv-row .pe-row-end {
+    grid-column: 2;
+    grid-row: 2;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px 8px;
+    min-width: 0;
+    width: 100%;
+  }
+  [data-project-expand] .pe-deliv-row .pe-row-badge {
+    width: auto;
+    flex: none;
+  }
+}
+@container pexpand (max-width: 400px) {
+  [data-project-expand] .pe-need-row,
+  [data-project-expand] .pe-blocker-row,
+  [data-project-expand] .pe-pr-row,
+  [data-project-expand] .pe-handed-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 6px;
+  }
+  [data-project-expand] .pe-need-row > .pe-need-title,
+  [data-project-expand] .pe-blocker-row > .pe-blocker-text,
+  [data-project-expand] .pe-pr-main {
+    flex: 1 1 130px;
+    min-width: 0;
+  }
+  [data-project-expand] .pe-need-row .pe-row-end,
+  [data-project-expand] .pe-handed-row .pe-row-end {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 4px 6px;
+    margin-left: auto;
+    min-width: 0;
+    max-width: 100%;
+  }
+  [data-project-expand] .pe-row-badge,
+  [data-project-expand] .pe-pr-row .pe-row-badge,
+  [data-project-expand] .pe-handed-row .pe-row-badge {
+    width: auto;
+    min-width: 0;
+    flex: none;
+    margin-left: auto;
+    max-width: 100%;
+  }
+  [data-project-expand] .pe-need-rec {
+    display: none;
+  }
 }
 @media (pointer: coarse) {
   [data-project-expand] .pe-row,
@@ -418,7 +615,7 @@ export function formatNeedsYouMetrics(items: readonly OwnerItem[], blockerCount:
   for (const item of items) {
     if (item.kind === "card") {
       if (item.card.merge) merges += 1;
-      else if (isPlanCard(item.card)) plans += 1;
+      else if (item.card.kind === "plan" || isPlanCard(item.card)) plans += 1;
       else questions += 1;
     } else if (item.kind === "review") proofs += 1;
     else if (item.kind === "action") actions += 1;
@@ -445,10 +642,14 @@ export interface ProjectExpandProps {
   boardData?: Board;
   boardTasks?: readonly BoardTask[];
   unfiled?: BoardAttachments | null;
+  boardLoading?: boolean;
   workstreams?: readonly Workstream[];
-  scopes?: readonly ScopeChild[];
-  onScope?: (key: string) => void;
+  scopeOpenedAt?: ReadonlyMap<string, number>;
+  scopeTaskNames?: ReadonlyMap<string, string>;
   liveWorkstreamIds?: ReadonlySet<string>;
+  flowWorkstreamIds?: ReadonlySet<string>;
+  amberWorkstreamIds?: ReadonlySet<string>;
+  liveBarKeys?: ReadonlySet<string>;
   phone?: boolean;
   now: number;
   cos: string;
@@ -462,12 +663,16 @@ export interface ProjectExpandProps {
 // Own arming root isolated to the asks list so arming ticks and sibling folds never re-render ProjectExpandBody.
 const InlineAsks = memo(function InlineAsks({
   items,
+  scopeTaskNames,
+  amberIds,
   now,
   busy,
   after,
   onInspect,
 }: {
   items: readonly OwnerItem[];
+  scopeTaskNames?: ReadonlyMap<string, string>;
+  amberIds?: ReadonlySet<string>;
   now: number;
   busy: boolean;
   after: () => void;
@@ -477,11 +682,25 @@ const InlineAsks = memo(function InlineAsks({
   const arming = useArming(asksRef);
   return (
     <div ref={asksRef} className="pe-asks" data-arm-root="">
-      {items.map((item) => (
-        <div key={item.id} data-expand-need={item.id}>
-          <RailAskRow item={item} arming={arming} now={now} busy={busy} after={after} onInspect={onInspect} showProject={false} statusBadges />
-        </div>
-      ))}
+      {items.map((item) => {
+        const taskName = item.kind === "card" && item.card.scopeTask ? (scopeTaskNames?.get(item.card.scopeTask) ?? item.card.scopeTask) : null;
+        return (
+          <div key={item.id} data-expand-need={item.id}>
+            <RailAskRow
+              item={item}
+              arming={arming}
+              now={now}
+              busy={busy}
+              after={after}
+              onInspect={onInspect}
+              showProject={false}
+              statusBadges
+              pulseAmber={amberIds?.has(`need:${item.id}`) ?? false}
+              scopeTaskName={taskName}
+            />
+          </div>
+        );
+      })}
     </div>
   );
 });
@@ -497,10 +716,14 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
   boardData,
   boardTasks,
   unfiled,
+  boardLoading = false,
   workstreams: givenWorkstreams,
-  scopes,
-  onScope,
+  scopeOpenedAt,
+  scopeTaskNames,
   liveWorkstreamIds,
+  flowWorkstreamIds,
+  amberWorkstreamIds,
+  liveBarKeys,
   phone = false,
   now,
   cos,
@@ -565,16 +788,10 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         boardTasks,
         unfiled,
         items,
-        scopeOpenedAt: scopes
-          ? new Map(
-              scopes
-                .filter((s) => s.entry.task?.openedAt != null)
-                .map((s) => [s.entry.task!.id, s.entry.task!.openedAt!] as const),
-            )
-          : undefined,
+        scopeOpenedAt,
         now,
       }),
-    [givenWorkstreams, project, projectLanes, boardTasks, unfiled, items, scopes, now],
+    [givenWorkstreams, project, projectLanes, boardTasks, unfiled, items, scopeOpenedAt, now],
   );
 
   const flow = useMemo(
@@ -610,7 +827,14 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
     : st?.update?.workingOn?.[0]
       ? stripMarkdown(st.update.workingOn[0])
       : null;
-  const nowPct = plan && plan.total > 0 ? Math.min(100, Math.max(0, Math.round((plan.done / plan.total) * 100))) : null;
+  const nowRatio = plan && plan.total > 0 ? clampProgressRatio(plan.done / plan.total) : null;
+  const nowActive = Boolean(
+    plan &&
+      plan.total > 0 &&
+      plan.done < plan.total &&
+      isProjectRunning(project, workstreams) &&
+      (liveBarKeys === undefined || liveBarKeys.has(`now:${project.slug}`)),
+  );
   const nowAge = st ? `${age(st.updatedAt, now)} ago` : null;
 
   // 2. Needs you
@@ -627,6 +851,14 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
 
   // 5. Open PRs + handed off + latest merged
   const { rows: openPrs } = useMemo(() => prRows(project, [...projectLanes]), [project, projectLanes]);
+  const liveCiPrUrls = useMemo(
+    () =>
+      pickLiveHairlineKeys(
+        openPrs.filter((r) => r.pr.checks === "pending" || r.pr.checks === "running").map((r) => r.pr.url),
+        phone,
+      ),
+    [openPrs, phone],
+  );
   const handed = project.handedOff ?? [];
   const latestMerged = useMemo(
     () =>
@@ -643,10 +875,43 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         .sort((a, b) => b.updatedAt - a.updatedAt),
     [deliverables, project.slug],
   );
+  const expandRef = useRef<HTMLDivElement>(null);
+  const expandSettles = useSettleIds(
+    [
+      ...(plan && plan.total > 0 ? [{ id: "now:plan", state: plan.done >= plan.total ? "done" : "open" }] : []),
+      ...openPrs.map((r) => {
+        const settledChip = r.chips.find((c) => settledKind(c.word) !== null);
+        return { id: `pr:${r.pr.url}`, state: settledChip ? settledChip.word : r.pr.state };
+      }),
+      ...(project.prs ?? []).map((pr) => ({ id: `pr-merged:${pr.url}`, state: pr.state })),
+      ...projectDeliverables.map((d) => ({ id: `deliv:${d.id}`, state: d.state })),
+    ],
+    expandRef,
+    { phone },
+  );
 
   const canTalk = isLeadLive(project.lead);
   const busy = gate.lock !== null;
   const rankedItems = useMemo(() => [...items].sort((a, b) => compareUrgency(a, b, now)), [items, now]);
+  const amberExpandIds = useMemo(() => {
+    const cands: Array<{ id: string; status: string; priority: number; at: number }> = [];
+    for (const item of rankedItems) {
+      const status = item.kind === "review" ? "in review" : item.kind === "card" && item.card.scopingDone ? "scoping" : "needs you";
+      cands.push({ id: `need:${item.id}`, status, priority: 3, at: item.at });
+    }
+    blockers.forEach((_, i) => {
+      cands.push({ id: `blk:${i}`, status: "blocked", priority: 2, at: 0 });
+    });
+    for (const r of openPrs) {
+      for (const c of r.chips) {
+        cands.push({ id: `pr:${r.pr.url}:${c.word}`, status: statusForPrChip(c.word, c.tone), priority: 1, at: 0 });
+      }
+    }
+    for (const d of projectDeliverables) {
+      cands.push({ id: `deliv:${d.id}`, status: statusForDeliverableState(d.state).status, priority: 1, at: d.updatedAt });
+    }
+    return pickAmberBadgeIds(cands, phone);
+  }, [rankedItems, blockers, openPrs, projectDeliverables, phone]);
   const inspectById = (id: string) => {
     if (onInspectItem) return onInspectItem(id);
     const found = rankedItems.find((x) => x.id === id);
@@ -681,14 +946,20 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
           inlineAsks ? (
             <div className="flex min-w-0 flex-col gap-1.5">
               {rankedItems.length > 0 ? (
-                <InlineAsks items={rankedItems} now={now} busy={busy} after={after ?? (() => {})} onInspect={inspectById} />
+                <InlineAsks items={rankedItems} scopeTaskNames={scopeTaskNames} amberIds={amberExpandIds} now={now} busy={busy} after={after ?? (() => {})} onInspect={inspectById} />
               ) : null}
               {blockers.map((b, i) => (
-                <div key={`blk-${i}`} className="pe-callout" data-expand-blocker={i} data-tone="bad">
-                  <StatusBadge status="blocked" icon={<CircleAlert className="size-3 shrink-0" aria-hidden />}>
-                    Blocked
-                  </StatusBadge>
-                  <span className="min-w-0 flex-1 font-medium text-foreground [overflow-wrap:anywhere]">{stripMarkdown(b)}</span>
+                <div key={`blk-${i}`} className="pe-callout pe-blocker-row" data-expand-blocker={i} data-tone="bad">
+                  <span className="pe-blocker-text min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">{stripMarkdown(b)}</span>
+                  <span className="pe-row-badge">
+                    <StatusBadge
+                      status="blocked"
+                      icon={<CircleAlert className="size-3 shrink-0" aria-hidden />}
+                      data-pulse={amberExpandIds.has(`blk:${i}`) ? "amber" : undefined}
+                    >
+                      Blocked
+                    </StatusBadge>
+                  </span>
                 </div>
               ))}
             </div>
@@ -703,29 +974,48 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                     key={item.id}
                     type="button"
                     variant="ghost"
-                    className="pe-callout"
+                    className="pe-callout pe-need-row"
                     data-expand-need={item.id}
                     data-tone="warn"
                     onClick={() => openOwnerItem(item)}
                   >
-                    <StatusBadge
-                      status={item.kind === "review" ? "in review" : "needs you"}
-                      icon={isCmd ? <Terminal className="size-3 shrink-0" aria-hidden /> : item.kind === "review" ? <PackageCheck className="size-3 shrink-0" aria-hidden /> : <Hand className="size-3 shrink-0" aria-hidden />}
-                    >
-                      {ITEM_KIND_LABEL[item.kind]}
-                    </StatusBadge>
-                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">{title}</span>
-                    {rec ? <span className="hidden min-w-0 max-w-52 shrink truncate text-xs text-muted-foreground md:inline">{rec}</span> : null}
-                    <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">{age(item.at, now)}</span>
+                    <span className="pe-need-title min-w-0 truncate font-medium text-foreground" title={title}>
+                      {title}
+                    </span>
+                    <span className="pe-row-end">
+                      <span className="pe-row-meta">
+                        {rec ? (
+                          <span className="pe-need-rec hidden min-w-0 max-w-44 truncate md:inline" title={rec}>
+                            {rec}
+                          </span>
+                        ) : null}
+                        <span className="shrink-0 whitespace-nowrap tabular-nums">{age(item.at, now)}</span>
+                      </span>
+                      <span className="pe-row-badge">
+                        <StatusBadge
+                          status={item.kind === "review" ? "in review" : "needs you"}
+                          icon={isCmd ? <Terminal className="size-3 shrink-0" aria-hidden /> : item.kind === "review" ? <PackageCheck className="size-3 shrink-0" aria-hidden /> : <Hand className="size-3 shrink-0" aria-hidden />}
+                          data-pulse={amberExpandIds.has(`need:${item.id}`) ? "amber" : undefined}
+                        >
+                          {ITEM_KIND_LABEL[item.kind]}
+                        </StatusBadge>
+                      </span>
+                    </span>
                   </Button>
                 );
               })}
               {blockers.map((b, i) => (
-                <div key={`blk-${i}`} className="pe-callout" data-expand-blocker={i} data-tone="bad">
-                  <StatusBadge status="blocked" icon={<CircleAlert className="size-3 shrink-0" aria-hidden />}>
-                    Blocked
-                  </StatusBadge>
-                  <span className="min-w-0 flex-1 font-medium text-foreground [overflow-wrap:anywhere]">{stripMarkdown(b)}</span>
+                <div key={`blk-${i}`} className="pe-callout pe-blocker-row" data-expand-blocker={i} data-tone="bad">
+                  <span className="pe-blocker-text min-w-0 font-medium text-foreground [overflow-wrap:anywhere]">{stripMarkdown(b)}</span>
+                  <span className="pe-row-badge">
+                    <StatusBadge
+                      status="blocked"
+                      icon={<CircleAlert className="size-3 shrink-0" aria-hidden />}
+                      data-pulse={amberExpandIds.has(`blk:${i}`) ? "amber" : undefined}
+                    >
+                      Blocked
+                    </StatusBadge>
+                  </span>
                 </div>
               ))}
             </div>
@@ -735,14 +1025,19 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
     ) : null;
 
   return (
-    <div data-project-expand={project.slug} data-arm-root={inlineAsks ? "" : undefined}>
+    <div ref={expandRef} data-project-expand={project.slug} data-arm-root={inlineAsks ? "" : undefined}>
       <style href={styleHref("orch-project-expand", projectExpandCss)} precedence="default">
         {projectExpandCss}
       </style>
 
       {needsFirst ? needsSection : null}
 
-      <section className={phone ? "pe-sec pe-now pe-now-flat" : "pe-sec pe-now"} data-expand-section="now" aria-label="Now">
+      <section
+        className={phone ? "pe-sec pe-now pe-now-flat" : "pe-sec pe-now"}
+        data-expand-section="now"
+        data-settle={expandSettles.has("now:plan") ? "row" : undefined}
+        aria-label="Now"
+      >
         <div className="pe-head">
           <span className="pe-head-left">
             <span data-sec-icon={plan && plan.total > 0 && plan.done >= plan.total ? "running" : "building"} aria-hidden="true">
@@ -750,7 +1045,11 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
             </span>
             <span>Now</span>
             {plan && plan.total > 0 ? (
-              <Badge variant="secondary" className="pe-count tabular-nums">
+              <Badge
+                variant="secondary"
+                className="pe-count tabular-nums"
+                data-settle={expandSettles.has("now:plan") ? "badge" : undefined}
+              >
                 {plan.done}/{plan.total}
               </Badge>
             ) : null}
@@ -761,7 +1060,7 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         {nowDetail && nowDetail !== stepHeadline ? (
           <p className="m-0 min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{nowDetail}</p>
         ) : null}
-        {plan && plan.total > 0 && nowPct !== null ? (
+        {plan && plan.total > 0 && nowRatio !== null ? (
           <div
             className="pe-progress-track"
             role="progressbar"
@@ -770,17 +1069,26 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
             aria-valuemax={plan.total}
             aria-label={`${plan.done} of ${plan.total} steps done`}
             data-now-progress={`${plan.done}/${plan.total}`}
+            data-progress-bar=""
+            data-bar-live={nowActive ? "" : undefined}
           >
             <div
               className="pe-progress-fill"
+              data-progress-fill=""
               data-complete={plan.done >= plan.total ? "true" : undefined}
-              style={{ width: `${nowPct}%` }}
+              style={{ transform: `scale(${nowRatio}, 1)` }}
             />
           </div>
         ) : null}
       </section>
 
-      <WorkstreamGroupedList slug={project.slug} workstreams={workstreams} liveIds={liveWorkstreamIds} phone={phone} onInspectItem={onInspectItem} onScope={onScope} scopes={scopes} />
+      {boardLoading && workstreams.length === 0 ? (
+        <section className="pe-sec" data-expand-section="workstreams">
+          <WorkstreamRowsSkeleton rows={Math.max(1, Math.min(project.threads || 3, 4))} phone={phone} />
+        </section>
+      ) : (
+        <WorkstreamGroupedList slug={project.slug} workstreams={workstreams} liveIds={liveWorkstreamIds} flowIds={flowWorkstreamIds} amberIds={amberWorkstreamIds} liveBarKeys={liveBarKeys} phone={phone} onInspectItem={onInspectItem} />
+      )}
 
       {needsFirst ? null : needsSection}
 
@@ -798,7 +1106,14 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         bar
         data-expand-section="flow"
       >
-        {() => <ThreadFlow model={flow} phone={phone} />}
+        {() => (
+          <ThreadFlow
+            model={flow}
+            phone={phone}
+            loading={(histQuery.data === undefined && !histQuery.error) || (roster === undefined && lanes === undefined)}
+            expectedRows={Math.max(1, flow.threads.length || project.threads || 2)}
+          />
+        )}
       </FoldSection>
 
       {waitsCount > 0 ? (
@@ -824,16 +1139,16 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                     return (
                       <div
                         key={`${w.kind}|${w.ref ?? i}`}
-                        className="flex min-w-0 flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5 text-xs"
+                        className="pe-wait-row"
                         data-wait-line={w.kind}
                         data-wait-source={w.source}
                       >
-                        <span className="min-w-0 flex-1 text-foreground [overflow-wrap:anywhere]">
+                        <span className="min-w-0 text-foreground [overflow-wrap:anywhere]">
                           <span className="text-muted-foreground">Waiting on </span>
                           {l.text}
                           {l.note ? <strong className="font-semibold"> ({l.note})</strong> : null}
                         </span>
-                        <span className="shrink-0 whitespace-nowrap text-muted-foreground tabular-nums">{l.tail}</span>
+                        <span className="pe-row-meta whitespace-nowrap">{l.tail}</span>
                       </div>
                     );
                   })}
@@ -866,27 +1181,45 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
               <div className="flex min-w-0 flex-col gap-1">
                 {openPrs.map((r) => {
                   const label = stripMarkdown(r.title ?? (r.waits[0] ? waitLine(r.waits[0], now, cos).text : "") ?? "");
+                  const ciLive = liveCiPrUrls.has(r.pr.url);
+                  const prSettling = expandSettles.has(`pr:${r.pr.url}`);
                   return (
                     <Button
                       key={r.pr.url}
                       type="button"
                       variant="ghost"
-                      className="pe-row"
+                      className="pe-row pe-pr-row"
                       data-expand-pr={r.pr.number}
+                      data-settle={prSettling ? "row" : undefined}
                       onClick={() => openInBb(nav, { url: r.pr.url })}
                     >
-                      <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                      <span className="orch-mono shrink-0 text-xs font-semibold">#{r.pr.number}</span>
-                      {label ? <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">{label}</span> : <span className="flex-1" />}
-                      {r.chips.length > 0 ? (
-                        <span className="flex max-w-full shrink-0 flex-wrap items-center justify-end gap-1">
-                          {r.chips.map((c) => (
-                            <StatusBadge key={c.word} status={statusForPrChip(c.word, c.tone)}>
+                      <span className="pe-pr-main">
+                        <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                        <span className="orch-mono shrink-0 text-xs font-semibold">#{r.pr.number}</span>
+                        {label ? (
+                          <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={label}>
+                            {label}
+                          </span>
+                        ) : null}
+                      </span>
+                      <span className="pe-row-badge">
+                        {r.chips.map((c) => {
+                          const chipStatus = statusForPrChip(c.word, c.tone);
+                          const isAmber = pulseForState(chipStatus) === "amber" && amberExpandIds.has(`pr:${r.pr.url}:${c.word}`);
+                          const isCiRunning = !isAmber && ciLive && chipStatus === "waiting" && /ci|checks/i.test(c.word);
+                          return (
+                            <StatusBadge
+                              key={c.word}
+                              status={chipStatus}
+                              data-pulse={isAmber ? "amber" : undefined}
+                              data-bar-live={isCiRunning ? "" : undefined}
+                              data-settle={prSettling && settledKind(c.word) !== null ? "badge" : undefined}
+                            >
                               {c.word}
                             </StatusBadge>
-                          ))}
-                        </span>
-                      ) : null}
+                          );
+                        })}
+                      </span>
                     </Button>
                   );
                 })}
@@ -903,7 +1236,11 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                     data-expand-pr={latestMerged.number}
                     onClick={() => openInBb(nav, { url: latestMerged.url })}
                   >
-                    <StatusBadge status="shipped" icon={<GitMerge className="size-3 shrink-0" aria-hidden />}>
+                    <StatusBadge
+                      status="shipped"
+                      icon={<GitMerge className="size-3 shrink-0" aria-hidden />}
+                      data-settle={expandSettles.has(`pr-merged:${latestMerged.url}`) ? "badge-glow" : undefined}
+                    >
                       merged
                     </StatusBadge>
                     <span>Latest merged: #{latestMerged.number}</span>
@@ -918,16 +1255,22 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                     key={`${h.pr}|${h.at}`}
                     type="button"
                     variant="ghost"
-                    className="pe-row"
+                    className="pe-row pe-handed-row"
                     data-expand-handed={h.pr}
                     onClick={() => openInBb(nav, { url: h.pr })}
                   >
-                    <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                    <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground">
-                      #{h.pr.match(/\/pull\/(\d+)/)?.[1] ?? "PR"} · handed off to {waitWhoName(h.owner, cos)}
+                    <span className="pe-pr-main">
+                      <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                      <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={`#${h.pr.match(/\/pull\/(\d+)/)?.[1] ?? "PR"} · handed off to ${waitWhoName(h.owner, cos)}`}>
+                        #{h.pr.match(/\/pull\/(\d+)/)?.[1] ?? "PR"} · handed off to {waitWhoName(h.owner, cos)}
+                      </span>
                     </span>
-                    <StatusBadge status="waiting">handed off</StatusBadge>
-                    <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground tabular-nums">{age(h.at, now)}</span>
+                    <span className="pe-row-end">
+                      <span className="pe-row-meta whitespace-nowrap">{age(h.at, now)}</span>
+                      <span className="pe-row-badge">
+                        <StatusBadge status="waiting">handed off</StatusBadge>
+                      </span>
+                    </span>
                   </Button>
                 ))}
               </div>
@@ -958,13 +1301,15 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                 const delivRevLabel = shownRevLabel(d);
                 const delivProofs = !isPartial(d) ? (delivRev?.proof.length ?? 0) : 0;
                 const delivMeta = [delivRevLabel, delivProofs ? `${delivProofs} ${delivProofs === 1 ? "proof" : "proofs"}` : null, `${age(d.updatedAt, now)} ago`].filter(Boolean).join(" · ");
+                const delivSettling = expandSettles.has(`deliv:${d.id}`);
                 return (
                   <Button
                     key={d.id}
                     type="button"
                     variant="ghost"
-                    className="pe-row items-start"
+                    className="pe-row pe-deliv-row"
                     data-expand-deliverable={d.id}
+                    data-settle={delivSettling ? "row" : undefined}
                     onClick={() => {
                       if (onInspectItem) return onInspectItem(d.id);
                       openInBb(
@@ -973,18 +1318,36 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                       );
                     }}
                   >
-                    <PackageCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
-                    <span className="flex min-w-0 flex-1 flex-col gap-1">
-                      <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-                        <span className="min-w-0 max-w-full truncate text-xs font-medium text-foreground">{stripMarkdown(d.title)}</span>
-                        <StatusBadge status={delivState.status}>
-                          {delivState.label}
-                        </StatusBadge>
+                    <PackageCheck className="pe-deliv-icon size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <span className="pe-deliv-body">
+                      <span className="min-w-0 max-w-full truncate text-xs font-medium text-foreground" title={stripMarkdown(d.title)}>
+                        {stripMarkdown(d.title)}
                       </span>
                       {d.summary ? (
                         <span className="line-clamp-2 min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{stripMarkdown(d.summary)}</span>
                       ) : null}
-                      {delivMeta ? <span className="min-w-0 text-xs text-muted-foreground tabular-nums [overflow-wrap:anywhere]">{delivMeta}</span> : null}
+                    </span>
+                    <span className="pe-row-end">
+                      {delivMeta ? (
+                        <span className="pe-row-meta" title={delivMeta}>
+                          {delivMeta}
+                        </span>
+                      ) : null}
+                      <span className="pe-row-badge">
+                        <StatusBadge
+                          status={delivState.status}
+                          labelClassName="min-w-0 truncate"
+                          title={delivState.label}
+                          data-pulse={
+                            pulseForState(delivState.status) === "amber" && amberExpandIds.has(`deliv:${d.id}`)
+                              ? "amber"
+                              : undefined
+                          }
+                          data-settle={delivSettling ? "badge" : undefined}
+                        >
+                          {delivState.label}
+                        </StatusBadge>
+                      </span>
                     </span>
                   </Button>
                 );

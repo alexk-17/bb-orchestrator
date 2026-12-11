@@ -39,15 +39,15 @@ test("More is wired through app.tsx VIEWS, switch case, LINKED_ONLY, desktop red
   const views = appViews();
   assert.equal(toPath(rootOf("more"), views), "more");
   assert.deepEqual(fromPath("more", views), rootOf("more"));
-  assert.ok(!shownTabs(views, new Set(), 0, new Set(["projects"])).some((v) => v.id === "more"));
-  assert.ok(shownTabs(views, new Set(), 0, new Set(["more"])).some((v) => v.id === "more"));
+  assert.ok(!shownTabs(views, new Set(), new Set(["projects"])).some((v) => v.id === "more"));
+  assert.ok(shownTabs(views, new Set(), new Set(["more"])).some((v) => v.id === "more"));
 
   const app = read("app.tsx");
   const sw = app.slice(app.indexOf("switch (route.view)"), app.indexOf("default:", app.indexOf("switch (route.view)")));
   assert.match(sw, /case "more":\s*return <MorePage\b/);
   assert.match(app, /if \(width === 0 \|\| compact\) return;[\s\S]{0,160}p\.route\.view === "more"[\s\S]{0,200}rootOf\("projects"\)/);
 
-  const visible = shownTabs(views, new Set(), 0, new Set(["more"]), new Set(["multiplayer"]));
+  const visible = shownTabs(views, new Set(), new Set(["more"]), new Set(["multiplayer"]));
   const nav = navOf(visible, new Set(["multiplayer"]));
   const html = renderToStaticMarkup(h(MorePage, { nav, counts: { alerts: 3 }, onGo() {} }));
   const buttons = [...html.matchAll(/<button\b([^>]*)data-more-item="([^"]+)"([^>]*)>/g)];

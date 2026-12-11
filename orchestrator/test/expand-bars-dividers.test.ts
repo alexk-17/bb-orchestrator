@@ -10,7 +10,7 @@ const sdkApp = await import("./sdk-app-stub.ts");
 Object.assign(globalThis, { __bbPluginRuntime: { pluginSdkApp: sdkApp } });
 
 const { ProjectExpandBody, formatNeedsYouMetrics, projectExpandCss } = await importTsx<typeof import("../app/project-expand.tsx")>("app/project-expand.tsx");
-const { PathwaysPart } = await importTsx<typeof import("../app/project-detail.tsx")>("app/project-detail.tsx");
+const { PathwaysPart } = await importTsx<typeof import("../app/pathways.tsx")>("app/pathways.tsx");
 const { desktopCss } = await importTsx<typeof import("../app/desktop-projects.tsx")>("app/desktop-projects.tsx");
 
 test("formatNeedsYouMetrics summarises blockers, merges, actions, plans, proofs, questions, and prompts", () => {

@@ -1,6 +1,6 @@
-import { useState, type CSSProperties } from "react";
+import { useRef, useState, type CSSProperties } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { ChevronDown, ChevronRight, CircleAlert, Clock, GitMerge, GitPullRequest, PackageCheck, RotateCcw } from "lucide-react";
+import { ChevronRight, CircleAlert, Clock, GitMerge, GitPullRequest, PackageCheck, RotateCcw } from "lucide-react";
 import type { Board, BoardTask, Deliverables, ProjectHistory, Projects } from "../contract.ts";
 import { providerWord } from "../core/history.ts";
 import { stripMarkdown } from "../core/owner.ts";
@@ -10,9 +10,10 @@ import { KIND_TONES, ROLE_TONES, css } from "./palette.ts";
 import { modelLabel, type Lane } from "./lanes.ts";
 import { openInBb } from "./open-proof.ts";
 import { panel } from "./refs.ts";
-import { StatusBadge, statusBadgeCss, statusForFlowState, statusForPrChip, statusForStage } from "./status-badge.tsx";
+import { HairlineLoader, StatusBadge, statusBadgeCss, statusForFlowState, statusForPrChip, statusForStage } from "./status-badge.tsx";
 import { styleHref } from "./style-href.ts";
-import { motionCss, pickLiveThreadDotKeys } from "./motion.ts";
+import { motionCss, pickAmberBadgeIds, pickLiveHairlineKeys, pickLiveThreadDotKeys, pulseForState, useFoldPresence, useSettleIds, useSkeletonDelay } from "./motion.ts";
+import { ThreadFlowSkeleton } from "./skeletons.tsx";
 import { Button } from "./ui/button.tsx";
 
 export type FlowState = "blocked" | "waiting" | "running" | "idle" | "done";
@@ -567,6 +568,7 @@ export const threadFlowCss = `
   width: 100%;
 }
 [data-thread-flow] .tf-node {
+  position: relative;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: center;
@@ -583,7 +585,6 @@ export const threadFlowCss = `
   text-align: start;
   font-weight: 400;
   white-space: normal;
-  overflow: hidden;
 }
 [data-thread-flow] .tf-node:hover {
   background: color-mix(in srgb, var(--foreground) 6%, var(--background));
@@ -607,6 +608,23 @@ export const threadFlowCss = `
   gap: 4px 6px;
   width: 100%;
   min-width: 0;
+}
+[data-thread-flow] .tf-state-col {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-left: auto;
+  min-width: 78px;
+  flex: none;
+}
+[data-thread-flow] .tf-out-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  margin-left: auto;
+  min-width: min(104px, 100%);
+  max-width: 100%;
+  flex: 0 1 auto;
 }
 [data-thread-flow] .tf-node-head {
   display: inline-flex;
@@ -679,6 +697,7 @@ export const threadFlowCss = `
   min-width: 0;
 }
 [data-thread-flow] .tf-out-btn {
+  position: relative;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -699,7 +718,6 @@ export const threadFlowCss = `
   font-weight: 400;
   text-align: start;
   white-space: normal;
-  overflow: hidden;
 }
 [data-thread-flow] .tf-out-main {
   display: inline-flex;
@@ -729,6 +747,7 @@ export const threadFlowCss = `
   border-color: color-mix(in srgb, var(--tf-asked) 35%, transparent);
   background: color-mix(in srgb, var(--tf-asked) 10%, var(--background));
 }
+[data-thread-flow] .tf-v-rail,
 [data-thread-flow] .tf-v-elbow {
   display: none;
 }
@@ -757,14 +776,24 @@ export const threadFlowCss = `
     gap: 4px;
   }
   [data-thread-flow] .tf-v-line {
-    grid-template-columns: 14px minmax(0, 1fr);
-    align-items: start;
-    gap: 4px;
+    grid-template-columns: 18px minmax(0, 1fr);
+    align-items: stretch;
+    gap: 0;
+  }
+  [data-thread-flow] .tf-v-rail {
+    position: relative;
+    display: block;
+    width: 18px;
+    min-height: 100%;
+    overflow: visible;
   }
   [data-thread-flow] .tf-v-elbow {
+    position: absolute;
+    inset: 0;
     display: block;
-    flex: none;
-    margin-top: 10px;
+    width: 18px;
+    height: 100%;
+    overflow: visible;
     color: var(--border);
   }
   [data-thread-flow] .tf-out-col {
@@ -813,7 +842,19 @@ function outputStroke(out: FlowOutputNode): string {
   return "var(--border)";
 }
 
-function OutputButton({ out }: { out: FlowOutputNode }) {
+function outputStatus(out: FlowOutputNode) {
+  return out.kind === "deliverable"
+    ? out.sub.toLowerCase().includes("review")
+      ? "in review"
+      : out.sub.toLowerCase().includes("approved")
+        ? "shipped"
+        : out.sub.toLowerCase().includes("changes")
+          ? "blocked"
+          : "idle"
+    : statusForPrChip(out.sub, out.tone);
+}
+
+function OutputButton({ out, pulseAmber = false, ciLive = false, settling = false }: { out: FlowOutputNode; pulseAmber?: boolean; ciLive?: boolean; settling?: boolean }) {
   const nav = useBbNavigate();
   const onClick = () => {
     if (out.url) openInBb(nav, { url: out.url });
@@ -828,16 +869,7 @@ function OutputButton({ out }: { out: FlowOutputNode }) {
     ) : (
       <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
     );
-  const outStatus =
-    out.kind === "deliverable"
-      ? out.sub.toLowerCase().includes("review")
-        ? "in review"
-        : out.sub.toLowerCase().includes("approved")
-          ? "shipped"
-          : out.sub.toLowerCase().includes("changes")
-            ? "blocked"
-            : "idle"
-      : statusForPrChip(out.sub, out.tone);
+  const outStatus = outputStatus(out);
   return (
     <Button
       type="button"
@@ -846,6 +878,7 @@ function OutputButton({ out }: { out: FlowOutputNode }) {
       data-flow-node={out.kind}
       data-flow-output={out.id}
       data-tone={out.tone}
+      data-settle={settling ? "row" : undefined}
       onClick={onClick}
     >
       <span className="tf-out-main">
@@ -854,9 +887,19 @@ function OutputButton({ out }: { out: FlowOutputNode }) {
           {out.label}
         </span>
       </span>
-      <StatusBadge status={outStatus} className="min-w-0 max-w-full shrink" labelClassName="min-w-0 truncate" title={out.sub}>
-        {out.sub}
-      </StatusBadge>
+      <span className="tf-out-badge">
+        <StatusBadge
+          status={outStatus}
+          className="min-w-0 max-w-full shrink"
+          labelClassName="min-w-0 truncate"
+          title={out.sub}
+          data-pulse={pulseAmber && pulseForState(outStatus) === "amber" ? "amber" : undefined}
+          data-bar-live={!(pulseAmber && pulseForState(outStatus) === "amber") && ciLive ? "" : undefined}
+          data-settle={settling ? "badge" : undefined}
+        >
+          {out.sub}
+        </StatusBadge>
+      </span>
     </Button>
   );
 }
@@ -864,22 +907,57 @@ function OutputButton({ out }: { out: FlowOutputNode }) {
 export function ThreadFlow({
   model,
   phone = false,
+  loading = false,
+  expectedRows,
 }: {
   model: ThreadFlowModel;
   phone?: boolean;
+  loading?: boolean;
+  expectedRows?: number;
 }) {
   const nav = useBbNavigate();
   const [showAll, setShowAll] = useState(false);
   const [showAllOutputs, setShowAllOutputs] = useState(false);
   const [showResolved, setShowResolved] = useState(false);
+  const { show: showFlowSkeleton, reveal: revealFlow } = useSkeletonDelay(loading);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const resolvedFoldRef = useRef<HTMLDivElement>(null);
+  const resolvedFold = useFoldPresence(showResolved && model.resolvedRecent.length > 0, resolvedFoldRef, { phone });
 
   const visibleThreads = showAll ? model.threads : model.threads.slice(0, FLOW_DEFAULT_SHOWN);
   const liveDots = pickLiveThreadDotKeys(model.lead?.state === "running", visibleThreads, phone);
   const hiddenCount = Math.max(0, model.threads.length - visibleThreads.length);
   const leadOutputs = model.lead?.outputs ?? [];
   const visibleLeadOutputs = showAllOutputs ? leadOutputs : leadOutputs.slice(0, FLOW_DEFAULT_SHOWN);
+  const settlingIds = useSettleIds(
+    [
+      ...(model.lead ? [{ id: "lead", state: model.lead.state }] : []),
+      ...visibleThreads.map((t) => ({ id: `thread:${t.address}`, state: t.state })),
+      ...visibleThreads.flatMap((t) =>
+        t.outputs.map((o) => ({ id: `out:${t.address}:${o.id}`, state: o.kind === "pr-merged" ? "merged" : o.sub })),
+      ),
+      ...visibleLeadOutputs.map((o) => ({ id: `lead-out:${o.id}`, state: o.kind === "pr-merged" ? "merged" : o.sub })),
+    ],
+    rootRef,
+    { phone },
+  );
+  const liveCiOutputs = pickLiveHairlineKeys(
+    [...visibleThreads.flatMap((t) => t.outputs), ...visibleLeadOutputs]
+      .filter((o) => o.sub === "CI running")
+      .map((o) => o.id),
+    phone,
+  );
   const hiddenOutputsCount = Math.max(0, leadOutputs.length - visibleLeadOutputs.length);
   const hasLeadOutputs = leadOutputs.length > 0;
+  const amberBadges = pickAmberBadgeIds(
+    [
+      ...(model.lead ? [{ id: "lead", status: statusForFlowState(model.lead.state), priority: 3 }] : []),
+      ...visibleThreads.map((t) => ({ id: t.address, status: statusForFlowState(t.state), priority: 2 })),
+      ...visibleThreads.flatMap((t) => t.outputs.map((o) => ({ id: `out:${t.address}:${o.id}`, status: outputStatus(o), priority: 1 }))),
+      ...visibleLeadOutputs.map((o) => ({ id: `lead-out:${o.id}`, status: outputStatus(o), priority: 1 })),
+    ],
+    phone,
+  );
 
   const totalRows = visibleThreads.length;
   const rowIndex = new Map(visibleThreads.map((t, i) => [t.address, i] as const));
@@ -899,13 +977,15 @@ export function ThreadFlow({
   const styleText = motionCss + statusBadgeCss + threadFlowCss;
 
   return (
-    <div data-thread-flow="" data-phone={phone ? "true" : undefined} className="min-w-0">
+    <div ref={rootRef} data-thread-flow="" data-phone={phone ? "true" : undefined} className="min-w-0">
       <style href={styleHref("orch-thread-flow", styleText)} precedence="default">
         {styleText}
       </style>
 
-      {totalRows === 0 ? (
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+      {showFlowSkeleton ? (
+        <ThreadFlowSkeleton rows={expectedRows ?? Math.max(model.threads.length, 2)} phone={phone} delayMs={0} />
+      ) : totalRows === 0 ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-2" data-skeleton-reveal={revealFlow ? "" : undefined}>
           {model.lead ? (
             <Button
               type="button"
@@ -913,28 +993,36 @@ export function ThreadFlow({
               className="tf-node w-auto"
               data-flow-node="lead"
               data-state={model.lead.state}
+              data-settle={settlingIds.has("lead") ? "row" : undefined}
               onClick={() => nav.toThread(model.lead!.threadId)}
             >
+              {liveDots.has("lead") ? <HairlineLoader tone="running" /> : null}
               <span className="tf-node-top">
                 <span className="tf-node-head">
                   <span className="tf-dot" data-state={model.lead.state} data-live={liveDots.has("lead") ? "" : undefined} aria-hidden />
                   <span className="text-xs font-semibold text-foreground">Lead</span>
                 </span>
-                <StatusBadge status={statusForFlowState(model.lead.state)}>
-                  {STATE_LABEL[model.lead.state]}
-                </StatusBadge>
                 {model.lead.model ? (
                   <span className="tf-model" data-flow-model={model.lead.model}>
                     {model.lead.model}
                   </span>
                 ) : null}
+                <span className="tf-state-col">
+                  <StatusBadge
+                    status={statusForFlowState(model.lead.state)}
+                    data-pulse={amberBadges.has("lead") ? "amber" : undefined}
+                    data-settle={settlingIds.has("lead") ? "badge" : undefined}
+                  >
+                    {STATE_LABEL[model.lead.state]}
+                  </StatusBadge>
+                </span>
               </span>
             </Button>
           ) : null}
           <span className="text-xs text-muted-foreground opacity-75">No live threads.</span>
         </div>
       ) : (
-        <div className="tf-shell">
+        <div className="tf-shell" data-skeleton-reveal={revealFlow ? "" : undefined}>
           <div className="tf-lead-col">
             {model.lead ? (
               <Button
@@ -943,8 +1031,10 @@ export function ThreadFlow({
                 className="tf-node"
                 data-flow-node="lead"
                 data-state={model.lead.state}
+                data-settle={settlingIds.has("lead") ? "row" : undefined}
                 onClick={() => nav.toThread(model.lead!.threadId)}
               >
+                {liveDots.has("lead") ? <HairlineLoader tone="running" /> : null}
                 <span className="tf-node-top">
                   <span className="tf-node-head">
                     <span className="tf-dot" data-state={model.lead.state} data-live={liveDots.has("lead") ? "" : undefined} aria-hidden />
@@ -952,7 +1042,11 @@ export function ThreadFlow({
                   </span>
                 </span>
                 <span className="tf-node-meta">
-                  <StatusBadge status={statusForFlowState(model.lead.state)}>
+                  <StatusBadge
+                    status={statusForFlowState(model.lead.state)}
+                    data-pulse={amberBadges.has("lead") ? "amber" : undefined}
+                    data-settle={settlingIds.has("lead") ? "badge" : undefined}
+                  >
                     {STATE_LABEL[model.lead.state]}
                   </StatusBadge>
                   {model.lead.model ? (
@@ -1018,12 +1112,17 @@ export function ThreadFlow({
             ) : null}
 
             <div className="tf-rows">
-              {visibleThreads.map((t) => (
+              {visibleThreads.map((t, idx) => (
                 <div key={t.address} className="tf-row" data-no-out={!anyRowHasOutput ? "true" : undefined} data-flow-row={t.address}>
                   <div className="tf-v-line">
-                    <svg className="tf-v-elbow" width={14} height={16} viewBox="0 0 14 16" aria-hidden="true">
-                      <path d="M 3 0 L 3 10 L 13 10" fill="none" stroke="currentColor" strokeWidth={1.5} />
-                    </svg>
+                    <span className="tf-v-rail" aria-hidden="true">
+                      <svg className="tf-v-elbow" width={18} aria-hidden="true">
+                        <line x1={6} y1={-6} x2={6} y2={idx === visibleThreads.length - 1 ? "50%" : "100%"} stroke="currentColor" strokeWidth={1.5} />
+                        <svg x="0" y="50%" width={18} height="1" overflow="visible">
+                          <path d="M 6 -6 Q 6 0 12 0 L 18 0" fill="none" stroke="currentColor" strokeWidth={1.5} />
+                        </svg>
+                      </svg>
+                    </span>
                     <Button
                       type="button"
                       variant="ghost"
@@ -1031,9 +1130,11 @@ export function ThreadFlow({
                       data-flow-node="thread"
                       data-flow-thread={t.address}
                       data-state={t.state}
+                      data-settle={settlingIds.has(`thread:${t.address}`) ? "row" : undefined}
                       title={t.tooltip ?? undefined}
                       onClick={() => nav.toThread(t.threadId)}
                     >
+                      {liveDots.has(t.address) ? <HairlineLoader tone="running" /> : null}
                       <span className="tf-node-top">
                         <span className="tf-node-head" data-has-title={t.title ? "true" : undefined}>
                           <span className="tf-dot" data-state={t.state} data-live={liveDots.has(t.address) ? "" : undefined} aria-hidden />
@@ -1044,9 +1145,16 @@ export function ThreadFlow({
                             </span>
                           ) : null}
                         </span>
-                        <StatusBadge status={statusForFlowState(t.state)} className="shrink-0">
-                          {STATE_LABEL[t.state]}
-                        </StatusBadge>
+                        <span className="tf-state-col">
+                          <StatusBadge
+                            status={statusForFlowState(t.state)}
+                            className="shrink-0"
+                            data-pulse={amberBadges.has(t.address) ? "amber" : undefined}
+                            data-settle={settlingIds.has(`thread:${t.address}`) ? "badge" : undefined}
+                          >
+                            {STATE_LABEL[t.state]}
+                          </StatusBadge>
+                        </span>
                       </span>
                       {t.stage || t.model || t.waitLabel || t.threadDeps.length > 0 ? (
                         <span className="tf-node-meta">
@@ -1109,7 +1217,13 @@ export function ThreadFlow({
                       </div>
                       <div className="tf-out-col">
                         {t.outputs.map((out) => (
-                          <OutputButton key={out.id} out={out} />
+                          <OutputButton
+                            key={out.id}
+                            out={out}
+                            pulseAmber={amberBadges.has(`out:${t.address}:${out.id}`)}
+                            ciLive={liveCiOutputs.has(out.id)}
+                            settling={settlingIds.has(`out:${t.address}:${out.id}`)}
+                          />
                         ))}
                       </div>
                     </>
@@ -1126,7 +1240,13 @@ export function ThreadFlow({
           <span className="text-[11px] font-medium text-muted-foreground">Project outputs ({leadOutputs.length})</span>
           <div className="grid min-w-0 grid-cols-1 gap-1.5 sm:grid-cols-2">
             {visibleLeadOutputs.map((out) => (
-              <OutputButton key={out.id} out={out} />
+              <OutputButton
+                key={out.id}
+                out={out}
+                pulseAmber={amberBadges.has(`lead-out:${out.id}`)}
+                ciLive={liveCiOutputs.has(out.id)}
+                settling={settlingIds.has(`lead-out:${out.id}`)}
+              />
             ))}
           </div>
           {hiddenOutputsCount > 0 || showAllOutputs ? (
@@ -1168,30 +1288,34 @@ export function ThreadFlow({
               data-flow-resolved-toggle=""
               onClick={() => setShowResolved((v) => !v)}
             >
-              {showResolved ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />}
+              <ChevronRight className="size-3.5 shrink-0" data-fold-chevron="" data-open={showResolved ? "true" : "false"} aria-hidden />
               <span>+{model.resolvedCount} resolved</span>
             </Button>
           ) : null}
         </div>
       ) : null}
 
-      {showResolved && model.resolvedRecent.length > 0 ? (
-        <div className="flex min-w-0 flex-wrap gap-1.5" data-flow-resolved-list="">
-          {model.resolvedRecent.map((r) => (
-            <Button
-              key={r.address}
-              type="button"
-              variant="outline"
-              size="sm"
-              className="tf-foot-btn min-h-7 h-auto max-w-full py-1 text-muted-foreground whitespace-normal"
-              disabled={!r.threadId}
-              data-flow-resolved-node={r.address}
-              onClick={() => r.threadId && nav.toThread(r.threadId)}
-            >
-              <span className="orch-mono">{r.num}</span>
-              {r.mergedPr ? <span>· #{r.mergedPr} merged</span> : <span>· done</span>}
-            </Button>
-          ))}
+      {resolvedFold.mounted ? (
+        <div ref={resolvedFoldRef} className="orch-fold-grid" data-fold-state={resolvedFold.phase}>
+          <div className="orch-fold-inner">
+            <div className="flex min-w-0 flex-wrap gap-1.5" data-flow-resolved-list="">
+              {model.resolvedRecent.map((r) => (
+                <Button
+                  key={r.address}
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="tf-foot-btn min-h-7 h-auto max-w-full py-1 text-muted-foreground whitespace-normal"
+                  disabled={!r.threadId}
+                  data-flow-resolved-node={r.address}
+                  onClick={() => r.threadId && nav.toThread(r.threadId)}
+                >
+                  <span className="orch-mono">{r.num}</span>
+                  {r.mergedPr ? <span>· #{r.mergedPr} merged</span> : <span>· done</span>}
+                </Button>
+              ))}
+            </div>
+          </div>
         </div>
       ) : null}
     </div>

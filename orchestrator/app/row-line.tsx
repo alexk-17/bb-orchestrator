@@ -3,6 +3,7 @@ import { isShiny } from "../mons.ts";
 import { rowName, spriteMon } from "./faces.ts";
 import { PRIORITY_TONES, ROLE_TONES, css, roleOf, tint, type Priority } from "./palette.ts";
 import { accentText } from "./accent.ts";
+import { pulseForState } from "./motion.ts";
 
 type Agent = Roster[number];
 
@@ -38,7 +39,15 @@ export function PriorityMark({ priority }: { priority: Priority }) {
   );
 }
 
-export function RowLine({ a }: { a: Agent }) {
+function rosterDotState(status: string | undefined): "running" | "blocked" | "idle" | null {
+  if (!status || status === "stopped" || status === "archived") return null;
+  const pulse = pulseForState(status);
+  if (pulse === "live") return "running";
+  if (pulse === "amber") return "blocked";
+  return "idle";
+}
+
+export function RowLine({ a, live = false }: { a: Agent; live?: boolean }) {
   const role = roleOf(a.address);
   const tone = role ? ROLE_TONES[role] : null;
   const m = spriteMon(a.form ?? a.mon, a.formDex);
@@ -49,9 +58,18 @@ export function RowLine({ a }: { a: Agent }) {
   const tip = `${p ? `${p.name} · ` : m ? `${shiny ? "Shiny " : ""}${m.name} · ` : ""}${a.address}${priority ? ` · ${priority} priority` : ""}`;
   // with a person on a lead row, the priority is a mark in the role chip; otherwise the chip after the name, as before
   const markInChip = !!(p && priority);
+  const dotState = rosterDotState(a.status);
   return (
     // indented as far as the sprite moved off the sidebar edge (useRowIcons), so the chips stay clear of it
     <span title={tip} style={{ display: "inline-flex", alignItems: "center", gap: 6, marginLeft: 8, fontSize: 11, lineHeight: "18px", whiteSpace: "nowrap", ...(p ? FIT : {}) }}>
+      {dotState ? (
+        <span
+          className="orch-roster-dot"
+          data-state={dotState}
+          data-pulse={live && dotState === "running" ? "live" : undefined}
+          aria-hidden="true"
+        />
+      ) : null}
       {tone ? (
         <span style={{ ...(markInChip ? { display: "inline-flex", alignItems: "center" } : {}), color: css(tone), background: tint(tone), borderRadius: 999, padding: "0 7px", fontWeight: 600 }}>
           {ROLE_LABEL[a.role] ?? a.role}

@@ -154,7 +154,7 @@ test("retireClearSetting only unsets the old key: no write to the new one", asyn
 /** The plugin's own source: everything but tests, dependencies and build output. */
 function sources(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
-    if (["node_modules", "test", "dist", ".bb"].includes(name)) continue;
+    if (["node_modules", "test", "dist", ".bb", ".scratch-test"].includes(name)) continue;
     const p = join(dir, name);
     if (statSync(p).isDirectory()) sources(p, out);
     else if (/\.(ts|tsx|mjs|js)$/.test(name)) out.push(p);

@@ -1,4 +1,4 @@
-// The chat with a project's lead (1.13.0): the Scope tab and the Projects detail draw the lead's own thread (the host's
+// Lead chat helpers: transcript and tracked owner messages.
 // ThreadChat, transcript only), with the orchestrator's composer under it. Why each rule matters:
 // - the composer must still file the owner's tracked direct message (owner.message) while the transcript shows: a plain
 //   message into the thread would skip the lead's ack, the CoS's copy and the 48 h rule, and the owner could not tell

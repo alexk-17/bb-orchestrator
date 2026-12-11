@@ -4,9 +4,9 @@ import type { PluginSettingDescriptor } from "@get-bb/plugin-sdk";
 export type SectionDef = { title: string; keys: readonly string[] };
 
 export const SECTIONS: readonly SectionDef[] = [
-  { title: "General", keys: ["ownerName", "cosTitle", "homeProjectId", "hiddenTabs", "showBoard", "showGameBoy", "showCloud", "pokemon", "personaPack", "pageBackground", "contentWidth"] },
+  { title: "General", keys: ["ownerName", "cosTitle", "homeProjectId", "hiddenTabs", "showGameBoy", "showCloud", "pokemon", "personaPack", "pageBackground", "contentWidth"] },
   { title: "Folders", keys: ["stateDir", "projectsDir", "projectRecord"] },
-  { title: "Session management", keys: ["cosContextWindow", "stewardContextWindow", "leadContextWindow", "threadContextWindow", "cosCompactTokens"] },
+  { title: "Session management", keys: ["cosContextWindow", "stewardContextWindow", "leadContextWindow", "threadContextWindow", "cosCompactTokens", "newProjectAutocompactPct"] },
   {
     title: "Starting agents",
     keys: ["leadProvider", "leadModel", "leadReasoning", "cosProvider", "cosModel", "cosReasoning", "stewardProvider", "stewardModel", "stewardReasoning", "threadProvider", "threadModel", "threadReasoning", "threadPermissionMode", "threadPermissionProviders"],

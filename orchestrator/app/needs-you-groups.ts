@@ -1,3 +1,4 @@
+import type { Card, NeedsYou } from "../contract.ts";
 import type { UrgencyTier } from "../core/wake-rules.ts";
 import type { OwnerItem } from "./owner-queue.ts";
 import { isPlanCard } from "./projects-model.ts";
@@ -125,16 +126,79 @@ export type NeedsProjectGroup = {
   oldestAt: number;
 };
 
+export type NeedsProjectChip = {
+  slug: string;
+  label: string;
+  count: number;
+};
+
 export type GroupedNeeds = {
   counts: { all: number; merge: number; review: number };
   groups: NeedsProjectGroup[];
   defaultOpenKey: string | null;
 };
 
+export function buildNeedsProjectChips(
+  items: readonly OwnerItem[],
+  opts: {
+    deferred?: readonly Card[];
+    now: number;
+    nameByProject?: ReadonlyMap<string, string>;
+    seamOf?: (item: OwnerItem) => UrgencySeam | undefined;
+  },
+): NeedsProjectChip[] {
+  const { deferred = [], now, nameByProject, seamOf } = opts;
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    const slug = normalizeGroupProject(item.project);
+    if (!slug) continue;
+    counts.set(slug, (counts.get(slug) ?? 0) + 1);
+  }
+  for (const card of deferred) {
+    const slug = normalizeGroupProject(card.project);
+    if (!slug) continue;
+    counts.set(slug, (counts.get(slug) ?? 0) + 1);
+  }
+  if (counts.size === 0) return [];
+
+  const order = buildNeedsYouGroups(items, { filter: "all", now, nameByProject, seamOf })
+    .groups.map((g) => g.project)
+    .filter((slug): slug is string => slug !== null);
+  const seen = new Set(order);
+  const deferredOnly = [...counts.keys()]
+    .filter((slug) => !seen.has(slug))
+    .sort((a, b) => (nameByProject?.get(a) ?? a).localeCompare(nameByProject?.get(b) ?? b));
+
+  return [...order, ...deferredOnly].map((slug) => ({
+    slug,
+    label: nameByProject?.get(slug) ?? slug,
+    count: counts.get(slug) ?? 0,
+  }));
+}
+
+export function resolveNeedsProject(
+  selected: string | null | undefined,
+  chips: readonly NeedsProjectChip[],
+): string | null {
+  const slug = normalizeGroupProject(selected);
+  if (!slug || chips.length < 2) return null;
+  return chips.some((c) => c.slug === slug) ? slug : null;
+}
+
+export function filterNeedsExtras(needs: NeedsYou | undefined, project: string | null) {
+  const matches = (p: string | null | undefined) => !project || normalizeGroupProject(p) === project;
+  return {
+    deferred: (needs?.deferred ?? []).filter((c) => matches(c.project)),
+    triaging: (needs?.triaging ?? []).filter((t) => matches(t.project)),
+    doneActions: (needs?.actions ?? []).filter((a) => a.state === "done" && matches(a.project)),
+  };
+}
+
 export function buildNeedsYouGroups(
   items: readonly OwnerItem[],
   opts: {
     filter: NeedsFilter;
+    project?: string | null;
     now: number;
     leadByProject?: ReadonlyMap<string, string>;
     nameByProject?: ReadonlyMap<string, string>;
@@ -142,14 +206,16 @@ export function buildNeedsYouGroups(
   },
 ): GroupedNeeds {
   const { filter, now, leadByProject, nameByProject, seamOf } = opts;
+  const projectKey = normalizeGroupProject(opts.project);
+  const scoped = projectKey ? items.filter((item) => normalizeGroupProject(item.project) === projectKey) : items;
   let mergeCount = 0;
   let reviewCount = 0;
-  for (const item of items) {
+  for (const item of scoped) {
     if (itemMatchesFilter(item, "merge")) mergeCount += 1;
     if (itemMatchesFilter(item, "review")) reviewCount += 1;
   }
 
-  const filtered = items.filter((item) => itemMatchesFilter(item, filter));
+  const filtered = scoped.filter((item) => itemMatchesFilter(item, filter));
   const sorted = [...filtered].sort((a, b) => compareUrgency(a, b, now, seamOf));
 
   const groupedItems = new Map<string, OwnerItem[]>();

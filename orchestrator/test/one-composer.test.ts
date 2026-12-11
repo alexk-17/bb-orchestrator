@@ -16,7 +16,6 @@ Object.assign(globalThis, { __bbPluginRuntime: { pluginSdkApp: sdkApp } });
 const { ComposerDock, keyboardLiftFor } = await importTsx<typeof import("../app/composer-dock.tsx")>("app/composer-dock.tsx");
 const { DockedSheet } = await importTsx<typeof import("../app/projects-rail.tsx")>("app/projects-rail.tsx");
 const { TwoPaneProjects } = await importTsx<typeof import("../app/two-pane.tsx")>("app/two-pane.tsx");
-const { ProjectsView } = await importTsx<typeof import("../app/projects.tsx")>("app/projects.tsx");
 const { DeliverableCard, DeliverablesView } = await importTsx<typeof import("../app/deliverables.tsx")>("app/deliverables.tsx");
 const { DeliverableIndexProvider } = await importTsx<typeof import("../app/deliverable-prefetch.tsx")>("app/deliverable-prefetch.tsx");
 const { AlertsView } = await importTsx<typeof import("../app/alerts.tsx")>("app/alerts.tsx");
@@ -146,7 +145,6 @@ test("TwoPaneProjects fits [data-project-detail] with docked composer, and disab
     onSelectAsk() {},
     onSelectProject() {},
     onClearSelection() {},
-    onScope() {},
   };
 
   const projHtml = withTouch(true, () => renderToStaticMarkup(h(TooltipProvider, null, h(TwoPaneProjects, baseProps))));
@@ -158,49 +156,6 @@ test("TwoPaneProjects fits [data-project-detail] with docked composer, and disab
   );
   const detailNode = allNodes(parseDom(extraHtml)).find((n) => "data-detail-pane" in n.attrs);
   assert.ok(detailNode?.kids[0]?.attrs.class?.includes("orch-pane__scroll"), "extra tab branch keeps outer detail scroller instead of overflow-hidden");
-});
-
-test("legacy phone ProjectsView fits DetailPanel with docked composer and keeps Chat with lead card even with zero direct messages", () => {
-  const html = withTouch(true, () =>
-    renderToStaticMarkup(
-      h(
-        TooltipProvider,
-        null,
-        h(ProjectsView, {
-          queue: [],
-          reviews: [],
-          showBoard: true,
-          q: { data: [liveProject], error: null, refetch: async () => {} },
-          refetchAll() {},
-          agents: undefined,
-          moves: undefined,
-          lanesFrom: undefined,
-          needs: { cards: [], deferred: [], interactions: [], actions: [], presets: [], triaging: [] } as never,
-          openCard() {},
-          detail: liveProject.slug,
-          onDetail() {},
-          picked: null,
-          onPick() {},
-          refs: null,
-          scope: { data: undefined, error: null, refetch: async () => {} },
-          scopeOpen: null,
-          onScope() {},
-          deliverables: [],
-          mons: new Map(),
-          accents: new Map(),
-        }),
-      ),
-    ),
-  );
-  assert.deepEqual(dockedTextareas(html), { total: 1, insideDock: 1 }, "legacy phone DetailPanel docks its composer");
-  const nodes = allNodes(parseDom(html));
-  const widthRoot = nodes.find((n) => "data-projects-width" in n.attrs);
-  const tabRoot = nodes.find((n) => "data-projects-tab" in n.attrs);
-  const pageRoot = nodes.find((n) => "data-project-page" in n.attrs);
-  assert.ok(widthRoot && "data-fits-pane" in widthRoot.attrs, "projects width root propagates data-fits-pane");
-  assert.match(tabRoot?.attrs.class ?? "", /\bflex-1\b/, "tab wrapper propagates flex-1 height chain");
-  assert.match(pageRoot?.attrs.class ?? "", /\bflex-1\b/, "project page wrapper propagates flex-1 height chain");
-  assert.match(html, new RegExp(`data-chat="${liveProject.slug}"`), "Chat with lead card stays visible when lead has 0 direct messages");
 });
 
 test("wide + coarse DeliverablesView keeps DeliverableCard (outputs, project label, data-deliverable, gone, ⌘Enter) with docked Review", () => {

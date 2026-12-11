@@ -1,7 +1,11 @@
-import { useState, type FormEvent } from "react";
+import { useCallback, useRef, useState, type FormEvent } from "react";
 import type { z } from "zod";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { WRITES, type ProjectBook, type pinBody, type unpinBody } from "../contract.ts";
+import { WRITES, rpcContract, type ProjectBook, type pinBody, type unpinBody } from "../contract.ts";
+import { touches } from "../change-notice.ts";
+import { useChangeNotice } from "./change-listener.ts";
+import { useDetailQuery } from "./detail-query.ts";
+import { dayStart } from "./source.ts";
 import {
   ArrowUpRight,
   Copy,
@@ -383,5 +387,20 @@ export function PinStrip({ slug, pins, now, refetch, busy, adding, setAdding }: 
       {adding ? <PinForm slug={slug} refetch={refetch} onClose={() => setAdding(false)} busy={busy} /> : null}
       <PageError where={`pins:${slug}`} />
     </>
+  );
+}
+
+export function ProjectPins({ slug, now, busy, pinning, setPinning }: { slug: string; now: number; busy: boolean; pinning: boolean; setPinning: (x: boolean) => void }) {
+  const q = useDetailQuery({ contract: rpcContract, method: "projectBook", input: { slug, dayStart: dayStart(now) } });
+  const refetch = useRef(q.refetch);
+  refetch.current = q.refetch;
+  useChangeNotice(
+    useCallback((n: unknown) => void (touches(n, "projectBook") && refetch.current()), []),
+  );
+  const reload = () => void refetch.current();
+  return (
+    <div className="contents" data-book={slug}>
+      <PinStrip slug={slug} pins={q.data?.pins ?? []} now={now} refetch={reload} busy={busy} adding={pinning} setAdding={setPinning} />
+    </div>
   );
 }

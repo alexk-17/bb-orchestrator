@@ -116,7 +116,7 @@ test("the card Delivered shows on its own is whole in the list: the screen's own
   s.tick();
   const t = s.e.openTask(s.lead, "Export format");
   s.e.deliver(s.lead, { title: "Export spike", summary: "Costs.", proof: [{ kind: "link", caption: "notes", url: "https://example.com/n" }], scopeTask: t.id }, { roots: [] });
-  check("a newer scoping review is the Scope tab's, not this one's", s.open, [s.open]);
+  check("a newer scoping review stays on the project card, not Delivered", s.open, [s.open]);
   s.tick();
   s.e.deliver(s.lead, { title: "Review widgets#41", summary: "Changes requested.", proof: [{ kind: "link", caption: "review", url: "https://example.com/review" }], board: { id: "b-1" } }, { roots: [] });
   check("a newer board review is Multiplayer's", s.open, [s.open]);

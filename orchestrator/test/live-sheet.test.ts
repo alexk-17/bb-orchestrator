@@ -43,7 +43,8 @@ test("the panel draws, and makes the rail inert, from the live sheet, never from
   const src = readFileSync("app/desktop-projects.tsx", "utf8");
   assert.match(src, /const shown = liveSheet\(sheet, /);
   assert.match(src, /className="p-col-rail"[^>]*inert=\{\(wide && shown !== null\) \|\| undefined\}/, "a rail inert under a sheet that draws nothing is the blank panel");
-  assert.match(src, /\{shown \? \(\s*<DockedSheet\s+sheet=\{shown\}/);
+  assert.match(src, /const drawer = useDrawerPresence\(shown, /);
+  assert.match(src, /\{drawer\.mounted && drawer\.value \? \(\s*<DockedSheet\s+sheet=\{drawer\.value\}/);
   assert.doesNotMatch(src, /inert=\{sheet !== null/);
   assert.match(src, /railFocusAt\(was, shown, /, "focus after a close comes from the rule tested below");
 });

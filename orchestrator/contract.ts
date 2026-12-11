@@ -510,7 +510,7 @@ export const projectOrderSetBody = z
   })
   .strict();
 
-export const configSchema = z.object({ ownerName: z.string(), cosTitle: z.string(), linearWorkspace: z.string().optional(), linearTeams: z.array(z.string()).optional(), hiddenTabs: z.array(z.string()).optional(), showBoard: z.boolean().optional(), pageBackground: z.string().optional(), contentWidth: z.string().optional(), shown: z.array(z.string()).optional(), reviewQueueDryRun: z.boolean().optional(), projectNames: z.record(z.string(), z.string()).optional() });
+export const configSchema = z.object({ ownerName: z.string(), cosTitle: z.string(), linearWorkspace: z.string().optional(), linearTeams: z.array(z.string()).optional(), hiddenTabs: z.array(z.string()).optional(), pageBackground: z.string().optional(), contentWidth: z.string().optional(), shown: z.array(z.string()).optional(), reviewQueueDryRun: z.boolean().optional(), projectNames: z.record(z.string(), z.string()).optional() });
 export type Config = z.infer<typeof configSchema>;
 
 export const feedMsgSchema = z.object({

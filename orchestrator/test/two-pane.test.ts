@@ -144,7 +144,6 @@ test("TwoPaneProjects renders desktop cards on the left and the opened desktop p
         onSelectAsk() {},
         onSelectProject() {},
         onClearSelection() {},
-        onScope() {},
       }),
     ),
   );
@@ -189,7 +188,6 @@ test("TwoPaneProjects renders desktop cards on the left and the opened desktop p
         onSelectAsk() {},
         onSelectProject() {},
         onClearSelection() {},
-        onScope() {},
       }),
     ),
   );
@@ -220,7 +218,6 @@ test("TwoPaneProjects renders desktop cards on the left and the opened desktop p
         onSelectAsk() {},
         onSelectProject() {},
         onClearSelection() {},
-        onScope() {},
       }),
     ),
   );

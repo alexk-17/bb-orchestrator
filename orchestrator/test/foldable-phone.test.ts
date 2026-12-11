@@ -76,7 +76,7 @@ test("a dialog is never taller or wider than the safe screen, and scrolls instea
   const wide = "w-[calc(100%_-_2rem_-_env(safe-area-inset-left)_-_env(safe-area-inset-right))]";
   for (const f of ["dialog", "alert-dialog"]) assert.ok(read(`../app/ui/${f}.tsx`).includes(`w-full [@media(pointer:coarse)]:${wide}`), `${f}: a 672 px dialog on a 678 px screen sideways sat under the camera; a mouse keeps w-full`);
   assert.ok(!read("../app/open-prs.tsx").includes("max-h-[calc(100dvh-2rem)]"), "a caller's own cap would replace the inset-aware one");
-  const drawer = read("../app/scope.tsx").match(/className="(fixed inset-y-0 right-0 [^"]*)"/)?.[1] ?? "";
+  const drawer = read("../app/pathways.tsx").match(/className="(fixed inset-y-0 right-0 [^"]*)"/)?.[1] ?? "";
   for (const c of ["h-dvh", "max-h-dvh", "pt-[max(1.25rem,env(safe-area-inset-top))]", "pr-[max(1.25rem,env(safe-area-inset-right))]", "pb-[max(1.25rem,env(safe-area-inset-bottom))]"])
     assert.ok(drawer.split(" ").includes(c), `the Pathways drawer is full height (the dialog cap would leave a strip under it) and pads the insets: ${c}`);
   assert.match(read("../app/shortcut-help.tsx"), /max-h-\[min\(88vh,calc\(100dvh_-_2rem_-_env\(safe-area-inset-top\)_-_env\(safe-area-inset-bottom\)\)\)\]/, "88vh on a desktop, and clear of the camera on a phone");
@@ -107,4 +107,36 @@ test("an owner action's title keeps two lines on a wide touch screen, where a mo
   for (const c of ["@xs:[@media(pointer:coarse)]:line-clamp-2", "@xs:[@media(pointer:coarse)]:whitespace-normal"]) assert.ok(row.includes(c), `an unfolded phone's list is wide enough to truncate, and truncate cut its titles after about 20 characters: ${c}`);
   assert.match(read("../app/owner-actions.tsx"), /hidden w-24 shrink-0 truncate text-xs text-muted-foreground @md:block/, "the project column only beside room for the title: in a 337 px open project it left the title 50 px");
   assert.match(read("../app/owner-actions.tsx"), /<li data-card=\{row\.id\} data-rev=\{row\.rev\} className="@container /, "by the list's own width, not the viewport's: Projects beside the nav is 450-520 px on a 890 px screen");
+});
+
+test("PR chips keep their density while their touch hit boxes reach 44 px", () => {
+  assert.match(coarse, /a:has\(> \[data-pr\]\)/, "a 21 px PR chip needs the invisible hit area, not a taller row");
+  assert.doesNotMatch(coarse, /a:has\(> \[data-pr\]\)[^{]*\{[^}]*min-height/, "the chip itself keeps its compact height");
+});
+
+test("project titles keep their minimum reading width for either pointer and the 440 px rule agrees", () => {
+  const source = read("../app/desktop-projects.tsx");
+  assert.match(source, /:where\(\[data-desktop-projects\] \.p-title-wrap\) \{ min-width: min\(100%, 160px\); \}/);
+  assert.ok(source.indexOf(":where([data-desktop-projects] .p-title-wrap)") < source.indexOf("@media (pointer: coarse)"), "a narrow desktop pane also needs readable titles");
+  assert.match(source, /@container \(max-width: 440px\) \{[\s\S]*?\[data-desktop-projects\] \.p-title-wrap \{ flex: 1 1 160px;/);
+});
+
+test("Delivered wraps lead addresses on touch in every card state", () => {
+  const source = read("../app/deliverables.tsx");
+  assert.match(source, /function DeliverableLead[\s\S]*?useCoarsePointer\(\)[\s\S]*?nowrap=\{!touch\}/);
+  assert.equal(source.match(/<DeliverableLead address=\{d\.lead\} \/>/g)?.length, 3, "whole, past and short cards use the same rule");
+});
+
+test("sideways phones reclaim dock padding without shrinking 44 px controls", () => {
+  const source = read("../app/composer-dock.tsx");
+  assert.ok(source.includes("[@media(pointer:coarse)_and_(max-height:500px)]:py-1"));
+  assert.ok(source.includes("[&_textarea]:min-h-11") && source.includes("[&_[data-bar-actions]_button]:min-h-11"));
+});
+
+test("layout-check skips unrendered text boxes and scopes touch viewports and 44 px audits to phone surfaces", () => {
+  const source = read("../layout-check.ts");
+  assert.match(source, /if \(!t\.getClientRects\(\)\.length\) continue;/);
+  assert.match(source, /if \(tw < min\)/);
+  assert.match(source, /s\.phone \? \[undefined, \.\.\.TOUCH_VIEWPORTS\] : \[undefined\]/);
+  assert.doesNotMatch(source, /globalThis,\s*\{\s*document:/);
 });

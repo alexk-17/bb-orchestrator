@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useRef, useState } from "react";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { rpcContract, type Board, type FeedMsg } from "../contract.ts";
 import { touches } from "../change-notice.ts";
 import { useChangeNotice } from "./change-listener.ts";
@@ -7,9 +7,11 @@ import { useDetailQuery } from "./detail-query.ts";
 import { AgentFace, type Face } from "./face.tsx";
 import { MsgState, nameOf } from "./cos-messages.tsx";
 import { useIdentity } from "./identity.ts";
+import { useFoldPresence } from "./motion.ts";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { ago, cx } from "./ui.tsx";
+import { CosReplyRowsSkeleton } from "./skeletons.tsx";
 
 type CosEntry = { kind: "owner" | "cos" | "hidden"; msg: FeedMsg | null; re: string | null; hidden: number };
 
@@ -51,7 +53,7 @@ function OlderEntries({ before, now, faces, cosTitle, after }: { before: number;
       </Button>
     );
   }
-  if (!q.data) return <p className="m-0 text-center text-xs text-muted-foreground">Loading…</p>;
+  if (!q.data) return <CosReplyRowsSkeleton />;
   return (
     <>
       {q.data.more && earliest !== null ? <OlderEntries before={earliest} now={now} faces={faces} cosTitle={cosTitle} after={after} /> : null}
@@ -84,6 +86,9 @@ export function CosReplies({ agents, refetchAll, trailing }: { agents: Board["ag
     refetchAll();
   };
 
+  const foldRef = useRef<HTMLDivElement>(null);
+  const fold = useFoldPresence(open, foldRef);
+
   if (items.length === 0) {
     if (!trailing) return null;
     return <div className="flex shrink-0 items-center justify-end px-3 pt-1">{trailing}</div>;
@@ -102,7 +107,7 @@ export function CosReplies({ agents, refetchAll, trailing }: { agents: Board["ag
           data-cos-replies-toggle=""
           onClick={() => setOpen((v) => !v)}
         >
-          {open ? <ChevronDown className="size-4 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
+          <ChevronRight className="size-4 shrink-0 text-muted-foreground" data-fold-chevron="" data-open={open ? "true" : "false"} aria-hidden />
           <span className="shrink-0 text-sm font-medium">CoS replies</span>
           <Badge variant="secondary" className="shrink-0 tabular-nums">{items.length}</Badge>
           {!open && preview ? (
@@ -113,13 +118,17 @@ export function CosReplies({ agents, refetchAll, trailing }: { agents: Board["ag
         </Button>
         {trailing ? <div className="flex shrink-0 items-center">{trailing}</div> : null}
       </div>
-      {open ? (
-        <div className="max-h-[42vh] overflow-x-hidden overflow-y-auto border-t px-4 py-3" role="log" aria-label="Tracked messages and CoS replies" data-cos-replies-log="">
-          <div className="mx-auto flex max-w-[760px] flex-col gap-3">
-            {q.data?.more && earliest !== null ? <OlderEntries before={earliest} now={now} faces={faces} cosTitle={cosTitle} after={after} /> : null}
-            {items.map((e) => (
-              <EntryRow key={e.msg!.id} e={e} now={now} faces={faces} cosTitle={cosTitle} after={after} />
-            ))}
+      {fold.mounted ? (
+        <div ref={foldRef} className="orch-fold-grid" data-fold-state={fold.phase}>
+          <div className="orch-fold-inner">
+            <div className="max-h-[42vh] overflow-x-hidden overflow-y-auto border-t px-4 py-3" role="log" aria-label="Tracked messages and CoS replies" data-cos-replies-log="">
+              <div className="mx-auto flex max-w-[760px] flex-col gap-3">
+                {q.data?.more && earliest !== null ? <OlderEntries before={earliest} now={now} faces={faces} cosTitle={cosTitle} after={after} /> : null}
+                {items.map((e) => (
+                  <EntryRow key={e.msg!.id} e={e} now={now} faces={faces} cosTitle={cosTitle} after={after} />
+                ))}
+              </div>
+            </div>
           </div>
         </div>
       ) : null}

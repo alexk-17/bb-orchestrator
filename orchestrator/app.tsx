@@ -28,13 +28,13 @@ import { PRIORITY_ICON, PriorityIcon, priorityAction } from "./app/priority-acti
 import { BoardView } from "./app/board.tsx";
 import { SettingsView, settingsSectionOf } from "./app/settings.tsx";
 import { ZONE } from "./app/needs-you.tsx";
-import { ProjectsView } from "./app/projects.tsx";
+import { MoveProjects, MoveSkeleton } from "./app/move-projects.tsx";
+import { buildLanes } from "./app/lanes.ts";
 import type { SharedRefs } from "./app/ref-text.tsx";
 import { DeliverablesView } from "./app/deliverables.tsx";
 import { expand } from "./app/deliverable-data.ts";
 import { ReviewsView } from "./app/reviews.tsx";
 import { ReviewQueueView } from "./app/review-queue.tsx";
-import { scopeEntryOf } from "./app/kit.ts";
 import { pointerPressed } from "./app/store.ts";
 import { beside, besideOf, close, dock, dropAt, findPane, fits, fitSizes, land, panes, parse, setRoute, setSizes, single, split, type Edge, type Layout } from "./app/layout.ts";
 import { dragFrom } from "./app/drag.ts";
@@ -42,7 +42,7 @@ import { fromPath, rootOf, samePlace, toPath, canonical, type Route } from "./ap
 import { arrive, backOf, fresh, push, readJournal, replace, retarget, type Journal } from "./app/journal.ts";
 import { PaneLayout, focusQuietly, paneCss, useSize, type Settle } from "./app/panes.tsx";
 import { Btn, EmptyState, Look, ReadState } from "./app/ui.tsx";
-import { useMotionPausedAttr } from "./app/motion.ts";
+import { useMotionPausedAttr, useSkeletonDelay } from "./app/motion.ts";
 import { RowMeta, useRowData } from "./app/row-meta.tsx";
 import { digitGates, layerAction, where, type TargetLike } from "./app/keys.ts";
 import { clearGate, dropPane, emitKeys, handlerFor, keyState, onKeys, say } from "./app/key-state.ts";
@@ -367,9 +367,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const cloudOn = cloud.data?.available === true;
   const queue = ownerQueue(needs.data);
   const reviews = projectReviews(deliverablesAll);
-  const reviewCount = (deliverablesAll ?? []).filter(d => d.state === "review" && !d.board).length;
-  const scopeWaiting = (scope.data?.projects ?? []).reduce((total, p) =>
-    total + p.cards.length + (deliverablesAll ?? []).filter(d => d.project === p.slug && d.scope && d.state === "review" && !d.board).length, 0);
+  const reviewCount = (deliverablesAll ?? []).filter(d => d.state === "review" && !d.board && !d.scope).length;
   const latest = useRef({ needs, board, profiles, profileCatalog, wakeRules, projects, plans, agents, shown, readProjects, readBoard, chatNav, deliverables, config, scope });
   latest.current = { needs, board, profiles, profileCatalog, wakeRules, projects, plans, agents, shown, readProjects, readBoard, chatNav, deliverables, config, scope };
   // a change notice refetches the reads it touches (change-notice.ts); a write's own refresh (refetchAll) all of them
@@ -394,10 +392,6 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     refetchBadge(null);
     refetchRest(null);
   }, [refetchBadge, refetchRest]);
-  // each agent's face (app/face.tsx): its Pokémon, and with a personas pack its person
-  const mons = useMemo(() => new Map((board.data?.agents ?? []).map((a) => [a.address, { mon: a.mon, dex: a.dex, persona: a.persona }] as const)), [board.data]);
-  // each project's accent type (accent.ts), from its agents: none with the pokemon setting off
-  const accents = useMemo(() => new Map((board.data?.agents ?? []).filter((a) => a.project && a.monType).map((a) => [a.project!, a.monType] as const)), [board.data]);
   useChangeNotice(n => { refetchBadge(n); refetchRest(n); }, { refreshOnShow: true });
   // a first board or a first CodeRabbit setup shows its tab without a reload
   const refetchConfig = useCallback(() => { if (!document.hidden) void latest.current.config.refetch(); }, []);
@@ -532,7 +526,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   }, [board.data, needs.data, projects.data, config.data, deliverablesAll]);
   // the hiddenTabs setting drops tabs by id or label (lower-cased by the server); it never hides them all
   const inUse = new Set(config.data?.shown ?? []);
-  const visible = shownTabs(VIEWS, new Set(config.data?.hiddenTabs ?? []), scopeWaiting, new Set(panes(layout.root).map((p) => p.route.view)), inUse, PLACES);
+  const visible = shownTabs(VIEWS, new Set(config.data?.hiddenTabs ?? []), new Set(panes(layout.root).map((p) => p.route.view)), inUse, PLACES);
   const nav = navOf(visible, inUse);
   // a pane left on a tab that is now hidden moves to the first visible tab
   useEffect(() => {
@@ -746,9 +740,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
 
   const openCard = (selector: string) => {
     const id = /data-card="([^"]+)"/.exec(selector)?.[1];
-    const scoping = id ? scope.data?.projects.find((p) => p.cards.some((c) => c.id === id)) : undefined;
-    if (scoping) act(lay.current!.focus, { view: "projects", path: [], params: { scope: scopeEntryOf(scoping, scoping.cards.find((c) => c.id === id)?.scopeTask) } }, "push");
-    else act(lay.current!.focus, { view: "projects", path: [], params: id ? { item: id } : {} }, "push");
+    act(lay.current!.focus, { view: "projects", path: [], params: id ? { item: id } : {} }, "push");
     let tries = 0;
     const find = () => {
       const el = root.current?.querySelector(`[data-pane="${CSS.escape(lay.current!.focus)}"]`)?.querySelector<HTMLElement>(selector);
@@ -757,6 +749,9 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     };
     setTimeout(find, 0);
   };
+
+  const projectLanes = useMemo(() => buildLanes(agents.data, needs.data), [agents.data, needs.data]);
+  const { reveal: projectsReveal } = useSkeletonDelay(readProjects && !projects.data && !projects.error);
 
   const render = ({ id, route, width, height = 0, editing = false }: { id: string; route: Route; width: number; height?: number; editing?: boolean }) => {
     const to = (r: Route, how: "push" | "replace" = "push") => (how === "push" && besideNext.current && Date.now() - besideNext.current < 1000 ? ((besideNext.current = 0), openInBeside(id, r)) : act(id, r, how));
@@ -774,11 +769,10 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
               refetchAll={refetchAll}
               onSelectItem={(item, how) => to({ view: "deliverables", path: [], params: { item } }, how)}
               onClearItem={() => to(rootOf("deliverables"), "replace")}
-              onScope={(slug, task) => to({ view: "projects", path: [], params: { scope: task ? `${slug}/${task}` : slug } })}
             />
           );
         }
-        return <div className={phone ? "flex min-h-0 flex-1 flex-col" : touch ? "flex min-h-0 flex-1 flex-col p-4" : "p-4"}><h1 className={phone ? "sr-only" : "mb-3 text-base font-semibold"}>Delivered</h1><DeliverablesView q={deliverables} onItem={(id) => to({ view: "deliverables", path: [], params: { item: id } }, "replace")} onBoard={board => to({ view: "multiplayer", path: [board], params: {} })} refetchAll={refetchAll} item={route.params.item} files={route.params.files === "1"} onScope={(slug, task) => to({view: "projects", path: [], params: {scope: task ? `${slug}/${task}` : slug}})} onStep={(item) => to({ view: "deliverables", path: [], params: { item } })} onBack={() => (backOf(jr.current!, id) === "history" ? window.history.back() : act(id, rootOf("deliverables"), "replace"))} /></div>;
+        return <div className={phone ? "flex min-h-0 flex-1 flex-col" : touch ? "flex min-h-0 flex-1 flex-col p-4" : "p-4"}><h1 className={phone ? "sr-only" : "mb-3 text-base font-semibold"}>Delivered</h1><DeliverablesView q={deliverables} onItem={(id) => to({ view: "deliverables", path: [], params: { item: id } }, "replace")} onBoard={board => to({ view: "multiplayer", path: [board], params: {} })} refetchAll={refetchAll} item={route.params.item} files={route.params.files === "1"} onStep={(item) => to({ view: "deliverables", path: [], params: { item } })} onBack={() => (backOf(jr.current!, id) === "history" ? window.history.back() : act(id, rootOf("deliverables"), "replace"))} /></div>;
       case "alerts":
         return (
           <AlertsView
@@ -795,8 +789,17 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
         );
       case "chat":
         return <CosChat cos={chatNav.data?.cos} width={width} agents={board.data?.agents} refetchAll={refetchAll} />;
-      case "projects":
-        if (!route.path[0] && !route.params.item && !route.params.scope && !route.params.board && !route.params.left && !route.params.open && showStartHere(projects.data, queue.length, needs.data)) {
+      case "projects": {
+        const needsProject = route.params.project ?? null;
+        const withProject = (params: Record<string, string>) =>
+          needsProject ? { ...params, project: needsProject } : params;
+        const setNeedsProject = (slug: string | null) => {
+          const next = { ...route.params };
+          if (slug) next.project = slug;
+          else delete next.project;
+          to({ view: "projects", path: route.path, params: next }, "replace");
+        };
+        if (!route.path[0] && !route.params.item && !route.params.scope && !route.params.board && !route.params.left && !route.params.open && !route.params.project && showStartHere(projects.data, queue.length, needs.data)) {
           return (
             <StartHere
               agents={board.data?.agents}
@@ -809,13 +812,15 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
             />
           );
         }
-        if (twoPane && config.data?.showBoard !== true && !route.params.scope && !route.params.board && !route.params.left) {
+        if (twoPane) {
           return (
             <TwoPaneProjects
               width={width}
               target={route.params.item}
               detail={route.path[0] ?? null}
               picked={route.params.open ?? null}
+              needsProject={needsProject}
+              onNeedsProject={setNeedsProject}
               threads={threads}
               queue={queue}
               reviews={reviews}
@@ -828,15 +833,46 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
               scope={scope}
               deliverables={deliverablesAll}
               boardData={board.data}
-              onPick={(slug, how) => to({ view: "projects", path: [], params: slug ? { open: slug } : {} }, how)}
-              onSelectAsk={(item, how) => to({ view: "projects", path: [], params: { item } }, how)}
-              onSelectProject={(slug, how) => to({ view: "projects", path: [slug], params: {} }, how)}
-              onClearSelection={() => to(rootOf("projects"), "replace")}
-              onScope={(key) => to({ view: "projects", path: [], params: { scope: key } })}
+              onPick={(slug, how) => to({ view: "projects", path: [], params: withProject(slug ? { open: slug } : {}) }, how)}
+              onSelectAsk={(item, how) => to({ view: "projects", path: [], params: withProject({ item }) }, how)}
+              onSelectProject={(slug, how) => to({ view: "projects", path: [slug], params: withProject({}) }, how)}
+              onClearSelection={() => to({ view: "projects", path: [], params: withProject({}) }, "replace")}
             />
           );
         }
-        return <ProjectsView queue={queue} onAsks={() => to({ ...rootOf("projects"), params: {item: "all"} })} target={route.params.item} threads={threads} reviews={reviews} showBoard={config.data?.showBoard === true} q={projects} refetchAll={refetchAll} agents={board.data?.agents} moves={board.data?.moves} lanesFrom={agents.data} needs={needs.data} needsFailed={!!needs.error} openCard={openCard} detail={route.path[0] ?? null} picked={route.params.open ?? null} onPick={(slug, how) => to({ view: "projects", path: [], params: slug ? { open: slug } : {} }, how)} onDetail={(slug, how) => to({ view: "projects", path: slug ? [slug] : [], params: {} }, how)} onTarget={(item, how) => to({ view: "projects", path: [], params: item ? { item } : {} }, how)} refs={refs} scope={scope} scopeOpen={route.params.scope ?? null} onScope={(key) => to({ view: "projects", path: [], params: key ? { scope: key } : {} })} pathwaysOpen={route.params.pathways === "1"} deliverables={deliverablesAll} boardData={board.data} mons={mons} accents={accents} board={route.params.board ? { project: route.params.in ?? null, task: route.params.task ?? null } : null} onBoard={(b, how) => to({ view: "projects", path: [], params: b ? { board: "1", ...(b.project ? { in: b.project } : {}), ...(b.task ? { task: b.task } : {}) } : {} }, how)} left={route.params.left === "1"} onLeft={(how) => to({ view: "projects", path: [], params: { left: "1" } }, how)} onClearTarget={() => to(rootOf("projects"), "replace")} />;
+        return projects.data ? (
+          <MoveProjects
+            target={route.params.item}
+            threads={threads}
+            projects={projects.data}
+            scope={scope.data}
+            roster={agents.data}
+            lanes={projectLanes}
+            queue={queue}
+            reviews={reviews}
+            needs={needs.data}
+            deliverables={deliverablesAll}
+            boardData={board.data}
+            cos={config.data?.cosTitle ?? DEFAULT_IDENTITY.cosTitle}
+            after={refetchAll}
+            openProject={(slug, how) => to({ view: "projects", path: slug ? [slug] : [], params: withProject({}) }, how)}
+            openCard={openCard}
+            expandOnOpen={route.path[0] ?? null}
+            onClearDetail={route.path[0] ? () => to({ view: "projects", path: [], params: withProject({}) }, "replace") : undefined}
+            onClearTarget={route.params.item ? () => to({ view: "projects", path: [], params: withProject({}) }, "replace") : undefined}
+            onTarget={(item, how) => to({ view: "projects", path: [], params: withProject(item ? { item } : {}) }, how)}
+            picked={route.params.open ?? null}
+            onPick={(slug, how) => to({ view: "projects", path: [], params: withProject(slug ? { open: slug } : {}) }, how)}
+            needsProject={needsProject}
+            onNeedsProject={setNeedsProject}
+            reveal={projectsReveal}
+          />
+        ) : projects.error ? (
+          <ReadState q={projects} what="the projects" />
+        ) : (
+          <MoveSkeleton />
+        );
+      }
       case "open-prs":
         return <ReviewsView shown={new Set(visible.map((v) => v.id))} multiplayer={() => <TeamBoards onOpen={(board) => to({ view: "multiplayer", path: [board], params: {} })} />} coderabbit={() => <ReviewQueueView />} />;
       case "multiplayer": {
@@ -914,6 +950,15 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
               render={render}
               fill={(v) => v === "alerts" || v === "chat" || v === "cloud" || v === "gameboy"}
               wide={(v) => v === "projects" || v === "deliverables" || v === "open-prs" || v === "multiplayer" || v === "coderabbit"}
+              paneActive={(r) => {
+                if (r.view === "chat") {
+                  const cosId = chatNav.data?.cos?.threadId;
+                  return (board.data?.agents ?? agents.data ?? []).some(
+                    (a) => ((cosId && a.threadId === cosId) || a.role === "cos") && a.status === "active",
+                  );
+                }
+                return false;
+              }}
               onFocus={focusPane}
               onClose={(id) => {
                 commit(close(lay.current!, id));

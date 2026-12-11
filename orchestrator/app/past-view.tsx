@@ -24,7 +24,8 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 import { ToggleGroup, ToggleGroupItem } from "./ui/toggle-group.tsx";
 import { cn } from "./ui/utils.ts";
 import { useTouchPhone } from "./phone.ts";
-import { Btn, EmptyState, Kind, Muted, PageError, when } from "./ui.tsx";
+import { Btn, EmptyState, Kind, PageError, when } from "./ui.tsx";
+import { PastRowsSkeleton } from "./skeletons.tsx";
 
 type Deliverable = Deliverables[number];
 
@@ -160,7 +161,7 @@ export function FilesAndWithdrawn({ tab, setView }: { tab: Tab; setView: (f: (v:
  * A past deliverable's row: its title, then its state, lead, revision, date and how many files it has. Not its project
  * (2026-11-18): its folder, or the project picked, names it.
  */
-function DeliverableRowBody({ d, files }: { d: Deliverable; files: number }) {
+function DeliverableRowBody({ d, files, settling = false }: { d: Deliverable; files: number; settling?: boolean }) {
   const last = d.feedback[d.feedback.length - 1];
   const phone = useTouchPhone();
   return (
@@ -169,7 +170,7 @@ function DeliverableRowBody({ d, files }: { d: Deliverable; files: number }) {
         {d.title}
       </span>
       <div className={cn(META_LINE, "items-center")}>
-        <Kind of={d.state}>{STATE_WORD[d.state]}</Kind>
+        <Kind of={d.state} data-settle={settling ? "badge" : undefined}>{STATE_WORD[d.state]}</Kind>
         {phone && d.lead === `lead:${d.project}` ? null : <span>{d.lead}</span>}
         {d.rev > 1 ? <span>rev {d.rev}</span> : null}
         <span>{when(d.updatedAt)}</span>
@@ -222,6 +223,7 @@ export function PastRows({
   refetchAll,
   pick,
   onDeliverable,
+  settlingIds,
 }: {
   tab: Tab;
   view: View;
@@ -234,6 +236,7 @@ export function PastRows({
   onDeliverable: (id: string) => void;
   revealId?: string;
   onRevealed: () => void;
+  settlingIds?: ReadonlySet<string>;
 }) {
   const { projectNames } = useIdentity();
   const [stored, setOpen, replaceOpen] = useOpenStore(OPEN_KEY);
@@ -338,6 +341,7 @@ export function PastRows({
         </div>
       );
     const picked = pick ? n.d.id === pick.id : undefined;
+    const settling = settlingIds?.has(n.d.id) ?? false;
     return (
       <div key={n.key} className="min-w-0">
         <div
@@ -347,6 +351,7 @@ export function PastRows({
           data-past={n.d.id}
           data-prefetch-deliverable={n.d.id}
           data-state={n.d.state}
+          data-settle={settling ? "row" : undefined}
           aria-expanded={pick ? undefined : !!r.open}
           aria-selected={pick ? picked : undefined}
           data-picked={picked ? "" : undefined}
@@ -359,11 +364,11 @@ export function PastRows({
           }}
         >
           {pick ? null : <ChevronRight className={cn("mt-1 size-3 flex-none text-muted-foreground transition-transform", r.open && "rotate-90")} aria-hidden />}
-          <DeliverableRowBody d={n.d} files={tab.filesBy.get(n.d.id)?.length ?? 0} />
+          <DeliverableRowBody d={n.d} files={tab.filesBy.get(n.d.id)?.length ?? 0} settling={settling} />
         </div>
         {r.open ? (
           <div className="pt-1 pb-3 pl-5" data-past-body={n.d.id}>
-            <PastDeliverable d={n.d} files={tab.filesBy.get(n.d.id) ?? []} folders={folders} refetchAll={refetchAll} outputsAfter={outputsAfter} />
+            <PastDeliverable d={n.d} files={tab.filesBy.get(n.d.id) ?? []} folders={folders} refetchAll={refetchAll} outputsAfter={outputsAfter} settling={settling} />
           </div>
         ) : null}
       </div>
@@ -399,7 +404,7 @@ export function PastRows({
       <PageError where={FILES_WHERE} />
       {rows.length === 0 ? (
         loading && !outputs.error && !folders.error ? (
-          <Muted>Loading…</Muted>
+          <PastRowsSkeleton />
         ) : (
           <EmptyState
             bare

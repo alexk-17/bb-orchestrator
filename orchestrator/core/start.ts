@@ -121,8 +121,8 @@ export type LeadStartPorts = {
 export function scopingStart(slug: string, owner: string, folder: string): string {
   return [
     `## ${slug} is in scoping mode`,
-    `${owner} settles this project's scope with you directly, in the Scope tab: your chat with them and your cards side by side. Until scoping is done:`,
-    `- Ask ${owner} with orch_ask (questions and plan cards): your cards and deliverables reach ${owner}'s Scope pane only. The CoS gets a read-only copy, does not triage them, and no standing rule settles them. ${owner}'s chat messages are direct messages: answer each with orch_ack(id, outcome, note), as always.`,
+    `${owner} settles this project's scope with you directly on the project's card in Projects, opened in the right sidebar. Until scoping is done:`,
+    `- Ask ${owner} with orch_ask (questions and plan cards): your cards and deliverables go only to the project's card in Projects. The CoS gets a read-only copy, does not triage them, and no standing rule settles them. ${owner}'s chat messages are direct messages: answer each with orch_ack(id, outcome, note), as always.`,
     `- Start no build threads. Read-only investigation is fine.`,
     `- Write what you settle (the goal, the constraints, the first plan) into ${folder}/PROJECT.md.`,
     `- When it is all there, propose the end: orch_ask with scoping_done={summary, project_md: "${folder}/PROJECT.md"}, a summary of the goal, constraints and first plan. The options are fixed: ${owner}'s yes makes the project active (the normal card flow from then on); a no comes back to you with their note.`,
@@ -133,7 +133,7 @@ export function scopingThreadStart(project: string, task: { id: string; name: st
   return [
     `## You are the scoping thread for ${project}'s task ${JSON.stringify(task.name)} (${task.id})`,
     `${owner} and ${lead} are scoping this part of ${project} before anything is built. Your job is read-only investigation: read code, docs and data, and change nothing (no commits, no PRs, no pushes).`,
-    `- Ask ${lead} with orch_ask, and send it your findings with orch_send or orch_report. ${lead} takes your questions and findings to ${owner}'s Scope tab, under this task.`,
+    `- Ask ${lead} with orch_ask, and send it your findings with orch_send or orch_report. ${lead} takes your questions and findings to the project's card in Projects, under this task.`,
     `- Write your findings into one file and say where it is in your report: ${lead} proposes closing the task to ${owner} with it.`,
   ].join("\n");
 }

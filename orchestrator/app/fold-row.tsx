@@ -1,8 +1,8 @@
-import { useState, type ReactNode } from "react";
+import { useRef, useState, type ReactNode } from "react";
 import { ChevronDown } from "lucide-react";
+import { useFoldPresence } from "./motion.ts";
 import { defaultSectionOpen, useProjectFold } from "./pr-groups.ts";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
-import { cn } from "./ui/utils.ts";
 import { Btn } from "./ui.tsx";
 
 export interface FoldRowProps {
@@ -35,6 +35,8 @@ function FoldRowBody({
   sectionId?: string;
   data: Record<string, string | undefined>;
 }) {
+  const foldRef = useRef<HTMLDivElement>(null);
+  const fold = useFoldPresence(open, foldRef);
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} data-fold-row="" data-fold-section={sectionId} data-fold-open={open ? "true" : "false"} {...data}>
       <h3 className="m-0 min-w-0 font-normal">
@@ -50,11 +52,20 @@ function FoldRowBody({
                 {count}
               </span>
             ) : null}
-            <ChevronDown className={cn("size-4 shrink-0 text-muted-foreground transition-transform", open && "rotate-180")} aria-hidden />
+            <ChevronDown className="size-4 shrink-0 text-muted-foreground" data-fold-chevron="down" data-open={open ? "true" : "false"} aria-hidden />
           </Btn>
         </CollapsibleTrigger>
       </h3>
-      <CollapsibleContent>{open ? (typeof children === "function" ? children() : children) : null}</CollapsibleContent>
+      <CollapsibleContent
+        ref={foldRef}
+        forceMount={fold.mounted || undefined}
+        className="orch-fold-grid"
+        data-fold-state={fold.phase}
+      >
+        {fold.mounted ? (
+          <div className="orch-fold-inner">{typeof children === "function" ? children() : children}</div>
+        ) : null}
+      </CollapsibleContent>
     </Collapsible>
   );
 }

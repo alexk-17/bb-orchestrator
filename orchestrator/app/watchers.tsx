@@ -8,7 +8,7 @@ import { Check, Copy } from "lucide-react";
 import type { z } from "zod";
 import { WRITES, type Board, type Watchers, type watchAddBody, type watchDropBody, type watchMoveBody, type watchRetargetBody } from "../contract.ts";
 import { prRef } from "../core/open-prs.ts";
-import { rel, settingCommand, type JobSetting } from "../core/watchers.ts";
+import { readingTime, rel, settingCommand, type JobSetting } from "../core/watchers.ts";
 import { ProofLink } from "./proof-link.tsx";
 import { write } from "./store.ts";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle, AlertDialogTrigger } from "./ui/alert-dialog.tsx";
@@ -33,8 +33,7 @@ function prLabel(url: string): string {
 
 function readingWords(r: NonNullable<Wait["reading"]>, now: number): string {
   const facts = [r.state, r.checks ? `checks ${r.checks}` : null, r.review && r.review !== "none" ? r.review.replace(/_/g, " ") : null].filter(Boolean).join(", ");
-  const at = r.readAt ?? r.changedAt;
-  return `${facts || "no state"} · ${r.source === "gh" ? "read with gh" : "bb's reading"} ${rel(at, now)}`;
+  return `${facts || "no state"} · ${readingTime(r, now)}`;
 }
 
 /** A labelled text box in a wait's form; `grow` takes the row's spare room. */

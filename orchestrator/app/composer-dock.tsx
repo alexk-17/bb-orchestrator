@@ -77,7 +77,7 @@ export function ComposerDock({
       data-composer-dock=""
       data-kb-lift={lift || undefined}
       className={cn(
-        "sticky bottom-0 z-10 shrink-0 border-t bg-background px-4 py-2",
+        "sticky bottom-0 z-10 shrink-0 border-t bg-background px-4 py-2 [@media(pointer:coarse)_and_(max-height:500px)]:py-1",
         "[&_textarea]:min-h-11 [&_textarea]:max-h-[132px] [&_textarea]:py-2.5 [&_textarea]:leading-[22px] [&_textarea]:overflow-y-auto [&_textarea]:placeholder-shown:h-11 [&_textarea]:placeholder-shown:overflow-hidden",
         "[&_[data-bar-actions]_button]:min-h-11 [&_[data-bar-actions]_button]:min-w-11 [&_button[data-changes]]:min-h-11 [&_button[data-approve]]:min-h-11",
         "[&_.k-composer]:p-0 [&_[data-compact-bar]]:mt-0 [&>div.mt-3]:mt-0",

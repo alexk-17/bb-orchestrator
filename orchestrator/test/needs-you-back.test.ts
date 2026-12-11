@@ -80,9 +80,6 @@ test("desktop-projects captures and restores Needs a word scroll position with n
   assert.match(desktop, /snap\.el\.scrollTop = snap\.top/);
   assert.match(desktop, /props\.onTarget\?\.\(id, "replace"\)/);
   assert.match(desktop, /props\.onPick\(null, "replace"\)/);
-
-  const projects = readFileSync("app/projects.tsx", "utf8");
-  assert.doesNotMatch(projects, /if \(phone \|\| scopeOpen \|\| \(picked && !wide\)\)/, "closing a sheet on phone must not scroll list back to top");
 });
 
 test("two-pane shows Back on Talk only when opened from Needs a word, and phone-steps keeps its form Cancel X", () => {

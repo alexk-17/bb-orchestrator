@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { ChevronDown, ChevronRight, GitBranch, Layers, RotateCcw } from "lucide-react";
+import { ChevronRight, GitBranch, Layers, RotateCcw } from "lucide-react";
 import {
   formatStageSummary,
   groupWorkstreams,
@@ -11,8 +11,20 @@ import {
   type WorkstreamStage,
 } from "../core/workstreams.ts";
 import { FoldSection } from "./fold-section.tsx";
-import type { ScopeChild } from "./kit.ts";
-import { motionCss, pickLiveWorkstreamIds, useStageSwapMotion, useWorkstreamRowsMotion } from "./motion.ts";
+import {
+  motionCss,
+  pickAmberWorkstreamIds,
+  pickFlowWorkstreamIds,
+  pickLiveHairlineKeys,
+  pickLiveProgressKeys,
+  pickLiveWorkstreamIds,
+  pulseForState,
+  stageProgressRatio,
+  useFoldPresence,
+  useSettleIds,
+  useStageSwapMotion,
+  useWorkstreamRowsMotion,
+} from "./motion.ts";
 import { openInBb } from "./open-proof.ts";
 import { KIND_TONES, css } from "./palette.ts";
 import { useProjectFold } from "./pr-groups.ts";
@@ -21,8 +33,19 @@ import { styleHref } from "./style-href.ts";
 import { Button } from "./ui/button.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { cn } from "./ui/utils.ts";
+import { WorkstreamRailRow, workstreamRailCss } from "./workstream-rail.tsx";
 
-export const workstreamCss = `
+export function workstreamPrMeta(title: string, pr: Workstream["pr"]): string {
+  if (!pr) return "";
+  if (pr.number) {
+    const dup = new RegExp(`#${pr.number}(?!\\d)`).test(title);
+    if (dup) return pr.draft ? "draft" : "";
+    return `#${pr.number}${pr.draft ? " draft" : ""}`;
+  }
+  return pr.draft ? "draft" : "PR";
+}
+
+export const workstreamCss = workstreamRailCss + `
 [data-ws-list] {
   container-type: inline-size;
   container-name: wslist;
@@ -31,67 +54,70 @@ export const workstreamCss = `
   gap: 3px;
   min-width: 0;
   --ws-done: ${css(KIND_TONES.done)};
+  --ws-badge-col: 138px;
 }
 [data-ws-list] .ws-stg,
 [data-ws-list] .ws-stg[data-status-badge] {
-  width: 92px;
-  justify-content: flex-start;
-  padding-inline: 7px;
+  width: 84px;
+  justify-content: center;
+  padding-inline: 6px;
   color: var(--sb-c);
   background: color-mix(in srgb, var(--sb-c) 15%, transparent);
   border-color: color-mix(in srgb, var(--sb-c) 40%, transparent);
   white-space: nowrap;
   flex: none;
 }
+[data-ws-list] .ws-stg-bar {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 0;
+}
+[data-ws-list] .ws-stg-fill {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--sb-c) 18%, transparent);
+  transform-origin: left center;
+}
+[data-ws-list] .ws-stg > :not(.ws-stg-bar) {
+  position: relative;
+  z-index: 1;
+}
 [data-ws-list] .ws-row {
-  display: grid;
-  grid-template-columns: 92px minmax(0, 1fr) minmax(44px, auto) auto;
+  display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
   max-width: 100%;
   min-width: 0;
   min-height: 28px;
   height: auto;
-  padding: 2px 4px;
+  padding: 2px 6px 2px 4px;
   border-radius: 6px;
   font-size: 12.5px;
   line-height: 18px;
   font-weight: 400;
   text-align: start;
-  justify-content: stretch;
+  justify-content: flex-start;
   white-space: normal;
 }
-[data-ws-list] .ws-row[data-who="true"] {
-  grid-template-columns: 92px minmax(0, 1fr) auto minmax(44px, auto) auto;
+[data-ws-list] .ws-row .ws-stg {
+  order: 1;
 }
 [data-ws-list] .ws-row > .ws-title {
-  grid-column: 2;
-  grid-row: 1;
+  order: 2;
+  flex: 1 1 0;
 }
-[data-ws-list] .ws-row .ws-stg {
-  grid-column: 1;
-  grid-row: 1;
+[data-ws-list] .ws-row .ws-meta {
+  order: 3;
 }
-[data-ws-list] .ws-row .ws-pr {
-  grid-column: 3;
-  grid-row: 1;
-}
-[data-ws-list] .ws-row .ws-cond {
-  grid-column: 4;
-  grid-row: 1;
-}
-[data-ws-list] .ws-row[data-who="true"] .ws-by {
-  grid-column: 3;
-  grid-row: 1;
-}
-[data-ws-list] .ws-row[data-who="true"] .ws-pr {
-  grid-column: 4;
-  grid-row: 1;
-}
-[data-ws-list] .ws-row[data-who="true"] .ws-cond {
-  grid-column: 5;
-  grid-row: 1;
+[data-ws-list] .ws-row .ws-cond-col {
+  order: 4;
 }
 [data-ws-list] .ws-row-static {
   cursor: default;
@@ -103,21 +129,54 @@ export const workstreamCss = `
   white-space: nowrap;
   color: var(--foreground);
 }
+[data-ws-list] .ws-row-end {
+  display: contents;
+}
+[data-ws-list] .ws-meta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 132px;
+  overflow: hidden;
+  text-align: end;
+}
+[data-ws-list] .ws-meta[data-empty="true"] {
+  display: none;
+}
 [data-ws-list] .ws-by {
   font-size: 11px;
   color: var(--muted-foreground);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
+  text-align: end;
 }
 [data-ws-list] .ws-pr {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
   font-size: 11.5px;
   color: var(--muted-foreground);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   text-align: end;
 }
+[data-ws-list] .ws-pr:empty {
+  display: none;
+}
+[data-ws-list] .ws-cond-col {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex: none;
+  min-width: 0;
+  width: var(--ws-badge-col);
+}
 [data-ws-list] .ws-cond {
-  justify-self: end;
+  max-width: 100%;
 }
 [data-ws-list] .ws-cond-pair {
   display: inline-flex;
@@ -216,10 +275,12 @@ export const workstreamCss = `
 [data-ws-list] .ws-grp-right {
   display: inline-flex;
   align-items: center;
+  justify-content: flex-end;
   flex-wrap: wrap;
   gap: 4px 8px;
   margin-left: auto;
   max-width: 100%;
+  text-align: end;
 }
 [data-ws-list] .ws-grp-stages {
   display: inline-flex;
@@ -274,87 +335,22 @@ export const workstreamCss = `
 [data-ws-list] .ws-grp-body[data-state="closed"] {
   display: none;
 }
-[data-ws-list] .ws-grp-body[data-ws-graph="true"] {
-  margin-left: 0;
-  padding-left: 0;
-  padding-top: 2px;
-  padding-bottom: 2px;
-  gap: 0;
-  border-left: 0;
-  --ws-rail: color-mix(in srgb, var(--muted-foreground) 42%, transparent);
-}
-[data-ws-list] .ws-graph-item {
-  position: relative;
-  display: flex;
-  align-items: stretch;
-  min-width: 0;
-  --ws-node: var(--sb-idle);
-}
-[data-ws-list] .ws-graph-item[data-ws-graph-item="scoping"] { --ws-node: var(--sb-scoping); }
-[data-ws-list] .ws-graph-item[data-ws-graph-item="planning"] { --ws-node: var(--sb-planning); }
-[data-ws-list] .ws-graph-item[data-ws-graph-item="building"] { --ws-node: var(--sb-building); }
-[data-ws-list] .ws-graph-item[data-ws-graph-item="in review"] { --ws-node: var(--sb-in-review); }
-[data-ws-list] .ws-graph-item[data-ws-graph-item="shipping"] { --ws-node: var(--sb-shipping); }
-[data-ws-list] .ws-graph-rail {
-  position: relative;
-  flex: none;
-  width: 24px;
-}
-[data-ws-list] .ws-graph-svg {
-  display: block;
-  width: 24px;
-  height: 28px;
-  position: relative;
-  z-index: 1;
-}
-[data-ws-list] .ws-graph-line {
-  fill: none;
-  stroke: var(--ws-rail);
-  stroke-width: 1.5;
-  stroke-linecap: round;
-}
-[data-ws-list] .ws-graph-dot {
-  fill: var(--ws-node);
-  stroke: var(--background);
-  stroke-width: 1.5;
-}
-[data-ws-list] .ws-graph-tail {
-  position: absolute;
-  left: 11.25px;
-  top: 14px;
-  bottom: 0;
-  width: 1.5px;
-  background: var(--ws-rail);
-}
-[data-ws-list] .ws-graph-item > .ws-row {
-  flex: 1 1 0;
-  width: auto;
-  min-width: 0;
-}
 [data-ws-list] .ws-meta-inline {
   display: contents;
 }
 @container wslist (max-width: 600px) {
-  [data-ws-list]:not([data-ws-grouped="true"]) .ws-row {
-    grid-template-columns: 92px minmax(0, 1fr) auto;
+  [data-ws-list] .ws-row {
+    --ws-badge-col: 108px;
+    gap: 5px;
   }
-  [data-ws-list]:not([data-ws-grouped="true"]) .ws-pr {
+  [data-ws-list]:not([data-ws-grouped="true"]) .ws-meta {
     display: none;
-  }
-  [data-ws-list]:not([data-ws-grouped="true"]) .ws-cond {
-    grid-column: 3;
-  }
-  [data-ws-list][data-ws-grouped="true"] .ws-row[data-who="true"] {
-    grid-template-columns: 92px minmax(0, 1fr) minmax(40px, auto) auto;
   }
   [data-ws-list][data-ws-grouped="true"] .ws-row[data-who="true"] .ws-by {
     display: none;
   }
-  [data-ws-list][data-ws-grouped="true"] .ws-row[data-who="true"] .ws-pr {
-    grid-column: 3;
-  }
-  [data-ws-list][data-ws-grouped="true"] .ws-row[data-who="true"] .ws-cond {
-    grid-column: 4;
+  [data-ws-list][data-ws-grouped="true"] .ws-row[data-who="true"] .ws-meta:not([data-has-pr="true"]) {
+    display: none;
   }
 }
 @container wslist (max-width: 400px) {
@@ -364,7 +360,20 @@ export const workstreamCss = `
     flex-direction: column;
     align-items: stretch;
     gap: 4px;
-    padding: 5px 2px;
+    padding: 5px 6px 5px 4px;
+  }
+  [data-ws-list] .ws-row > .ws-title {
+    order: 0;
+    flex: none;
+  }
+  [data-ws-list] .ws-row .ws-stg,
+  [data-ws-list] .ws-row .ws-meta,
+  [data-ws-list] .ws-row .ws-cond-col {
+    order: 0;
+  }
+  [data-ws-list] .ws-meta:not([data-empty="true"]) {
+    display: inline-flex;
+    max-width: 100%;
   }
   [data-ws-list][data-ws-grouped="true"] .ws-row[data-who="true"] .ws-by {
     display: inline;
@@ -382,19 +391,29 @@ export const workstreamCss = `
     align-items: center;
     gap: 4px 6px;
     min-width: 0;
+    width: 100%;
   }
-  [data-ws-list] .ws-pr:empty {
-    display: none;
+  [data-ws-list] .ws-row-end {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 3px 6px;
+    margin-left: auto;
+    min-width: 0;
+    max-width: 100%;
   }
   [data-ws-list] .ws-stg {
     width: auto;
     min-width: 0;
   }
-  [data-ws-list] .ws-cond {
-    justify-self: start;
+  [data-ws-list] .ws-cond-col {
+    width: auto;
+    flex: none;
+    max-width: 100%;
   }
   [data-ws-list] .ws-grp {
-    padding: 6px 4px;
+    padding: 6px 6px 6px 4px;
   }
   [data-ws-list] .ws-grp-body {
     margin-left: 8px;
@@ -405,7 +424,15 @@ export const workstreamCss = `
     padding-left: 0;
   }
   [data-ws-list] .ws-cond-pair {
-    justify-content: flex-start;
+    justify-content: flex-end;
+  }
+}
+@container wslist (max-width: 320px) {
+  [data-ws-list][data-ws-grouped="true"] .ws-row[data-who="true"] .ws-by {
+    display: none;
+  }
+  [data-ws-list][data-ws-grouped="true"] .ws-row[data-who="true"] .ws-meta:not([data-has-pr="true"]) {
+    display: none;
   }
 }
 @media (pointer: coarse) {
@@ -420,11 +447,13 @@ export const workstreamCss = `
 export function StageChip({
   stage,
   backTo = false,
+  live = false,
   phone = false,
   className,
 }: {
   stage: WorkstreamStage;
   backTo?: boolean;
+  live?: boolean;
   phone?: boolean;
   className?: string;
 }) {
@@ -434,6 +463,20 @@ export function StageChip({
     <StatusBadge
       status={statusForStage(stage)}
       icon={backTo ? <RotateCcw className="size-3 shrink-0" aria-label="back to" /> : undefined}
+      bar={
+        <span
+          className="ws-stg-bar"
+          data-progress-bar=""
+          data-bar-live={live ? "" : undefined}
+          aria-hidden="true"
+        >
+          <span
+            className="ws-stg-fill"
+            data-progress-fill=""
+            style={{ transform: `scale(${stageProgressRatio(stage)}, 1)` }}
+          />
+        </span>
+      }
       labelRef={lblRef}
       labelClassName="ws-stg-lbl"
       className={cn("ws-stg", className)}
@@ -447,8 +490,6 @@ export function StageChip({
 
 function useOpenWorkstream(
   onInspectItem?: (itemId: string, el?: HTMLElement) => void,
-  onScope?: (key: string) => void,
-  scopes?: readonly ScopeChild[],
 ) {
   const nav = useBbNavigate();
   return (w: Workstream, el?: HTMLElement): boolean => {
@@ -464,22 +505,31 @@ function useOpenWorkstream(
       openInBb(nav, { url: w.pr.url });
       return true;
     }
-    if (w.scopeTaskId && onScope) {
-      const match = scopes?.find((s) => s.entry.task?.id === w.scopeTaskId);
-      if (match) {
-        onScope(match.entry.key);
-        return true;
-      }
-    }
     return false;
   };
 }
 
-function isActionable(w: Workstream, hasInspect: boolean, hasScope: boolean): boolean {
-  return Boolean((w.itemId && hasInspect) || w.threadId || w.pr?.url || (w.scopeTaskId && hasScope));
+function isActionable(w: Workstream, hasInspect: boolean): boolean {
+  return Boolean((w.itemId && hasInspect) || w.threadId || w.pr?.url);
 }
 
-function ConditionText({ text, tone, finishing = false }: { text: string; tone: ConditionTone; finishing?: boolean }) {
+function ConditionText({
+  text,
+  tone,
+  finishing = false,
+  settling = false,
+  pulseLive = false,
+  pulseAmber = false,
+  ciLive = false,
+}: {
+  text: string;
+  tone: ConditionTone;
+  finishing?: boolean;
+  settling?: boolean;
+  pulseLive?: boolean;
+  pulseAmber?: boolean;
+  ciLive?: boolean;
+}) {
   if (finishing) {
     return (
       <StatusBadge
@@ -496,19 +546,40 @@ function ConditionText({ text, tone, finishing = false }: { text: string; tone: 
     const idx = text.indexOf(" · ");
     const first = text.slice(0, idx);
     const rest = text.slice(idx + 3);
+    const restStatus = statusForCondition(rest, "muted");
     return (
       <span className="ws-cond ws-cond-pair" data-tone="muted">
-        <StatusBadge status="running" className="ws-cond-ok">
+        <StatusBadge status="running" className="ws-cond-ok" data-pulse={pulseLive ? "live" : undefined}>
           {first}
         </StatusBadge>
-        <StatusBadge status={statusForCondition(rest, "muted")}>
+        <StatusBadge
+          status={restStatus}
+          data-pulse={pulseAmber && pulseForState(restStatus) === "amber" ? "amber" : undefined}
+          data-settle={settling ? "badge" : undefined}
+        >
           {rest}
         </StatusBadge>
       </span>
     );
   }
+  const status = statusForCondition(text, tone);
+  const pulse =
+    pulseLive && pulseForState(status) === "live"
+      ? "live"
+      : pulseAmber && pulseForState(status) === "amber"
+        ? "amber"
+        : undefined;
   return (
-    <StatusBadge status={statusForCondition(text, tone)} className="ws-cond" data-tone={tone}>
+    <StatusBadge
+      status={status}
+      className="ws-cond"
+      labelClassName="min-w-0 truncate"
+      title={text}
+      data-tone={tone}
+      data-pulse={pulse}
+      data-bar-live={!pulse && ciLive ? "" : undefined}
+      data-settle={settling ? "badge" : undefined}
+    >
       {text}
     </StatusBadge>
   );
@@ -520,6 +591,11 @@ function WorkstreamLine({
   onOpen,
   actionable,
   live = false,
+  pulseLive = false,
+  pulseAmber = false,
+  barLive = live,
+  ciLive = false,
+  settling = false,
   leaving = null,
   phone = false,
 }: {
@@ -528,23 +604,44 @@ function WorkstreamLine({
   onOpen: (w: Workstream, el: HTMLElement) => void;
   actionable: boolean;
   live?: boolean;
+  pulseLive?: boolean;
+  pulseAmber?: boolean;
+  barLive?: boolean;
+  ciLive?: boolean;
+  settling?: boolean;
   leaving?: "finish" | "exit" | null;
   phone?: boolean;
 }) {
   const finishing = leaving === "finish";
-  const prText = w.pr ? (w.pr.number ? `#${w.pr.number}${w.pr.draft ? " draft" : ""}` : w.pr.draft ? "draft" : "PR") : "";
+  const rowSettling = settling && !leaving;
+  const prText = workstreamPrMeta(w.title, w.pr);
+  const hasMeta = Boolean((showActor && w.actor) || prText);
   const content = (
     <>
       <span className="ws-title" title={w.title}>
         {w.title}
       </span>
       <span className="ws-meta-inline">
-        <StageChip stage={w.stage} backTo={w.backTo} phone={phone} />
-        {showActor ? <span className="ws-by">{w.actor}</span> : null}
-        <span className="ws-pr" aria-hidden={!prText || undefined}>
-          {prText}
+        <StageChip stage={w.stage} backTo={w.backTo} live={barLive && !ciLive && !leaving} phone={phone} />
+        <span className="ws-row-end">
+          <span className="ws-meta" data-empty={!hasMeta ? "true" : undefined} data-has-pr={prText ? "true" : undefined}>
+            {showActor ? <span className="ws-by">{w.actor}</span> : null}
+            <span className="ws-pr" aria-hidden={!prText || undefined}>
+              {prText}
+            </span>
+          </span>
+          <span className="ws-cond-col">
+            <ConditionText
+              text={w.condition}
+              tone={w.conditionTone}
+              finishing={finishing}
+              settling={rowSettling}
+              pulseLive={pulseLive && !leaving}
+              pulseAmber={pulseAmber && !leaving}
+              ciLive={ciLive && barLive && !leaving}
+            />
+          </span>
         </span>
-        <ConditionText text={w.condition} tone={w.conditionTone} finishing={finishing} />
       </span>
     </>
   );
@@ -560,6 +657,7 @@ function WorkstreamLine({
         data-back-to={w.backTo ? "true" : undefined}
         data-who={showActor ? "true" : undefined}
         data-live={live ? "" : undefined}
+        data-settle={rowSettling ? "row" : undefined}
         onClick={(e) => {
           e.stopPropagation();
           onOpen(w, e.currentTarget);
@@ -578,6 +676,7 @@ function WorkstreamLine({
       data-who={showActor ? "true" : undefined}
       data-live={live && !leaving ? "" : undefined}
       data-finishing={finishing ? "" : undefined}
+      data-settle={rowSettling ? "row" : undefined}
     >
       {content}
     </div>
@@ -589,26 +688,28 @@ export function WorkstreamRowList({
   workstreams,
   limit = 3,
   liveIds,
+  flowIds,
+  amberIds,
+  liveBarKeys,
   phone = false,
   onInspectItem,
-  onScope,
-  scopes,
 }: {
   slug: string;
   workstreams: readonly Workstream[];
   limit?: number;
   liveIds?: ReadonlySet<string>;
+  flowIds?: ReadonlySet<string>;
+  amberIds?: ReadonlySet<string>;
+  liveBarKeys?: ReadonlySet<string>;
   phone?: boolean;
   onInspectItem?: (itemId: string) => void;
-  onScope?: (key: string) => void;
-  scopes?: readonly ScopeChild[];
 }) {
   const [showAll, setShowAll] = useState(false);
   const prevShowAllRef = useRef(showAll);
   const suppressHold = prevShowAllRef.current && !showAll;
   prevShowAllRef.current = showAll;
   const listRef = useRef<HTMLDivElement>(null);
-  const open = useOpenWorkstream(onInspectItem, onScope, scopes);
+  const open = useOpenWorkstream(onInspectItem);
 
   const hasMore = workstreams.length > limit;
   const visible = showAll || !hasMore ? workstreams : workstreams.slice(0, limit);
@@ -616,7 +717,18 @@ export function WorkstreamRowList({
   const summary = formatStageSummary(hidden);
   const allIds = useMemo(() => new Set(workstreams.map((w) => w.id)), [workstreams]);
   const rendered = useWorkstreamRowsMotion(listRef, visible, allIds, { phone, suppressHold });
+  const settlingIds = useSettleIds(
+    visible.map((w) => ({ id: w.id, state: w.condition })),
+    listRef,
+    { phone },
+  );
   const liveSet = liveIds ?? pickLiveWorkstreamIds([visible], phone);
+  const flowSet = flowIds ?? pickFlowWorkstreamIds([visible], phone);
+  const amberSet = amberIds ?? pickAmberWorkstreamIds([visible], phone);
+  const ciLiveSet = pickLiveHairlineKeys(
+    visible.filter((w) => w.condition === "checks running").map((w) => w.id),
+    phone,
+  );
   const styleText = motionCss + statusBadgeCss + workstreamCss;
 
   if (rendered.length === 0) return null;
@@ -632,10 +744,15 @@ export function WorkstreamRowList({
           w={w}
           showActor={false}
           live={liveSet.has(w.id)}
+          pulseLive={flowSet.has(w.id)}
+          pulseAmber={amberSet.has(w.id)}
+          barLive={liveBarKeys ? liveBarKeys.has(`ws:${slug}:${w.id}`) : liveSet.has(w.id)}
+          ciLive={ciLiveSet.has(w.id)}
+          settling={settlingIds.has(w.id)}
           leaving={leaving}
           phone={phone}
           onOpen={(ws, el) => open(ws, el)}
-          actionable={isActionable(w, !!onInspectItem, !!onScope && !!scopes?.length)}
+          actionable={isActionable(w, !!onInspectItem)}
         />
       ))}
       {hasMore ? (
@@ -696,6 +813,8 @@ export function NestedGroup({
   children,
 }: NestedGroupProps) {
   const [open, setOpen] = useProjectFold(slug, foldId, defaultOpen);
+  const foldRef = useRef<HTMLDivElement>(null);
+  const fold = useFoldPresence(open, foldRef);
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} asChild>
@@ -703,11 +822,12 @@ export function NestedGroup({
         <CollapsibleTrigger asChild>
           <Button type="button" variant="ghost" className="ws-grp" {...toggleAttrs}>
             <span className="ws-grp-left">
-              {open ? (
-                <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-              ) : (
-                <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-              )}
+              <ChevronRight
+                className="size-3.5 shrink-0 text-muted-foreground"
+                data-fold-chevron=""
+                data-open={open ? "true" : "false"}
+                aria-hidden
+              />
               {icon ? (
                 <span className="ws-grp-icon" aria-hidden="true">
                   {icon}
@@ -742,8 +862,19 @@ export function NestedGroup({
             </span>
           </Button>
         </CollapsibleTrigger>
-        <CollapsibleContent className="ws-grp-body" data-ws-graph={graph ? "true" : undefined}>
-          {open ? (typeof children === "function" ? children() : children) : null}
+        <CollapsibleContent
+          ref={foldRef}
+          forceMount={fold.mounted || undefined}
+          className="orch-fold-grid"
+          data-fold-state={fold.phase}
+        >
+          {fold.mounted ? (
+            <div className="orch-fold-inner">
+              <div className="ws-grp-body" data-ws-graph={graph ? "true" : undefined}>
+                {typeof children === "function" ? children() : children}
+              </div>
+            </div>
+          ) : null}
         </CollapsibleContent>
       </div>
     </Collapsible>
@@ -754,18 +885,26 @@ function WorkstreamGroupCard({
   slug,
   group,
   liveSet,
+  flowSet,
+  amberSet,
+  liveBarKeys,
+  ciLiveSet,
+  settlingIds,
   phone,
   onOpen,
   hasInspect,
-  hasScope,
 }: {
   slug: string;
   group: WorkstreamGroup;
   liveSet: ReadonlySet<string>;
+  flowSet: ReadonlySet<string>;
+  amberSet: ReadonlySet<string>;
+  liveBarKeys?: ReadonlySet<string>;
+  ciLiveSet: ReadonlySet<string>;
+  settlingIds: ReadonlySet<string>;
   phone: boolean;
   onOpen: (w: Workstream, el: HTMLElement) => void;
   hasInspect: boolean;
-  hasScope: boolean;
 }) {
   const stageCounts = useMemo(() => summarizeStages(group.items), [group.items]);
 
@@ -781,36 +920,40 @@ function WorkstreamGroupCard({
       boxAttrs={{ "data-ws-group": group.title, "data-ws-group-key": group.key }}
       toggleAttrs={{ "data-ws-group-toggle": group.key }}
     >
-      {() =>
-        group.items.map((w, idx) => {
+      {() => {
+        let lastFlowIdx = -1;
+        for (let i = 0; i < group.items.length; i++) {
+          if (flowSet.has(group.items[i]!.id)) lastFlowIdx = i;
+        }
+        return group.items.map((w, idx) => {
           const isLast = idx === group.items.length - 1;
+          const active = flowSet.has(w.id);
           return (
-            <div
+            <WorkstreamRailRow
               key={w.id}
-              className="ws-graph-item"
-              data-ws-graph-item={w.stage}
-              data-ws-graph-last={isLast ? "true" : undefined}
+              stage={w.stage}
+              isLast={isLast}
+              live={active}
+              stemFlow={lastFlowIdx >= 0 && idx <= lastFlowIdx}
+              stemFlowEnd={idx === lastFlowIdx}
             >
-              <span className="ws-graph-rail" aria-hidden="true">
-                {!isLast ? <span className="ws-graph-tail" /> : null}
-                <svg className="ws-graph-svg" width="24" height="28" viewBox="0 0 24 28" aria-hidden="true">
-                  <path d="M 12 0 L 12 14" className="ws-graph-line" />
-                  <path d="M 12 5 C 12 11.5 15 14 23 14" className="ws-graph-line" />
-                  <circle cx="12" cy="14" r="3.2" className="ws-graph-dot" />
-                </svg>
-              </span>
               <WorkstreamLine
                 w={w}
                 showActor
                 live={liveSet.has(w.id)}
+                pulseLive={active}
+                pulseAmber={amberSet.has(w.id)}
+                barLive={liveBarKeys ? liveBarKeys.has(`ws:${slug}:${w.id}`) : liveSet.has(w.id)}
+                ciLive={ciLiveSet.has(w.id)}
+                settling={settlingIds.has(w.id)}
                 phone={phone}
                 onOpen={onOpen}
-                actionable={isActionable(w, hasInspect, hasScope)}
+                actionable={isActionable(w, hasInspect)}
               />
-            </div>
+            </WorkstreamRailRow>
           );
-        })
-      }
+        });
+      }}
     </NestedGroup>
   );
 }
@@ -819,27 +962,40 @@ export function WorkstreamGroupedList({
   slug,
   workstreams,
   liveIds,
+  flowIds,
+  amberIds,
+  liveBarKeys,
   phone = false,
   onInspectItem,
-  onScope,
-  scopes,
 }: {
   slug: string;
   workstreams: readonly Workstream[];
   liveIds?: ReadonlySet<string>;
+  flowIds?: ReadonlySet<string>;
+  amberIds?: ReadonlySet<string>;
+  liveBarKeys?: ReadonlySet<string>;
   phone?: boolean;
   onInspectItem?: (itemId: string) => void;
-  onScope?: (key: string) => void;
-  scopes?: readonly ScopeChild[];
 }) {
-  const open = useOpenWorkstream(onInspectItem, onScope, scopes);
+  const open = useOpenWorkstream(onInspectItem);
+  const listRef = useRef<HTMLDivElement>(null);
+  const settlingIds = useSettleIds(
+    workstreams.map((w) => ({ id: w.id, state: w.condition })),
+    listRef,
+    { phone },
+  );
   if (workstreams.length === 0) return null;
   const groups = groupWorkstreams(workstreams);
   const summary = formatStageSummary(workstreams);
   const liveSet = liveIds ?? pickLiveWorkstreamIds([workstreams], phone);
+  const flowSet = flowIds ?? pickFlowWorkstreamIds([workstreams], phone);
+  const amberSet = amberIds ?? pickAmberWorkstreamIds([workstreams], phone);
+  const ciLiveSet = pickLiveProgressKeys(
+    workstreams.filter((w) => w.condition === "checks running").map((w) => w.id),
+    phone,
+  );
   const styleText = motionCss + statusBadgeCss + workstreamCss;
   const hasInspect = !!onInspectItem;
-  const hasScope = !!onScope && !!scopes?.length;
 
   return (
     <FoldSection
@@ -856,7 +1012,7 @@ export function WorkstreamGroupedList({
       data-expand-section="workstreams"
     >
       {() => (
-        <div data-ws-list={slug} data-ws-grouped="true">
+        <div ref={listRef} data-ws-list={slug} data-ws-grouped="true">
           <style href={styleHref("orch-workstream-lines", styleText)} precedence="default">
             {styleText}
           </style>
@@ -866,10 +1022,14 @@ export function WorkstreamGroupedList({
               slug={slug}
               group={g}
               liveSet={liveSet}
+              flowSet={flowSet}
+              amberSet={amberSet}
+              liveBarKeys={liveBarKeys}
+              ciLiveSet={ciLiveSet}
+              settlingIds={settlingIds}
               phone={phone}
               onOpen={(ws, el) => open(ws, el)}
               hasInspect={hasInspect}
-              hasScope={hasScope}
             />
           ))}
         </div>

@@ -29,13 +29,13 @@ export function reorderableProjects(
   itemsByProject?: ReadonlyMap<string, readonly OwnerItem[]>,
 ): { items: ProjectOrderItem[]; excludedCount: number } {
   const byProject = itemsByProject ?? new Map<string, readonly OwnerItem[]>();
-  const { active, scoping, offClock } = partitionProjects(projects, byProject);
+  const { active, offClock } = partitionProjects(projects, byProject);
   const items = active.map((p) => ({
     slug: p.slug,
     priority: p.priority,
     needsCount: byProject.get(p.slug)?.length ?? 0,
   }));
-  const excludedCount = scoping.length + offClock.filter((p) => p.archivedAt == null).length;
+  const excludedCount = offClock.filter((p) => p.archivedAt == null).length;
   return { items, excludedCount };
 }
 

@@ -55,7 +55,7 @@ test("every project state has a chip with an icon and a word: colour is never th
 });
 
 test("a scoping project reads Scoping on its row and in its detail head, whatever its motion; a hold still reads On hold", () => {
-  // the owner must see at a glance which projects are still being scoped with them (the Scope tab), not "Waiting"
+  // scoping projects show "Scoping", not "Waiting"
   const p = project("kite", { mode: "scoping", motion: "moving" });
   assert.equal(projectState(p, []), "scoping");
   assert.deepEqual(listRow(p, [], NOW, false).chip, STATE_CHIP.scoping);
@@ -185,7 +185,7 @@ test("a blocked PR never reads green, even when approved and passing", () => {
   assert.deepEqual(prChips(pr(8, { attention: "blocked", review: "approved" }))[0], { tone: "blocked", icon: "blocked", word: "blocked" });
 });
 
-test("the Scope tab lists each project scoping as a whole and each open scoping task, grouped project > task; each card shows under exactly one", () => {
+test("scopeEntries lists each project scoping as a whole and each open scoping task, grouped project > task; each card shows under exactly one", () => {
   // the owner must find every card that waits on them in the pane, once: a task's under the task, the rest under the project
   const card = (id: string, scopeTask: string | null) => ({ id, scopeTask }) as never;
   const kite = { slug: "kite", whole: true, tasks: [{ id: "st-a", name: "Data sources", openedAt: 1 }], cards: [card("d-1", null), card("d-2", "st-a"), card("d-3", "st-gone")] };

@@ -24,7 +24,7 @@ import { cn } from "./ui/utils.ts";
  * line, cut at the edge. Typing ends :placeholder-shown, one style change on this element only.
  */
 export const BOXED_FIELD =
-  "min-h-9 max-h-44 min-w-0 resize-none py-1.5 leading-[22px] md:text-[15px] placeholder-shown:h-9 placeholder-shown:overflow-hidden placeholder-shown:text-ellipsis placeholder-shown:whitespace-nowrap";
+  "min-h-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:placeholder-shown:h-11 [@media(pointer:coarse)]:py-2.5 max-h-44 min-w-0 resize-none py-1.5 leading-[22px] md:text-[15px] placeholder-shown:h-9 placeholder-shown:overflow-hidden placeholder-shown:text-ellipsis placeholder-shown:whitespace-nowrap";
 
 /**
  * The text area of a message box (shadcn's Textarea, bordered); every other prop, ref included, goes to it.
@@ -90,7 +90,7 @@ export function CompactBar({ field, actions, children, className, ...rest }: Bar
         <div className="min-w-0" data-bar-field="">
           {field}
         </div>
-        <div className="flex items-center gap-1" data-bar-actions="">
+        <div className="flex items-center gap-1 [@media(pointer:coarse)]:[&_button]:min-h-11 [@media(pointer:coarse)]:[&_button]:min-w-11" data-bar-actions="">
           {actions}
         </div>
       </div>

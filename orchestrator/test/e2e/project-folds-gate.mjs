@@ -16,7 +16,6 @@ const slug = flag("--slug") ?? "synthetic-kite-app-heavy-workload-0001";
 const smallSlug = flag("--small-slug") ?? "synthetic-small-project-open-default-001";
 const prs800Slug = flag("--prs800-slug") ?? "synthetic-800-prs-fold-isolation-0000001";
 const out = flag("--out");
-const mode = flag("--mode") ?? "expand";
 if (out) mkdirSync(out, { recursive: true });
 
 const { chromium } = await import("playwright-core");
@@ -518,96 +517,8 @@ async function runExpandSuite() {
   }
 }
 
-async function runDetailSuite() {
-  const detailPath = `/plugins/orchestrator/home/projects/${encodeURIComponent(slug)}`;
-
-  // Desktop ProjectDetail at 1440 & 864 (requires showBoard=true)
-  for (const cfg of [
-    { label: "detail-1440", viewport: { width: 1440, height: 900 }, phone: false },
-    { label: "detail-864", viewport: { width: 864, height: 900 }, phone: false },
-  ]) {
-    const { ctx, p } = await openPage(cfg.viewport, false, { path: detailPath });
-    await p.locator(`[data-project-detail="${slug}"]`).waitFor({ timeout: 180000 });
-    await p.locator(`[data-project-sections="${slug}"] [data-fold-section="timeline"]`).waitFor({ timeout: 30000 });
-    await p.waitForTimeout(500);
-    const containerSel = `[data-project-detail="${slug}"]`;
-    const reloadDetail = async () => {
-      await p.reload({ waitUntil: "commit", timeout: 240000 });
-      await p.locator(`${containerSel} [data-fold-section="timeline"]`).waitFor({ timeout: 60000 });
-      await p.waitForTimeout(400);
-    };
-    const detailSections = [
-      { sectionId: "waits", rowSel: "[data-wait-line]", expectDefaultOpen: false },
-      { sectionId: "timeline", rowSel: "[data-timeline] [data-row]", expectDefaultOpen: false },
-      { sectionId: "flow", rowSel: "[data-flow-view] [data-flow]", expectDefaultOpen: false },
-      { sectionId: "deps", rowSel: "[data-deps] [data-dep]", expectDefaultOpen: false },
-      { sectionId: "pathways", rowSel: "[data-slot='collapsible-content'] > *", expectDefaultOpen: false },
-    ];
-    for (const sec of detailSections) {
-      await verifySectionLifecycle(p, {
-        widthLabel: cfg.label,
-        phone: false,
-        containerSel,
-        sectionId: sec.sectionId,
-        rowSel: sec.rowSel,
-        expectDefaultOpen: sec.expectDefaultOpen,
-        reloadFn: reloadDetail,
-      });
-    }
-    await ctx.close();
-  }
-
-  for (const cfg of [
-    { label: "phone-deep-390", viewport: { width: 390, height: 844 }, phone: true },
-    { label: "phone-deep-350", viewport: { width: 350, height: 844 }, phone: true },
-  ]) {
-    const { ctx, p } = await openPage(cfg.viewport, true, { path: detailPath });
-    const containerSel = `[data-project-expand="${slug}"]`;
-    await p.locator(containerSel).waitFor({ timeout: 180000 });
-    await p.waitForTimeout(500);
-    const reloadPhone = async () => {
-      await p.reload({ waitUntil: "commit", timeout: 240000 });
-      await p.locator(containerSel).waitFor({ timeout: 60000 });
-      await p.waitForTimeout(400);
-    };
-    const phoneSections = [
-      { sectionId: "needs", rowSel: "[data-ask-item], [data-expand-blocker]", expectDefaultOpen: false },
-      { sectionId: "thread-flow", rowSel: "[data-flow-node]", expectDefaultOpen: false },
-      { sectionId: "waits", rowSel: "[data-wait-line]", expectDefaultOpen: false },
-      { sectionId: "prs", rowSel: "[data-expand-pr]", expectDefaultOpen: false },
-      { sectionId: "deliverable", rowSel: "[data-expand-deliverable]", expectDefaultOpen: false },
-    ];
-    for (const sec of phoneSections) {
-      await verifySectionLifecycle(p, {
-        widthLabel: cfg.label,
-        phone: true,
-        containerSel,
-        sectionId: sec.sectionId,
-        rowSel: sec.rowSel,
-        expectDefaultOpen: sec.expectDefaultOpen,
-        reloadFn: reloadPhone,
-      });
-    }
-    await ctx.close();
-  }
-
-  {
-    const { ctx, p } = await openPage({ width: 360, height: 844 }, true, { path: detailPath });
-    await p.locator(`[data-project-expand="${slug}"]`).waitFor({ timeout: 180000 });
-    await p.waitForTimeout(500);
-    const sideways = await p.evaluate(() => ({
-      scrollWidth: document.documentElement.scrollWidth,
-      innerWidth: window.innerWidth,
-      overflow: document.documentElement.scrollWidth > window.innerWidth + 1,
-    }));
-    check("360 phone deep-linked expanded card: no sideways scroll", !sideways.overflow, sideways);
-    await ctx.close();
-  }
-}
-
 try {
-  if (mode === "expand" || mode === "all") await runExpandSuite();
-  if (mode === "detail" || mode === "all") await runDetailSuite();
+  await runExpandSuite();
 } catch (e) {
   check(`ran to the end (${e instanceof Error ? e.message.split("\n")[0] : String(e)})`, false);
 } finally {

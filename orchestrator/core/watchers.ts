@@ -138,13 +138,17 @@ export interface WaitView {
 const readingWords = (r: NonNullable<WaitView["reading"]>) =>
   [r.state, r.checks ? `checks ${r.checks}` : null, r.review && r.review !== "none" ? `review ${r.review.replace(/_/g, " ")}` : null].filter(Boolean).join(", ");
 
+export function readingTime(r: Pick<NonNullable<WaitView["reading"]>, "source" | "changedAt" | "readAt">, now: number): string {
+  return r.readAt !== null ? `last read ${rel(r.readAt, now)} via ${r.source}` : `${r.source} last changed ${rel(r.changedAt, now)}`;
+}
+
 /** orch_watch's list: the waits, then the jobs, one line each. */
 export function watchText(waits: readonly WaitView[], jobs: readonly JobView[], now: number): string {
   const lines: string[] = [];
   lines.push(waits.length ? `PR waits (${waits.length}):` : "No open PR waits.");
   for (const w of waits) {
     const r = w.reading;
-    const seen = r ? `last read ${rel(r.readAt ?? r.changedAt, now)} via ${r.source}: ${readingWords(r)}` : "not read yet";
+    const seen = r ? `${readingTime(r, now)}: ${readingWords(r)}` : "not read yet";
     lines.push(`- ${w.id} ${w.owner}${w.ownerLive ? "" : " (retired)"}: ${w.ref} until ${w.prUrl} is ${w.when} (bound ${rel(w.createdAt, now)}; ${seen})`);
   }
   lines.push(`Timed jobs (${jobs.length}), list only: intervals are the owner's settings:`);

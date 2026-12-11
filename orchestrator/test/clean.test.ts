@@ -2,8 +2,17 @@
 // commits that exist only in the worktree refuse, with a reason the lead can act on; a branch in its base branch (also
 // merged locally without a PR, as in a repo with no remote) or pushed to its remote is clean.
 import assert from "node:assert/strict";
-import { test } from "node:test";
-import { isEnvironmentDestroyed, isEnvironmentGoneError, remoteBranchFor, worktreeVerdict, type WorkspaceRead } from "../core/clean.ts";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { filterIgnoredWork, isEnvironmentDestroyed, isEnvironmentGoneError, listIgnoredWork, remoteBranchFor, worktreeVerdict, type WorkspaceRead } from "../core/clean.ts";
+
+const SCRATCH = join(import.meta.dirname, "..", ".scratch-test");
+const roots: string[] = [];
+after(() => {
+  for (const r of roots) rmSync(r, { recursive: true, force: true });
+});
 
 function ws(o: { files?: (string | { path: string; status: string })[]; ahead?: number; unmerged?: boolean; squashDone?: boolean; base?: string | null; branch?: string; state?: string; fileCount?: number }): WorkspaceRead {
   const files = o.files ?? [];
@@ -146,4 +155,289 @@ test("with its base unreadable, only a branch 0 commits ahead of its remote copy
   assert.match(worktreeVerdict(head, ["origin/main"], null, timeout).why, /feat isn't pushed$/);
   assert.match(worktreeVerdict(head, [], null, timeout).why, /there is no remote$/);
   assert.equal(worktreeVerdict(ws({ base: null, files: ["a.ts"] }), ["origin/feat"], ws({ ahead: 0, base: "origin/feat" }), timeout).clean, false);
+});
+
+// Ignored work files make a worktree dirty naming up to 5 paths, while ignored dependency, cache, build output and root exempt notes stay clean.
+test("ignored work paths refuse naming up to 5 and ignored deps/caches/build outputs are excluded", () => {
+  assert.deepEqual(
+    filterIgnoredWork([
+      "node_modules/",
+      "packages/web/node_modules/",
+      "old_pkg/",
+      "old_pkg/node_modules/",
+      ".cache/",
+      "src/__pycache__/",
+      ".venv/",
+      "venv/",
+      "dist/",
+      "apps/ui/build/",
+      ".scratch-test/",
+      ".scratch/",
+      "test/.scratch/",
+      ".pytest_cache/",
+      ".mypy_cache/",
+      ".ruff_cache/",
+      "apps/api/.ruff_cache/.gitignore",
+      "apps/api/.ruff_cache/0.14.10/",
+      "apps/api/.ruff_cache/CACHEDIR.TAG",
+      ".next/",
+      ".turbo/",
+      ".nx/cache/",
+      "apps/mobile/.expo/",
+      "apps/mobile/.remote-sim/",
+      "orchestrator/test/.tsx-render/",
+      ".tmp/",
+      ".vite/",
+      ".parcel-cache/",
+      ".eslintcache/",
+      ".tox/",
+      ".hypothesis/",
+      "cdk.out/",
+      ".cdk.out/",
+      "out-tsc/",
+      "apps/api/.checkpoint-redis/",
+      ".idea/",
+      ".ministack-slot15/",
+      "db/.temp/",
+      "db/.branches/",
+      "target/",
+      "coverage/",
+      ".claude/.cc-writes/",
+      ".claude/context-receipts.log",
+      ".claude/CONTEXT.md",
+      ".claude/context-archive.md",
+      ".claude/settings.local.json",
+      ".claude/scheduled_tasks.json",
+      ".claude/routines/.state/",
+      ".pi/.runtime/",
+      "sub/.pi/.runtime/state.json",
+      ".yarn/install-state.gz",
+      "apps/frontend/tsconfig.tsbuildinfo",
+      "apps/frontend/next-env.d.ts",
+      "apps/mobile/expo-env.d.ts",
+      ".env.worktree",
+      "pkg/mod.pyc",
+      "sub/.DS_Store",
+      "handoff-2026-12-11.md",
+      "report.md",
+    ]),
+    [],
+  );
+  assert.deepEqual(filterIgnoredWork([".claude/"]), [".claude/"]);
+  assert.deepEqual(
+    filterIgnoredWork([
+      "library/",
+      ".agent-project/",
+      "docs/report.md",
+      "report.md/",
+      "apps/web/build",
+      "dist",
+      ".pi/notes.md",
+      ".yarn/patches/fix.patch",
+      ".claude/worktrees/",
+      ".claude/plans/design.md",
+      ".claude/skills/custom/SKILL.md",
+      ".claude/routines/custom.md",
+    ]),
+    [
+      "library/",
+      ".agent-project/",
+      "docs/report.md",
+      "report.md/",
+      "apps/web/build",
+      "dist",
+      ".pi/notes.md",
+      ".yarn/patches/fix.patch",
+      ".claude/worktrees/",
+      ".claude/plans/design.md",
+      ".claude/skills/custom/SKILL.md",
+      ".claude/routines/custom.md",
+    ],
+  );
+  assert.deepEqual(worktreeVerdict(ws({ ahead: 0 }), [], null, null, ["library/"]), {
+    clean: false,
+    kind: "dirty",
+    why: "ignored work in 1 path(s): library/",
+  });
+  assert.deepEqual(worktreeVerdict(ws({ ahead: 0 }), [], null, null, ["a", "b", "c", "d", "e", "f", "g"]), {
+    clean: false,
+    kind: "dirty",
+    why: "ignored work in 7 path(s): a, b, c, d, e (+2 more)",
+  });
+  assert.deepEqual(worktreeVerdict(ws({ ahead: 0 }), [], null, null, ["library/a\nb.txt"]), {
+    clean: false,
+    kind: "dirty",
+    why: "ignored work in 1 path(s): library/a\\nb.txt",
+  });
+  assert.deepEqual(worktreeVerdict(ws({ ahead: 0 }), [], null, null, null, "git failed"), {
+    clean: false,
+    kind: "unread",
+    why: "its ignored files couldn't be read (git failed)",
+  });
+});
+
+// A real git repo (and linked worktree) with /library/ in .git/info/exclude must count as dirty when library/ holds files, and clean when only node_modules/ or __pycache__/ are ignored.
+test("listIgnoredWork detects /library/ from .git/info/exclude in repos and linked worktrees, and ignores node_modules/ and __pycache__/", async () => {
+  mkdirSync(SCRATCH, { recursive: true });
+  const root = mkdtempSync(join(SCRATCH, "clean-ignored-"));
+  roots.push(root);
+  const mainRepo = join(root, "main");
+  const wt = join(root, "wt");
+  mkdirSync(mainRepo);
+  execFileSync("git", ["-C", mainRepo, "init", "-q"]);
+  writeFileSync(join(mainRepo, "README.md"), "hi\n");
+  execFileSync("git", ["-C", mainRepo, "add", "README.md"]);
+  execFileSync("git", ["-C", mainRepo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init"]);
+  appendFileSync(join(mainRepo, ".git", "info", "exclude"), "\n/library/\nnode_modules/\n__pycache__/\n*.pyc\n.DS_Store\n.ruff_cache/\n.nx/\n.tsx-render/\n.scratch/\n*.tsbuildinfo\n.yarn/install-state.gz\n.env*\n");
+  mkdirSync(join(mainRepo, "apps", "frontend"), { recursive: true });
+  writeFileSync(join(mainRepo, "apps", "frontend", ".env.local"), "API_URL=http://localhost:3000\n");
+  execFileSync("git", ["-C", mainRepo, "worktree", "add", "-q", "-b", "feat", wt]);
+
+  mkdirSync(join(wt, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(join(wt, "node_modules", "pkg", "index.js"), "");
+  const sharedDeps = join(root, "shared-deps");
+  mkdirSync(sharedDeps, { recursive: true });
+  mkdirSync(join(wt, "apps", "web"), { recursive: true });
+  symlinkSync(sharedDeps, join(wt, "apps", "web", "node_modules"));
+  const wtAlias = join(root, "wt-link");
+  symlinkSync(wt, wtAlias);
+  mkdirSync(join(wt, "pkg", "__pycache__"), { recursive: true });
+  writeFileSync(join(wt, "pkg", "__pycache__", "x.pyc"), "");
+  mkdirSync(join(wt, "apps", "api", ".ruff_cache", "0.14.10"), { recursive: true });
+  writeFileSync(join(wt, "apps", "api", ".ruff_cache", ".gitignore"), "*\n");
+  writeFileSync(join(wt, "apps", "api", ".ruff_cache", "CACHEDIR.TAG"), "Signature");
+  mkdirSync(join(wt, ".nx", "cache"), { recursive: true });
+  writeFileSync(join(wt, ".nx", "cache", "d.json"), "{}");
+  mkdirSync(join(wt, "test", ".tsx-render"), { recursive: true });
+  writeFileSync(join(wt, "test", ".tsx-render", "a.mjs"), "");
+  mkdirSync(join(wt, "test", ".scratch"), { recursive: true });
+  writeFileSync(join(wt, "test", ".scratch", "tmp"), "");
+  mkdirSync(join(wt, ".yarn"), { recursive: true });
+  writeFileSync(join(wt, ".yarn", "install-state.gz"), "gz");
+  writeFileSync(join(wt, "tsconfig.tsbuildinfo"), "{}");
+  writeFileSync(join(wt, ".DS_Store"), "");
+  writeFileSync(join(wt, ".env.worktree"), "PORT=4000\n");
+  mkdirSync(join(wt, "apps", "frontend"), { recursive: true });
+  writeFileSync(join(wt, "apps", "frontend", ".env.local"), "API_URL=http://localhost:3000\n");
+  assert.deepEqual(await listIgnoredWork(wt), []);
+  assert.deepEqual(await listIgnoredWork(wtAlias), [], "identical .env* exemption works through a symlinked worktree path");
+  assert.equal(worktreeVerdict(ws({ ahead: 0 }), [], null, null, await listIgnoredWork(wt)).clean, true);
+
+  // An env file modified in the worktree (or absent from main) is work, and main checkout never exempts itself.
+  writeFileSync(join(wt, "apps", "frontend", ".env.local"), "API_URL=http://localhost:9999\n");
+  assert.deepEqual(await listIgnoredWork(wt), ["apps/frontend/.env.local"]);
+  assert.deepEqual(await listIgnoredWork(mainRepo), ["apps/frontend/.env.local"]);
+  writeFileSync(join(wt, "apps", "frontend", ".env.local"), "API_URL=http://localhost:3000\n");
+
+  mkdirSync(join(wt, "library"), { recursive: true });
+  writeFileSync(join(wt, "library", "packet.txt"), "data");
+  const found = await listIgnoredWork(wt);
+  assert.deepEqual(found, ["library/"]);
+  assert.deepEqual(worktreeVerdict(ws({ ahead: 0 }), [], null, null, found), {
+    clean: false,
+    kind: "dirty",
+    why: "ignored work in 1 path(s): library/",
+  });
+});
+
+// Junk dir names like build/ inside an ignored work dir (library/* or library/.gitignore), plus spaces/newlines and GIT_* hook env overrides, must still be detected as work.
+test("listIgnoredWork keeps work under library/build/x, handles spaces/newlines, and ignores inherited GIT_* env vars", async () => {
+  mkdirSync(SCRATCH, { recursive: true });
+  const root = mkdtempSync(join(SCRATCH, "clean-edge-"));
+  roots.push(root);
+  const other = join(root, "other");
+  mkdirSync(other);
+  execFileSync("git", ["-C", other, "init", "-q"]);
+
+  const repo = join(root, "repo");
+  mkdirSync(join(repo, "library", "build"), { recursive: true });
+  execFileSync("git", ["-C", repo, "init", "-q"]);
+  writeFileSync(join(repo, "library", ".gitkeep"), "");
+  execFileSync("git", ["-C", repo, "add", "-f", "library/.gitkeep"]);
+  execFileSync("git", ["-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init"]);
+  appendFileSync(join(repo, ".git", "info", "exclude"), "\n/library/*\nbuild/\n");
+  writeFileSync(join(repo, "library", "build", "final.txt"), "work");
+  writeFileSync(join(repo, "library", "my notes.txt"), "work");
+  writeFileSync(join(repo, "library", "a\nb.txt"), "work");
+
+  const saved: Record<string, string | undefined> = {};
+  const overrides = {
+    GIT_DIR: join(other, ".git"),
+    GIT_WORK_TREE: other,
+    GIT_INDEX_FILE: join(other, ".git", "index"),
+    GIT_COMMON_DIR: join(other, ".git"),
+    GIT_OBJECT_DIRECTORY: join(other, ".git", "objects"),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: join(other, ".git", "objects"),
+  };
+  for (const [k, v] of Object.entries(overrides)) {
+    saved[k] = process.env[k];
+    process.env[k] = v;
+  }
+  try {
+    const found = await listIgnoredWork(repo);
+    assert.deepEqual(found.sort(), ["library/a\nb.txt", "library/build/", "library/my notes.txt"]);
+    const v = worktreeVerdict(ws({ ahead: 0 }), [], null, null, found);
+    assert.equal(v.clean, false);
+    assert.ok(!v.why.includes("\n"), "newlines in paths are escaped for single-line display");
+    assert.match(v.why, /library\/a\\nb\.txt/);
+    assert.match(v.why, /library\/build\//);
+    assert.match(v.why, /library\/my notes\.txt/);
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+// Blanket .claude/ exclusion would hide nested worktrees and plans, so only known Claude runtime files and verified ephemeral tool state are exempted while .claude/worktrees/, .claude/plans/, and symlinks to regular files named build still block.
+test("listIgnoredWork inspects whole .claude/ dirs, keeps .claude/worktrees/ and .claude/plans/, handles S2 tool artifacts, and keeps build file symlinks", async () => {
+  mkdirSync(SCRATCH, { recursive: true });
+  const root = mkdtempSync(join(SCRATCH, "clean-claude-"));
+  roots.push(root);
+  const repo = join(root, "repo");
+  mkdirSync(repo);
+  execFileSync("git", ["-C", repo, "init", "-q"]);
+  writeFileSync(join(repo, "README.md"), "ok\n");
+  execFileSync("git", ["-C", repo, "add", "README.md"]);
+  execFileSync("git", ["-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init"]);
+  appendFileSync(
+    join(repo, ".git", "info", "exclude"),
+    "\n.claude/\n.idea\ndb/.temp/\ndb/.branches/\n.ministack-slot*\napps/api/.checkpoint-redis/\nbuild\n",
+  );
+
+  // Runtime-only .claude/ plus S2 tool artifacts (including 0-byte .idea and 0-byte .claude guard files) stay clean.
+  mkdirSync(join(repo, ".claude", ".cc-writes"), { recursive: true });
+  mkdirSync(join(repo, ".claude", "routines", ".state"), { recursive: true });
+  writeFileSync(join(repo, ".claude", "CONTEXT.md"), "ctx");
+  writeFileSync(join(repo, ".claude", "context-receipts.log"), "log");
+  writeFileSync(join(repo, ".claude", "commands"), "");
+  writeFileSync(join(repo, ".idea"), "");
+  mkdirSync(join(repo, "db", ".temp"), { recursive: true });
+  writeFileSync(join(repo, "db", ".temp", "cli-latest"), "1");
+  mkdirSync(join(repo, "db", ".branches"), { recursive: true });
+  writeFileSync(join(repo, "db", ".branches", "_current_branch"), "main");
+  mkdirSync(join(repo, ".ministack-slot15"), { recursive: true });
+  writeFileSync(join(repo, ".ministack-slot15", "state.json"), "{}");
+  mkdirSync(join(repo, "apps", "api", ".checkpoint-redis"), { recursive: true });
+  writeFileSync(join(repo, "apps", "api", ".checkpoint-redis", "redis.conf"), "");
+  assert.deepEqual(await listIgnoredWork(repo), []);
+
+  // Uncommitted work under .claude/worktrees/ or .claude/plans/ blocks even when whole .claude/ is ignored.
+  mkdirSync(join(repo, ".claude", "worktrees", "sub"), { recursive: true });
+  writeFileSync(join(repo, ".claude", "worktrees", "sub", "wip.ts"), "export {};\n");
+  assert.deepEqual(await listIgnoredWork(repo), [".claude/"]);
+  rmSync(join(repo, ".claude", "worktrees"), { recursive: true, force: true });
+
+  mkdirSync(join(repo, ".claude", "plans"), { recursive: true });
+  writeFileSync(join(repo, ".claude", "plans", "plan.md"), "# plan\n");
+  assert.deepEqual(await listIgnoredWork(repo), [".claude/"]);
+  rmSync(join(repo, ".claude", "plans"), { recursive: true, force: true });
+
+  // A non-empty .idea file or a symlink named build pointing to a regular file still counts as work.
+  writeFileSync(join(repo, ".idea"), "real note");
+  const targetFile = join(root, "real-file.txt");
+  writeFileSync(targetFile, "important");
+  symlinkSync(targetFile, join(repo, "build"));
+  assert.deepEqual((await listIgnoredWork(repo)).sort(), [".idea", "build"]);
 });

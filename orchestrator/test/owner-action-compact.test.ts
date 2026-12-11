@@ -24,7 +24,7 @@ const action = (id: string, extra: Partial<OwnerAction> = {}) => ({
 }) as OwnerAction;
 const three = [action("a"), action("b"), action("c", { action: { kind: "link", url: "https://example.com/" } } as Partial<OwnerAction>)];
 const otherAsks = (actions: OwnerAction[], phone = true) => renderToStaticMarkup(h(MoveProjects, {
-  phone, projects: [], reviews: [], now: 10, cos: "CoS", after() {}, openProject() {}, picked: null, onPick() {}, scopeChildren: new Map(), onScope() {}, roster: [],
+  phone, projects: [], reviews: [], now: 10, cos: "CoS", after() {}, openProject() {}, picked: null, onPick() {}, roster: [],
   queue: ownerQueue({ cards: [], actions, deferred: [], triaging: [], interactions: [], presets: [], badge: actions.length } as unknown as NeedsYou),
 } as never));
 
@@ -71,7 +71,7 @@ test("Other asks draws its actions in Needs a word on both phone and desktop", (
     assert.doesNotMatch(html, /My actions/, `${label}: no repeated heading`);
     assert.match(html, /data-rail-needs=""/, `${label}: renders Needs a word`);
     assert.match(html, /data-needs-group="__none__"[^>]*data-open="true"/, `${label}: nests ungrouped actions under No project`);
-    assert.match(html, /data-needs-urgency="overdue"[^>]*>3 overdue</, `${label}: No project header carries overdue urgency badge`);
+    assert.match(html, /data-needs-urgency="overdue"[^>]*>(?:<span>)?3 overdue</, `${label}: No project header carries overdue urgency badge`);
     for (const a of three.slice(0, 2)) assert.ok(html.includes(`data-ask-item="${a.id}"`), `${label}: renders top ungrouped actions`);
     assert.match(html, /Show 1 more/, `${label}: caps initial group items with Show more`);
   }

@@ -32,7 +32,6 @@ export type ProjectBrief = {
   goal: string;
   constraints: string[];
   priority: Priority;
-  /** scoping: the owner settles its scope with its lead first, in the Scope tab (1.11.0). */
   mode: ProjectMode;
 };
 
@@ -50,6 +49,7 @@ export type NewProjectPorts = {
   now: number;
   /** Who files it, on the board notice. */
   by: string;
+  autocompactPct?: number;
   /** Where a warning goes (bb's log); console.warn when not given. */
   log?: (message: string) => void;
 };
@@ -146,14 +146,19 @@ export function projectRecordJson(b: ProjectBrief, folder: string, nowIso: strin
  */
 export const AUTOCOMPACT_PCT = "50";
 
+export function autocompactPctValue(pct?: number): string {
+  return typeof pct === "number" && Number.isFinite(pct) && pct >= 1 && pct <= 100 ? String(Math.round(pct)) : AUTOCOMPACT_PCT;
+}
+
 /**
  * Set env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE in <folder>/.claude/settings.local.json, keeping every other key (permissions
  * included). A file that isn't a JSON object (or whose env isn't one) is left as it is, with one warning. The write is
  * atomic: a temporary file beside it, renamed over it, with the file's mode (0600 when new). It never throws: any
  * failure is one warning, and the project is created all the same.
  */
-export function writeAutocompactSetting(folder: string, warn: (message: string) => void): void {
+export function writeAutocompactSetting(folder: string, warn: (message: string) => void, pct?: number): void {
   const file = join(folder, ".claude", "settings.local.json");
+  const value = autocompactPctValue(pct);
   // Best effort: nothing here (a read, a write, a chmod, a rename, the cleanup, the warning itself) may fail the project.
   const say = (m: string) => {
     try {
@@ -181,7 +186,7 @@ export function writeAutocompactSetting(folder: string, warn: (message: string) 
       settings = parsed;
       mode = statSync(file).mode & 0o7777;
     }
-    settings.env = { ...((settings.env as Record<string, unknown> | undefined) ?? {}), CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: AUTOCOMPACT_PCT };
+    settings.env = { ...((settings.env as Record<string, unknown> | undefined) ?? {}), CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: value };
     mkdirSync(dirname(file), { recursive: true });
     writeFileSync(tmp, `${JSON.stringify(settings, null, 2)}\n`, { mode });
     chmodSync(tmp, mode); // writeFileSync's mode is masked by the umask
@@ -222,7 +227,7 @@ export function newProject(p: NewProjectPorts, raw: ProjectBriefIn): { slug: str
     writeFileSync(join(tmp, "PROJECT.md"), md);
     writeFileSync(join(tmp, p.record), projectRecordJson(b, folder, new Date(p.now).toISOString()));
     for (const d of ["library", "memory", "scratch"]) mkdirSync(join(tmp, d));
-    writeAutocompactSetting(tmp, p.log ?? console.warn);
+    writeAutocompactSetting(tmp, p.log ?? console.warn, p.autocompactPct);
     if (existsSync(folder)) throw new EngineError("conflict", `${folder} already exists`); // rename would take an empty one
     renameSync(tmp, folder);
   } catch (e) {
@@ -230,6 +235,6 @@ export function newProject(p: NewProjectPorts, raw: ProjectBriefIn): { slug: str
     throw e;
   }
   const files = [join(folder, "PROJECT.md"), join(folder, p.record)];
-  p.engine.createProject(b.slug, b.priority, p.by, `${p.by} created project ${b.slug}`, `${b.title}. Repo ${b.repo}${b.base ? ` (base ${b.base})` : ""}, priority ${b.priority}${b.mode === "scoping" ? ", in scoping mode (the Scope tab)" : ""}. Folder ${folder}. No lead yet: orch_start_lead starts it.`, b.mode);
+  p.engine.createProject(b.slug, b.priority, p.by, `${p.by} created project ${b.slug}`, `${b.title}. Repo ${b.repo}${b.base ? ` (base ${b.base})` : ""}, priority ${b.priority}${b.mode === "scoping" ? ", in scoping mode" : ""}. Folder ${folder}. No lead yet: orch_start_lead starts it.`, b.mode);
   return { slug: b.slug, folder, files, priority: b.priority, mode: b.mode };
 }

@@ -1,16 +1,4 @@
-// The owner's scoping switches in the Projects view (1.13.0): direct actions with no card and no model step. Why each
-// rule matters:
-// - Start/End scoping from the UI must be orch_project_mode's own path: if it were a second copy, the lead could miss its
-//   notice, the CoS its copy, the timeline its event, or open cards could stay stranded in the Scope pane when it ends;
-// - a thread the owner switches to scoping must route like one orch_spawn_thread started with scope_task: the cards its
-//   lead forwards from it go to the Scope tab under the task, or the owner gets its questions on Needs you as build work;
-// - "Stop scoping" must give the normal route back and keep the task open (the lead plans it), or the owner loses a task
-//   they never dropped, or keeps getting a thread's questions in the Scope tab;
-// - the thread must hear it at the switch: it is told to investigate read-only, and that it no longer scopes once stopped,
-//   or it goes on building (or stays read-only) against what the owner just set; the lead must hear which thread plans
-//   which task, and the CoS gets a copy;
-// - the owner's latest pick plans the task, even when another thread was started for it later, or the planner line would
-//   name a thread the owner did not pick.
+// Scoping mode switches and scoping-thread transitions.
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
@@ -133,21 +121,20 @@ test("Start and End scoping from the Projects view do what orch_project_mode doe
     assert.deepEqual(h.board(slug).map((b) => b.title), [`${slug}: scoping`], `${slug}: the board's notice`);
     const notice = h.items(`lead:${slug}`, "notice");
     assert.equal(notice.length, 1, `${slug}'s lead is told`);
-    assert.match(notice[0]!.body, new RegExp(`put ${slug} in scoping mode\\. Work its scope out with .+ directly: your cards and deliverables go only to .+'s Scope pane`));
+    assert.match(notice[0]!.body, new RegExp(`put ${slug} in scoping mode\\. Work its scope out with .+ directly: your cards and deliverables go only to the project's card in Projects`));
   }
   assert.equal(h.items("lead:otter", "notice")[0]!.sender, "person", "the owner made otter's change");
   assert.equal(h.items("lead:kite", "notice")[0]!.sender, "cos");
   const copies = h.items("cos", "copy").filter((c) => / to scoping\. /.test(c.body));
   assert.deepEqual(copies.map((c) => c.body.match(/set (\w+) to scoping/)?.[1]), ["otter"], "the CoS gets a copy of the owner's change, not of its own");
 
-  // a card each lead files now waits in the Scope pane; ending scoping moves both to the normal route alike
   const co = h.pre.ask(h.lead, q);
   const ck = h.pre.ask(h.pre.agentByAddress("lead:kite")!, q);
-  for (const d of [co, ck]) assert.equal(h.pre.decision(d.id)!.orchestrator.scope, true, "in the Scope pane while scoping");
+  for (const d of [co, ck]) assert.equal(h.pre.decision(d.id)!.orchestrator.scope, true, "marked scoping while project scopes");
   assert.equal((await h.post(WRITES.projectMode, { slug: "otter", mode: "active" })).ok, true);
   assert.match(await h.tool("orch_project_mode", { slug: "kite", mode: "active" }, "T-cos"), /kite is active now/);
   const [o, k] = [h.pre.decision(co.id)!, h.pre.decision(ck.id)!];
-  assert.equal(o.orchestrator.scope, false, "otter's card left the Scope pane");
+  assert.equal(o.orchestrator.scope, false, "otter's card left scoping");
   assert.deepEqual([o.state, o.orchestrator.at_level, o.orchestrator.scope], [k.state, k.orchestrator.at_level, k.orchestrator.scope], "the owner's End scoping moved its card exactly as the tool did");
   for (const slug of ["otter", "kite"]) {
     assert.deepEqual(h.events(slug, "mode").map((e) => e.value), ["scoping", "active"]);
@@ -159,7 +146,7 @@ test("Start and End scoping from the Projects view do what orch_project_mode doe
   assert.equal(h.items("lead:otter").length, before);
 });
 
-test("Scope this thread… with a new task: the thread is told to investigate read-only, the lead hears who plans it, and its forwarded card goes to the Scope tab under the task", async () => {
+test("Scope this thread… with a new task: the thread is told to investigate read-only, the lead hears who plans it, and its forwarded card goes to the project's card under the task", async () => {
   const h = await host();
   const out = await h.post(WRITES.scopeThread, scopeThreadBody.parse({ threadId: "T-scout", name: "Ranking signals" }));
   assert.equal(out.ok, true, out.error?.message);
@@ -180,19 +167,17 @@ test("Scope this thread… with a new task: the thread is told to investigate re
   const row = ((await h.pre.projectHistory("otter", new Map())) as { rows: { address: string; marks: { label: string }[] }[] }).rows.find((r) => r.address === h.scout.address)!;
   assert.ok(row.marks.some((m) => m.label === "scoping thread: Ranking signals"), "drawn on the thread's timeline row");
 
-  // the reads the page draws: the card's chip and the Scope tab's planner line
   assert.deepEqual((await h.agents()).find((a) => a.threadId === "T-scout")!.scopeTask, { id, name: "Ranking signals" });
   assert.equal((await h.agents()).find((a) => a.threadId === "T-stray")!.scopeTask, null);
   assert.equal((await h.scope()).projects.find((p) => p.slug === "otter")!.tasks![0]!.planner?.address, h.scout.address);
 
-  // its question, forwarded by the lead, lands under the task: not with the CoS
   const d = h.pre.ask(h.scout, q);
   assert.match(h.items("lead:otter", "decision.new").find((i) => i.ref === d.id)!.body, /scoping thread for task "Ranking signals"/);
-  assert.match(await h.tool("orch_forward", { id: d.id }, "T-lo"), /Scope pane/);
+  assert.match(await h.tool("orch_forward", { id: d.id }, "T-lo"), /project's card in Projects/);
   const f = h.pre.decision(d.id)!;
   assert.deepEqual([f.orchestrator.scope, f.orchestrator.scope_task], [true, id]);
   assert.ok(!h.items("cos", "decision.new").some((i) => i.ref === d.id), "not triaged");
-  assert.ok((await h.scope()).projects.find((p) => p.slug === "otter")!.cards.some((c) => c.id === d.id && c.scopeTask === id), "in the Scope tab, under the task");
+  assert.ok((await h.scope()).projects.find((p) => p.slug === "otter")!.cards.some((c) => c.id === d.id && c.scopeTask === id), "in scope view under the task");
 });
 
 test("Stop scoping gives the normal route back: the task stays open, the lead plans it, and the thread hears it no longer scopes", async () => {

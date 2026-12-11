@@ -276,9 +276,8 @@ const settle = async (ms = 20) => {
   for (let i = 0; i < 4; i++) await new Promise((r) => setTimeout(r, ms / 4));
 };
 
-const { BoardSince } = await importTsx<typeof import("../app/board-since.tsx")>("app/board-since.tsx");
-const { useWorkBoard } = await importTsx<typeof import("../app/work-board.tsx")>("app/work-board.tsx");
-const { HolderModel } = await importTsx<typeof import("../app/project-detail.tsx")>("app/project-detail.tsx");
+const { ProjectPins } = await importTsx<typeof import("../app/pins.tsx")>("app/pins.tsx");
+const { PathwaysSection } = await importTsx<typeof import("../app/pathways.tsx")>("app/pathways.tsx");
 const { DeliverableIndexProvider } = await importTsx<typeof import("../app/deliverable-prefetch.tsx")>("app/deliverable-prefetch.tsx");
 const { CosReplies } = await importTsx<typeof import("../app/cos-replies.tsx")>("app/cos-replies.tsx");
 const { useDetailQuery } = await import("../app/detail-query.ts");
@@ -293,41 +292,42 @@ function resetEnv(hidden: boolean) {
   activeClient = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 50 } } });
 }
 
-test("mounting the board and its Since strip in a hidden window requests neither detail, and focusing requests each once", async (t) => {
+const pinsProps = { slug: "demo", now: 1, busy: false, pinning: false, setPinning() {} };
+
+test("mounting ProjectPins and PathwaysSection in a hidden window requests neither detail, and focusing requests each once", async (t) => {
   resetEnv(true);
-  const m1 = mount(() => useWorkBoard());
-  const m2 = mount(() => BoardSince({ project: null }));
+  const m1 = mount(() => ProjectPins(pinsProps));
+  const m2 = mount(() => PathwaysSection({ slug: "demo" }));
   t.after(() => { m1.unmount(); m2.unmount(); });
   await settle();
-  assert.deepEqual(requests, [], "hidden mount must request neither workBoard nor boardSince");
+  assert.deepEqual(requests, [], "hidden mount must request neither projectBook nor pathways");
 
   setHidden(false);
   await settle();
-  assert.deepEqual([...requests].sort(), ["boardSince", "workBoard"], "focus triggers one read each");
+  assert.deepEqual([...requests].sort(), ["pathways", "projectBook"], "focus triggers one read each");
   m1.unmount();
   m2.unmount();
 
   resetEnv(false);
-  const v1 = mount(() => useWorkBoard());
-  const v2 = mount(() => BoardSince({ project: null }));
+  const v1 = mount(() => ProjectPins(pinsProps));
+  const v2 = mount(() => PathwaysSection({ slug: "demo" }));
   t.after(() => { v1.unmount(); v2.unmount(); });
   await settle();
-  assert.deepEqual([...requests].sort(), ["boardSince", "workBoard"], "visible mount must request both");
+  assert.deepEqual([...requests].sort(), ["pathways", "projectBook"], "visible mount must request both");
 });
 
-test("visible work board, Since strip, and holder model refetch on reconnect", async (t) => {
+test("visible ProjectPins and PathwaysSection refetch on reconnect", async (t) => {
   resetEnv(false);
-  const m1 = mount(() => useWorkBoard());
-  const m2 = mount(() => BoardSince({ project: null }));
-  const m3 = mount(() => HolderModel({ threadId: "T-1" }));
-  t.after(() => { m1.unmount(); m2.unmount(); m3.unmount(); });
+  const m1 = mount(() => ProjectPins(pinsProps));
+  const m2 = mount(() => PathwaysSection({ slug: "demo" }));
+  t.after(() => { m1.unmount(); m2.unmount(); });
   await settle();
-  assert.deepEqual([...requests].sort(), ["agentDetail", "boardSince", "workBoard"]);
+  assert.deepEqual([...requests].sort(), ["pathways", "projectBook"]);
 
   requests.length = 0;
   await activeClient.invalidateQueries();
   await settle();
-  assert.deepEqual([...requests].sort(), ["agentDetail", "boardSince", "workBoard"], "active visible queries must refetch on reconnect");
+  assert.deepEqual([...requests].sort(), ["pathways", "projectBook"], "active visible queries must refetch on reconnect");
 });
 
 test("deliverable index with a change notice held while hidden refreshes once on focus", async (t) => {
@@ -395,7 +395,7 @@ test("every detail view routes RPC queries through useDetailQuery", () => {
   const files: string[] = [];
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
-      if (entry === "node_modules" || entry === "dist" || entry === "test") continue;
+      if (entry === "node_modules" || entry === "dist" || entry === "test" || entry === ".scratch-test") continue;
       const full = join(dir, entry);
       if (statSync(full).isDirectory()) walk(full);
       else if (entry.endsWith(".ts") || entry.endsWith(".tsx")) files.push(full);

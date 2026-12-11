@@ -121,7 +121,7 @@ test("projectCallout returns at most one callout with blocker priority over asks
   assert.equal(projectCallout(makeProject(), [], NOW), null);
 });
 
-test("partitionProjects and offClockActions classify active, scoping and off-the-clock projects", () => {
+test("partitionProjects and offClockActions keep scoping projects in active and classify off-the-clock projects", () => {
   const active = makeProject({ slug: "fjord-mobile" });
   const scoping = makeProject({ slug: "harbor-docs", mode: "scoping" });
   const held = makeProject({ slug: "held-app", heldAt: NOW - 1000 });
@@ -129,8 +129,7 @@ test("partitionProjects and offClockActions classify active, scoping and off-the
   const archived = makeProject({ slug: "old-app", archivedAt: NOW - 5000, lead: null });
 
   const parts = partitionProjects([active, scoping, held, noLead, archived], new Map());
-  assert.deepEqual(parts.active.map((p) => p.slug), ["fjord-mobile"]);
-  assert.deepEqual(parts.scoping.map((p) => p.slug), ["harbor-docs"]);
+  assert.deepEqual(parts.active.map((p) => p.slug), ["fjord-mobile", "harbor-docs"]);
   assert.deepEqual(parts.offClock.map((p) => p.slug), ["held-app", "stopped-app", "old-app"]);
 
   const actions = offClockActions(parts.offClock);
@@ -261,23 +260,21 @@ test("DockedSheet renders an opened action fully expanded with no collapse toggl
   assert.match(listHtml, /aria-expanded="false"/, "list row still starts collapsed");
 });
 
-test("ProjectExpandBody opens planner-less scoping tasks when scopes/onScope are passed", async () => {
+test("ProjectExpandBody uses scopeOpenedAt when deriving scoping task workstreams", async () => {
   const { ProjectExpandBody } = await importTsx<typeof import("../app/project-expand.tsx")>("app/project-expand.tsx");
   const p = makeProject({
     tasks: [{ id: "st-scope-1", name: "Latency percentiles", planner: null }],
   });
-  const scopes = [{ entry: { key: "fjord-mobile/st-scope-1", slug: "fjord-mobile", task: { id: "st-scope-1", name: "Latency percentiles", openedAt: NOW - 2 * 3_600_000 } }, waiting: 0 }];
   const html = renderToStaticMarkup(h(ProjectExpandBody as never, {
     project: p,
     items: [],
     now: NOW,
     cos: "CoS",
-    scopes,
-    onScope() {},
+    scopeOpenedAt: new Map([["st-scope-1", NOW - 2 * 3_600_000]]),
     after() {},
   }));
-  assert.match(html, /<button[^>]*data-workstream="scope:st-scope-1"/, "planner-less scoping task is an interactive button in ProjectExpandBody");
-  assert.match(html, /scope open 2h/, "ProjectExpandBody uses scopes openedAt when deriving workstreams");
+  assert.match(html, /data-workstream="scope:st-scope-1"/, "scoping task workstream renders in ProjectExpandBody");
+  assert.match(html, /scope open 2h/, "ProjectExpandBody uses scopeOpenedAt when deriving workstreams");
 });
 
 test("railAskPolicy enforces one-click for simple asks/actions and sheet-first for merge, plan and proof", () => {
@@ -339,8 +336,7 @@ test("railAskPolicy enforces one-click for simple asks/actions and sheet-first f
   assert.equal(isWideRail(561), false);
 });
 
-test("deriveAlsoInMotion and deriveToday use existing scoping, watchers, rows, decisions and deliverables", () => {
-  const scoping = makeProject({ slug: "harbor-docs", mode: "scoping", tasks: [{ id: "t1", name: "Scope docs", planner: null }] });
+test("deriveAlsoInMotion and deriveToday use watchers, rows, decisions and deliverables without duplicating scoping projects", () => {
   const board: Board = {
     rows: [{ id: "r1", kind: "direct", from: "lead:kite-app", project: "kite-app", title: "acked your direct message", body: "", ref: null, at: NOW - 120_000 }],
     dead: [],
@@ -357,8 +353,7 @@ test("deriveAlsoInMotion and deriveToday use existing scoping, watchers, rows, d
     { id: "del-ok", project: "mesa-web", lead: "lead:mesa-web", leadMon: null, title: "mesa-web deliverable", summary: "", state: "approved", rev: 1, createdAt: NOW - 900_000, updatedAt: NOW - 60_000, revisions: [], feedback: [], withdrawn: null, next: null },
   ];
 
-  const motion = deriveAlsoInMotion({ scoping: [scoping], watchers: board.watchers });
-  assert.ok(motion.some((m) => m.kind === "scoping" && m.slug === "harbor-docs"));
+  const motion = deriveAlsoInMotion({ watchers: board.watchers });
   assert.ok(motion.some((m) => m.kind === "wait" && /#105/.test(m.title)));
   assert.ok(motion.some((m) => m.kind === "job" && m.title === "PR checks poll"));
 
@@ -419,14 +414,16 @@ test("desktop right rail lists every Needs-you kind with recommendations, arming
     assert.ok(html.includes(`data-ask-item="${id}"`), `rail lists ${id} nested inside its project group`);
   }
   assert.match(html, /data-needs-group="fjord-mobile"[^>]*data-open="true"/, "top urgent group starts open");
-  assert.match(html, /data-needs-urgency="merge"[^>]*>1 merge</, "merge urgency renders as a badge in the group header");
+  assert.match(html, /data-needs-urgency="merge"[^>]*>(?:<span>)?1 merge</, "merge urgency renders as a badge in the group header");
   assert.match(html, /data-needs-group="pine-api"/, "other projects appear as collapsed group headers");
   assert.match(html, /Show 2 more/, "caps open group at 2 items with Show more");
   assert.match(html, /Rec: Go/);
   assert.match(html, /data-open-sheet="d-m"/, "merge card opens sheet first");
   assert.match(html, /data-open-sheet="d-p"/, "plan card opens sheet first");
   assert.match(html, /data-rail-motion=""/);
-  assert.match(html, /data-motion-item="harbor-docs"/);
+  assert.doesNotMatch(html, /data-motion-item="harbor-docs"/, "scoping projects render as project cards, not in Also in motion");
+  assert.match(html, /data-project-item="harbor-docs"/, "scoping project renders as a normal project card");
+  assert.match(html, /data-project-scoping="harbor-docs"/, "scoping project carries the Scoping badge");
   assert.match(html, /data-rail-today=""/);
 
   const simpleNeeds = { ...needs, cards: [needs.cards[0]!], interactions: [], actions: [] };

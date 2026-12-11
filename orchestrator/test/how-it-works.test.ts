@@ -51,10 +51,10 @@ test("all five starter prompts copy the complete project brief in plain text", a
 test("bottom nav keeps the guide reachable even if it is named in hiddenTabs", () => {
   assert.deepEqual(LINKED_ONLY, [HOW_IT_WORKS.id, "more"]);
   for (const hidden of [[], [HOW_IT_WORKS.id], [HOW_IT_WORKS.label.toLowerCase()]]) {
-    const inactive = shownTabs(views, new Set(hidden), 0, new Set(["home"]));
+    const inactive = shownTabs(views, new Set(hidden), new Set(["home"]));
     assert.deepEqual(inactive.map((view) => view.id), ["home"]);
     assert.ok(navOf(inactive, new Set()).bottom.includes(HOW_IT_WORKS));
-    const opened = shownTabs(views, new Set(hidden), 0, new Set([HOW_IT_WORKS.id]));
+    const opened = shownTabs(views, new Set(hidden), new Set([HOW_IT_WORKS.id]));
     assert.deepEqual(opened, views);
   }
 });

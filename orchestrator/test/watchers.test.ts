@@ -12,8 +12,12 @@ import { z } from "zod";
 import plugin from "../server.ts";
 import { Engine, type DeliverResult } from "../core/engine.ts";
 import { WRITES, type Board } from "../contract.ts";
-import { JOBS, jobRefusal, jobsView, settingCommand, watchText, type JobSettings } from "../core/watchers.ts";
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { JOBS, jobRefusal, jobsView, readingTime, settingCommand, watchText, type JobSettings } from "../core/watchers.ts";
 import { parseWaitReading } from "../core/open-prs.ts";
+import { cleanTsx, importTsx, stubSdkApp } from "./tsx-render.ts";
+import * as sdkApp from "./sdk-app-stub.ts";
 
 const SCRATCH = join(import.meta.dirname, "..", ".scratch-test");
 mkdirSync(SCRATCH, { recursive: true });
@@ -87,8 +91,9 @@ async function server() {
     return (await (await routes.get(path)!(c)).json()) as { ok: boolean; result?: string; error?: { kind: string; message: string } };
   };
   const board = () => rpc.board!(null) as Board;
+  const projectAgents = () => rpc.projectAgents!(null) as Promise<{ address: string; pr: { url: string | null; state: string | null } | null }[]>;
   const toolsOf = (threadId: string) => configure({ thread: { id: threadId }, pluginMetadata: {}, origin: { pluginId: "other" }, project: { name: "p" }, environment: { path: root } }).tools;
-  return { engine, db, tools, call, click, board, settingWrites, values: () => values, toolsOf };
+  return { engine, db, tools, call, click, board, projectAgents, settingWrites, values: () => values, toolsOf };
 }
 
 /** Agents and one open wait: lead:alpha's ack of the CoS's message, bound to PR until approved. */
@@ -253,4 +258,68 @@ test("the Board read lists each open wait with whose it is, its PR, condition, a
   });
   assert.deepEqual(w.conditions, ["approved", "green", "ready", "merged"]);
   assert.ok(w.jobs.some((j) => j.id === "pr-watch" && j.setting === "prPollMinutes"));
+});
+
+test("Watchers reading distinguishes gh read time from bb last-change time via watchList, watchText, UI and projectAgents", async () => {
+  const s = await withWait();
+  const baseNow = Date.now();
+  s.engine.setEnvironment("T-w1", "env-w1");
+  s.engine.prSeen(s.worker, "env-w1", {
+    outcome: "available",
+    pullRequest: { url: PR2, number: 8, state: "open", checks: { state: "pending" }, review: { state: "review_required" } },
+  });
+  s.engine.watchAdd(s.cos, { to: "lead:beta", pr: PR2, when: "approved", note: "check it" });
+  s.engine.waitPrSeen(
+    parseWaitReading({
+      url: "https://github.com/Acme-Co/Widgets/pull/7",
+      number: 7,
+      state: "OPEN",
+      isDraft: false,
+      reviewDecision: "REVIEW_REQUIRED",
+      statusCheckRollup: [{ __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS" }],
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "BLOCKED",
+    }),
+  );
+  s.db.prepare(`UPDATE pr_readings SET seen_at = ?, read_at = ?`).run(baseNow - 3 * 3_600_000, baseNow - 120_000);
+  s.db.prepare(`UPDATE prs SET seen_at = ? WHERE url = ?`).run(baseNow - 3 * 3_600_000, PR2);
+
+  const waits = s.engine.watchList();
+  const ghWait = waits.find((w) => w.prUrl === PR)!;
+  const bbWait = waits.find((w) => w.prUrl === PR2)!;
+  assert.equal(ghWait.reading?.source, "gh");
+  assert.equal(ghWait.reading?.readAt, baseNow - 120_000);
+  assert.equal(bbWait.reading?.source, "bb");
+  assert.equal(bbWait.reading?.readAt, null);
+
+  assert.equal(readingTime(ghWait.reading!, baseNow), "last read 2 min ago via gh");
+  assert.equal(readingTime(bbWait.reading!, baseNow), "bb last changed 3 h ago");
+
+  const text = watchText([ghWait, bbWait], [], baseNow);
+  assert.match(text, new RegExp(`${ghWait.id} .* last read 2 min ago via gh: open, checks passing`));
+  assert.match(text, new RegExp(`${bbWait.id} .* bb last changed 3 h ago: open, checks pending`));
+  assert.doesNotMatch(text, new RegExp(`${bbWait.id} .* last read`));
+
+  stubSdkApp("test/sdk-app-stub.ts");
+  Object.assign(globalThis, { __bbPluginRuntime: { pluginSdkApp: sdkApp } });
+  const { WatchersSection } = await importTsx<typeof import("../app/watchers.tsx")>("app/watchers.tsx");
+  const realNow = Date.now;
+  Date.now = () => baseNow;
+  let html = "";
+  try {
+    html = renderToStaticMarkup(h(WatchersSection, { w: { waits: [ghWait, bbWait], jobs: [], conditions: ["approved"] }, agents: [], busy: false, refetchAll: () => {} }));
+  } finally {
+    Date.now = realNow;
+    cleanTsx();
+  }
+  assert.match(html, /last read 2 min ago via gh/);
+  assert.match(html, /bb last changed 3 h ago/);
+  assert.doesNotMatch(html, /bb's reading/);
+
+  const ret = s.engine.register("T-w2", "thread", "alpha", "T-alpha");
+  s.engine.setEnvironment("T-w2", "env-w2");
+  s.engine.prSeen(ret, "env-w2", { outcome: "available", pullRequest: { url: PR2, number: 8, state: "merged" } });
+  s.engine.retire("T-w2");
+  const lanes = await s.projectAgents();
+  assert.equal(lanes.find((a) => a.address === "thread:alpha:1")?.pr?.state, "merged");
 });

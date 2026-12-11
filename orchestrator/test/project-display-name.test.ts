@@ -6,7 +6,7 @@ import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { readProjectName } from "../core/memory.ts";
 import { DEFAULT_IDENTITY, IdentityContext, projectDisplayName } from "../app/identity.ts";
-import { deriveAlsoInMotion, offClockActions, tellLeadItems } from "../app/projects-model.ts";
+import { offClockActions, tellLeadItems } from "../app/projects-model.ts";
 import { buildNeedsYouGroups } from "../app/needs-you-groups.ts";
 import { cleanTsx, importTsx, stubSdkApp } from "./tsx-render.ts";
 
@@ -16,7 +16,7 @@ const sdkApp = await import("./sdk-app-stub.ts");
 Object.assign(globalThis, { __bbPluginRuntime: { pluginSdkApp: sdkApp } });
 
 const { DesktopProjects } = await importTsx<typeof import("../app/desktop-projects.tsx")>("app/desktop-projects.tsx");
-const { DockedSheet } = await importTsx<typeof import("../app/projects-rail.tsx")>("app/projects-rail.tsx");
+const { DockedSheet, RailAskRow } = await importTsx<typeof import("../app/projects-rail.tsx")>("app/projects-rail.tsx");
 const { DeliverableCard } = await importTsx<typeof import("../app/deliverables.tsx")>("app/deliverables.tsx");
 const { PhoneStep } = await importTsx<typeof import("../app/phone-steps.tsx")>("app/phone-steps.tsx");
 const { TooltipProvider } = await importTsx<typeof import("../app/ui/tooltip.tsx")>("app/ui/tooltip.tsx");
@@ -137,8 +137,6 @@ test("display name wins over slug in project cards, Needs a word, scoping, sideb
   const queue = [{ kind: "card" as const, card, project: "aurora-cli", at: now - 60_000, title: card.title, id: card.id }];
   const identity = { ...DEFAULT_IDENTITY, projectNames: { "aurora-cli": "Aurora, Beacon, and Spark", "lunar-mem": "Lunar memory on folders", "old-archive": "Old Archive Project" } };
 
-  const motion = deriveAlsoInMotion({ scoping: [scopingProj as never] });
-  assert.equal(motion[0]?.title, "Lunar memory on folders");
   assert.equal(offClockActions([archivedProj as never])[0]?.name, "Old Archive Project");
   assert.equal(tellLeadItems([named as never, fallbackProj as never], "CoS", "")[0]?.label, "Aurora, Beacon, and Spark");
   assert.equal(tellLeadItems([named as never, fallbackProj as never], "CoS", "")[1]?.label, "bare-slug");
@@ -172,7 +170,7 @@ test("display name wins over slug in project cards, Needs a word, scoping, sideb
   );
   assert.ok(deskHtml.includes("<span>Aurora, Beacon, and Spark</span>"), "active card header uses display name");
   assert.ok(deskHtml.includes("<span>bare-slug</span>"), "unnamed project falls back to slug");
-  assert.ok(deskHtml.includes("Lunar memory on folders"), "scoping item uses display name");
+  assert.ok(deskHtml.includes("<span>Lunar memory on folders</span>"), "scoping project card header uses display name");
   assert.ok(deskHtml.includes("Bring back · Old Archive Project"), "off-clock chip uses display name");
   assert.ok(deskHtml.includes('data-project-item="aurora-cli"'), "internal data attributes keep slug");
 
@@ -215,4 +213,31 @@ test("display name wins over slug in project cards, Needs a word, scoping, sideb
     h(IdentityContext.Provider, { value: identity }, h(PhoneStep, { item: queue[0] as never, presets: [], refetchAll() {}, onBack() {} })),
   );
   assert.ok(phoneHtml.includes("Aurora, Beacon, and Spark"), "phone step header uses display name");
+
+  const armingStub = { isArmed: () => true, check: () => true, mark: () => {} } as never;
+  const namedAskHtml = renderToStaticMarkup(
+    h(
+      IdentityContext.Provider,
+      { value: identity },
+      h(RailAskRow, { item: queue[0] as never, arming: armingStub, now, busy: false, after() {}, onInspect() {} }),
+    ),
+  );
+  assert.ok(
+    namedAskHtml.includes('<span class="p-eyebrow-proj" title="Aurora, Beacon, and Spark">Aurora, Beacon, and Spark</span>'),
+    "RailAskRow eyebrow uses project display name",
+  );
+  assert.ok(!namedAskHtml.includes(">aurora-cli<"), "RailAskRow eyebrow hides internal slug when display name is known");
+
+  const fallbackQueueItem = { ...queue[0]!, project: "bare-slug", card: { ...card, project: "bare-slug" } };
+  const fallbackAskHtml = renderToStaticMarkup(
+    h(
+      IdentityContext.Provider,
+      { value: identity },
+      h(RailAskRow, { item: fallbackQueueItem as never, arming: armingStub, now, busy: false, after() {}, onInspect() {} }),
+    ),
+  );
+  assert.ok(
+    fallbackAskHtml.includes('<span class="p-eyebrow-proj" title="bare-slug">bare-slug</span>'),
+    "RailAskRow eyebrow falls back to slug when display name is missing",
+  );
 });

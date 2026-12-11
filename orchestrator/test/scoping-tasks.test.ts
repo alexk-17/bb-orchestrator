@@ -1,6 +1,6 @@
 // Scoping tasks (1.12.0): part of an active project scoped with the owner while the rest goes the normal way. Why each
 // rule matters:
-// - a card filed into a task reaches the owner only in the Scope pane: if it also reached the CoS's triage or Needs you,
+// - a card filed into a task reaches the owner only on the project's card in Projects: if it also reached the CoS's triage or Needs you,
 //   the owner would get the same question twice, and a standing rule written for build work would answer a scoping
 //   question they never saw;
 // - a card without the task, from the same project, must route exactly as before, or opening a task would quietly pull
@@ -53,7 +53,7 @@ const answer = (s: S, d: Decision, option: string | null, text: string | null = 
 const done = (task: string) => ({ summary: "CSV for finance, JSON for the API; no prod writes.", doc: "/projects/otter/scoping/export.md", task });
 const pane = (s: S, slug: string) => s.e.scopeView().find((p) => p.slug === slug);
 
-test("in an active project, a card filed into its open task waits in the Scope pane only; a card without the task goes the normal way", () => {
+test("in an active project, a card filed into its open task waits in scoping only; a card without the task goes the normal way", () => {
   const s = setup();
   const t = s.e.openTask(s.lead, "Export format");
   assert.match(t.id, /^st-/);
@@ -266,7 +266,7 @@ test("a revision of a task's deliverable comes back under that task while it is 
   assert.equal(items(s, "cos", "copy").filter((c) => c.ref === v.id).length, 1, "the CoS gets a copy");
   s.e.personRequestChanges(v.id, v.rev, "Add the JSON sample");
   const r = s.e.deliver(s.lead, { title: "Export spike", summary: "rev 2", proof, revises: v.id }, { roots: [] });
-  assert.equal(r.scope, true, "back in the Scope pane, not on Deliverables");
+  assert.equal(r.scope, true, "back in scoping, not on Deliverables");
   assert.equal(r.scope_task, t.id);
   assert.deepEqual(s.pushed, []);
 });

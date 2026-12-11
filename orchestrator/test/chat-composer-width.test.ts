@@ -35,5 +35,5 @@ test("the Chat tab is bb's own chat with the CoS, with tracked replies collapsib
   assert.match(chat, /<CosReplies /);
   assert.doesNotMatch(chat, /role="tablist"|data-chat-tab/, "no sub-tabs");
   assert.doesNotMatch(chat, /<CosComposer /, "one input: bb's own");
-  for (const f of ["app.tsx", "app/direct-line.tsx", "app/scope.tsx", "app/projects.tsx", "app/cos-chat.tsx", "app/cos-replies.tsx"]) assert.deepEqual(composerRules(src(f)), [], f);
+  for (const f of ["app.tsx", "app/direct-line.tsx", "app/pathways.tsx", "app/desktop-projects.tsx", "app/cos-chat.tsx", "app/cos-replies.tsx"]) assert.deepEqual(composerRules(src(f)), [], f);
 });

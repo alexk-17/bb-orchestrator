@@ -16,7 +16,7 @@ test("Reviews draws your PRs always, and Team boards and CodeRabbit only when sh
   assert.match(reviews, /\{shown\.has\("multiplayer"\) \? \(\s*<Section id="multiplayer" title="Team boards">\s*\{multiplayer\(\)\}/);
   assert.match(reviews, /\{shown\.has\("coderabbit"\) \? \(\s*<Section id="coderabbit" title="CodeRabbit queue">\s*\{coderabbit\(\)\}/);
   assert.match(app, /case "open-prs":\s*return <ReviewsView shown=\{new Set\(visible\.map\(\(v\) => v\.id\)\)\} multiplayer=\{\(\) => <TeamBoards [^\n]*\} coderabbit=\{\(\) => <ReviewQueueView \/>\} \/>;/, "sections are thunks: an unused one is never mounted, so never read");
-  assert.match(app, /const visible = shownTabs\(VIEWS, new Set\(config\.data\?\.hiddenTabs \?\? \[\]\), scopeWaiting, new Set\(panes\(layout\.root\)\.map\(\(p\) => p\.route\.view\)\), inUse, PLACES\);/);
+  assert.match(app, /const visible = shownTabs\(VIEWS, new Set\(config\.data\?\.hiddenTabs \?\? \[\]\), new Set\(panes\(layout\.root\)\.map\(\(p\) => p\.route\.view\)\), inUse, PLACES\);/);
 });
 
 test("an unused board's way in lives in Settings Add-ons and How it works, and its own page still opens", () => {
@@ -48,7 +48,7 @@ test("Team boards are cards, as in reviews-1440; each opens its board on the Mul
 test("hiddenTabs (the lead's call): a hidden multiplayer or coderabbit keeps its section hidden even once used", () => {
   const views = [{ id: "open-prs", label: "Open PRs" }, { id: "multiplayer", label: "Multiplayer" }, { id: "coderabbit", label: "CodeRabbit" }, { id: "rules", label: "Rules" }];
   const inUse = new Set(["multiplayer", "coderabbit"]);
-  const ids = (hidden: string[]) => shownTabs(views, new Set(hidden), 0, new Set(), inUse, new Set(["open-prs"])).map((v) => v.id);
+  const ids = (hidden: string[]) => shownTabs(views, new Set(hidden), new Set(), inUse, new Set(["open-prs"])).map((v) => v.id);
   assert.deepEqual(ids([]), ["open-prs", "multiplayer", "coderabbit", "rules"], "used: both sections show");
   assert.deepEqual(ids(["multiplayer"]), ["open-prs", "coderabbit", "rules"]);
   assert.deepEqual(ids(["codeRabbit".toLowerCase()]), ["open-prs", "multiplayer", "rules"]);

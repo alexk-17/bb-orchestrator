@@ -168,7 +168,7 @@ test("the compact bar: the field and its actions on one row, the main action bes
   assert.equal(kids(row).length, 2, "two cells: the field, its actions");
   assert.ok(classes(fieldCell!).includes("min-w-0"), "the field's cell never widens the bar past a phone's width");
   assert.equal(kids(fieldCell!)[0]?.tag, "textarea");
-  for (const c of ["flex", "items-center", "gap-1"]) assert.ok(classes(actionsCell!).includes(c), c);
+  for (const c of ["flex", "items-center", "gap-1", "[@media(pointer:coarse)]:[&_button]:min-h-11", "[@media(pointer:coarse)]:[&_button]:min-w-11"]) assert.ok(classes(actionsCell!).includes(c), c);
   assert.deepEqual(kids(actionsCell!).map((e) => e.attrs["data-t"]), ["attach", "send"], "attach, then the main action last");
   assert.ok(fieldRow(b), "the main action sits on the field's row");
   // under it, each across the bar's width, 8 px apart (a column): never in the row, never beside the buttons
@@ -212,6 +212,7 @@ test("every field is a boxed ReplyField, never a controlled textarea, and there 
   // shadcn's Textarea as it is (border, rounding, padding, shadow, its dark fill and focus ring), one 36 px line when
   // empty (1 + 6 + 22 + 6 + 1), growing to about eight lines; 16 px on a phone (no zoom on focus), 15 px from md
   for (const want of ["border", "border-input", "rounded-md", "px-3", "shadow-xs", "[&:is(.dark_*)]:bg-input/30", "focus-visible:ring-[3px]", "field-sizing-content", "resize-none", "min-h-9", "max-h-44", "min-w-0", "py-1.5", "leading-[22px]", "text-base", "md:text-[15px]"]) assert.ok(c.includes(want), want);
+  for (const want of ["[@media(pointer:coarse)]:min-h-11", "[@media(pointer:coarse)]:placeholder-shown:h-11", "[@media(pointer:coarse)]:py-2.5"]) assert.ok(c.includes(want), want);
   // the X-style field's look is gone: no borderless, unfilled, ringless field
   for (const gone of ["border-0", "rounded-none", "shadow-none", "focus-visible:ring-0", "[&:is(.dark_*)]:bg-transparent", "px-0", "min-h-16", "md:text-sm", "py-2"]) assert.ok(!c.includes(gone), gone);
   assert.equal(rc.REPLY_FIELD, undefined, "no borderless look left to pick");
@@ -221,9 +222,9 @@ test("every field is a boxed ReplyField, never a controlled textarea, and there 
   const users = appFiles().filter((f) => /from "\.\/ui\/textarea\.tsx"|<textarea\b/.test(code(src(f))));
   assert.deepEqual(users, ["app/reply-composer.tsx"]);
   const fields = Object.fromEntries(appFiles().map((f) => [f, code(src(f)).match(/<ReplyField\b/g)?.length ?? 0]).filter(([, n]) => n));
-  assert.deepEqual(fields, { "app/alerts.tsx": 1, "app/answer-ui.tsx": 1, "app/deliverables.tsx": 2, "app/direct-line.tsx": 1, "app/owner-reply.tsx": 1, "app/phone-steps.tsx": 2, "app/scope.tsx": 2, "app/tell-lead.tsx": 1 });
+  assert.deepEqual(fields, { "app/alerts.tsx": 1, "app/answer-ui.tsx": 1, "app/deliverables.tsx": 2, "app/direct-line.tsx": 1, "app/owner-reply.tsx": 1, "app/pathways.tsx": 2, "app/phone-steps.tsx": 2, "app/tell-lead.tsx": 1 });
   // a decision option's label is one line on the card it files: the box keeps no newline
-  assert.match(code(src("app/scope.tsx")), /label: event\.target\.value\.replace\(\/\\s\*\\n\\s\*\/g, " "\)/);
+  assert.match(code(src("app/pathways.tsx")), /label: event\.target\.value\.replace\(\/\\s\*\\n\\s\*\/g, " "\)/);
 });
 
 test("CompactBar users share one layout", () => {
@@ -245,7 +246,7 @@ test("CompactBar users share one layout", () => {
   const grids = appFiles().filter((f) => /grid-cols-\[minmax\(0,1fr\)_auto\]|grid-template-columns: minmax\(0, 1fr\) auto/.test(code(src(f))));
   assert.deepEqual(grids, ["app/reply-composer.tsx"]);
   const users = Object.fromEntries(appFiles().map((f) => [f, code(src(f)).match(/<CompactBar\b/g)?.length ?? 0]).filter(([, n]) => n));
-  assert.deepEqual(users, { "app/alerts.tsx": 1, "app/answer-ui.tsx": 1, "app/deliverables.tsx": 1, "app/direct-line.tsx": 1, "app/how-it-works.tsx": 1, "app/owner-reply.tsx": 1, "app/phone-steps.tsx": 1, "app/scope.tsx": 2 });
+  assert.deepEqual(users, { "app/alerts.tsx": 1, "app/answer-ui.tsx": 1, "app/deliverables.tsx": 1, "app/direct-line.tsx": 1, "app/how-it-works.tsx": 1, "app/owner-reply.tsx": 1, "app/pathways.tsx": 2, "app/phone-steps.tsx": 1 });
   // Other is drawn by OtherBox only: the two Needs you cards and a question card use it
   assert.equal(code(src("app/needs-you.tsx")).match(/<OtherBox\b/g)?.length, 2);
   assert.equal(code(src("app/question-card.tsx")).match(/<OtherBox\b/g)?.length, 1);

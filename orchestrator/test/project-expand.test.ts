@@ -20,7 +20,6 @@ const sdkApp = await import("./sdk-app-stub.ts");
 Object.assign(globalThis, { __bbPluginRuntime: { pluginSdkApp: sdkApp } });
 
 const { MoveProjects } = await importTsx<typeof import("../app/move-projects.tsx")>("app/move-projects.tsx");
-const { ProjectDetail } = await importTsx<typeof import("../app/project-detail.tsx")>("app/project-detail.tsx");
 const { formatDeliverablesMetrics, formatOpenPrsMetrics, formatWaitsMetrics, projectExpandCss } = await importTsx<typeof import("../app/project-expand.tsx")>("app/project-expand.tsx");
 const { workstreamCss } = await importTsx<typeof import("../app/workstream-lines.tsx")>("app/workstream-lines.tsx");
 const { ThreadFlow, buildThreadFlow, FLOW_DEFAULT_SHOWN, threadFlowCss } = await importTsx<typeof import("../app/thread-flow.tsx")>("app/thread-flow.tsx");
@@ -581,7 +580,7 @@ test("spawnMeta bounds queries to passed-in agents, picks newest intent per key,
   }
 });
 
-test("stale waits surface in ProjectDetail, searchLoaded, and kit listRow", () => {
+test("stale waits surface in searchLoaded and kit listRow", () => {
   const staleOnlyProject = {
     ...sampleProject,
     prs: [],
@@ -597,20 +596,7 @@ test("stale waits surface in ProjectDetail, searchLoaded, and kit listRow", () =
     },
   };
 
-  // 1) ProjectDetail passes staleWaits through to AllWaits
-  const detailHtml = renderToStaticMarkup(
-    h(ProjectDetail, {
-      project: staleOnlyProject as never,
-      lanes: [],
-      onBack() {},
-      openCard() {},
-      ownerName: "Owner",
-    }),
-  );
-  assert.ok(detailHtml.includes("data-stale-waits"), "ProjectDetail renders folded stale waits");
-  assert.ok(detailHtml.includes("the kite-app lead"), "ProjectDetail shows stale wait recipient");
-
-  // 2) source.ts searchLoaded finds folded stale waits
+  // 1) source.ts searchLoaded finds folded stale waits
   const hits = searchLoaded([staleOnlyProject as never], new Map(), [], "nightly matrix", () => "");
   assert.equal(hits.length, 1, "searchLoaded finds stale wait by label");
   assert.equal(hits[0]?.kind, "wait");
@@ -618,7 +604,7 @@ test("stale waits surface in ProjectDetail, searchLoaded, and kit listRow", () =
   const byWho = searchLoaded([staleOnlyProject as never], new Map(), [], "kite-app", () => "");
   assert.ok(byWho.some((h) => h.kind === "wait" && h.ref === "i-stale-1"), "searchLoaded finds stale wait by recipient");
 
-  // 3) kit.ts listRow counts folded stale waits instead of showing null
+  // 2) kit.ts listRow counts folded stale waits instead of showing null
   const rowSpec = listRow(staleOnlyProject as never, [], NOW, false);
   assert.equal(rowSpec.number?.word, "2 folded waits", "listRow surfaces folded waits when no live waits exist");
 });
@@ -971,12 +957,14 @@ test("Workstreams group rows draw a grey git-graph rail with stage-colored nodes
   assert.ok(html.includes('data-ws-graph="true"'), "workstream group body uses git-graph mode");
   const items = html.match(/data-ws-graph-item="/g) ?? [];
   const lastItems = html.match(/data-ws-graph-last="true"/g) ?? [];
-  const tails = html.match(/class="ws-graph-tail"/g) ?? [];
+  const throughStems = html.match(/data-ws-rail-stem="through"/g) ?? [];
+  const endStems = html.match(/data-ws-rail-stem="end"/g) ?? [];
   const dots = html.match(/class="ws-graph-dot"/g) ?? [];
   assert.ok(items.length >= 2, "renders multiple workstream graph rows");
   assert.equal(dots.length, items.length, "one stage-colored node dot per workstream row");
-  assert.equal(tails.length, items.length - lastItems.length, "rail ends at the last row's node with no tail below it");
-  assert.ok(html.includes('d="M 12 5 C 12 11.5 15 14 23 14"'), "draws curved branch from rail into each row");
+  assert.equal(throughStems.length, items.length - lastItems.length, "non-last rows draw rail stem through full height");
+  assert.equal(endStems.length, lastItems.length, "rail ends at the last row's node with no tail below it");
+  assert.ok(html.includes('data-ws-rail-branch=""'), "draws curved branch from rail into each row");
   assert.doesNotMatch(workstreamCss, /:has\(/, "no :has() in workstreamCss");
 });
 

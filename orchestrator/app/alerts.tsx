@@ -15,6 +15,7 @@ import { ComposerDock } from "./composer-dock.tsx";
 import { useIdentity, useProjectName } from "./identity.ts";
 import { Button } from "./ui/button.tsx";
 import { Btn, EmptyState, ReadState, ago, cx } from "./ui.tsx";
+import { AlertRowsSkeleton } from "./skeletons.tsx";
 import { useCoarsePointer, useTouchPhone } from "./phone.ts";
 import { styleHref } from "./style-href.ts";
 import { VoiceMic } from "../voice/app/voice-mic.tsx";
@@ -313,7 +314,7 @@ function MorePages({ cursor, now, faces, cosTitle, phone, onOpen }: { cursor: st
         Show more
       </Button>
     );
-  if (!page.data) return <p className="m-0 px-4 py-3 text-sm text-muted-foreground">Loading…</p>;
+  if (!page.data) return <AlertRowsSkeleton phone={phone} rows={2} />;
   return (
     <>
       {page.data.posts.map((p) => (

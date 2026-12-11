@@ -15,6 +15,7 @@ import { useRealtime } from "@get-bb/plugin-sdk/app";
 import { assess, INTERVALS, type Entry, type QueueConfig } from "../core/review-queue.ts";
 import { QUEUE_CHANNEL, REVIEW_QUEUE_WRITE, queueContract, type QueueAction, type QueueView } from "../review-queue/contract.ts";
 import { PR_CHIP_TONES, css, tint } from "./palette.ts";
+import { pickLiveHairlineKeys } from "./motion.ts";
 import { useGate, write } from "./store.ts";
 import { Btn, EmptyState, PageError, ReadState, when } from "./ui.tsx";
 import { Alert, AlertDescription, AlertTitle } from "./ui/alert.tsx";
@@ -327,6 +328,10 @@ function Rows({ v, act, now }: { v: QueueView; act: (a: QueueAction) => Promise<
   const [dragged, setDragged] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const urls = v.entries.map((e) => e.url);
+  const liveCiUrls = pickLiveHairlineKeys(
+    v.entries.filter((e) => e.facts?.ci === "pending").map((e) => e.url),
+    false,
+  );
   const move = (from: string, to: number) => {
     const next = urls.filter((u) => u !== from);
     next.splice(to, 0, from);
@@ -340,11 +345,13 @@ function Rows({ v, act, now }: { v: QueueView; act: (a: QueueAction) => Promise<
   };
   return (
     <ItemGroup className="gap-2" data-queue-rows="">
-      {v.entries.map((e, i) => (
+      {v.entries.map((e, i) => {
+        const ciLive = liveCiUrls.has(e.url);
+        return (
         <Item
           key={e.url}
           variant="outline"
-          className={over === e.url ? "bg-muted/50" : undefined}
+          className={over === e.url ? "relative bg-muted/50" : "relative"}
           draggable
           onDragStart={(ev) => {
             setDragged(e.url);
@@ -366,7 +373,7 @@ function Rows({ v, act, now }: { v: QueueView; act: (a: QueueAction) => Promise<
           <ItemMedia className="cursor-grab text-muted-foreground" aria-hidden>
             <GripVertical className="size-4" />
           </ItemMedia>
-          <Row e={e} v={v} now={now} />
+          <Row e={e} v={v} now={now} ciLive={ciLive} />
           <ItemActions className="flex-wrap">
             <Btn size="sm" tone="ghost" icon={<ChevronUp />} aria-label={`Move ${ref(e.url)} up`} disabled={i === 0} onClick={() => move(e.url, i - 1)} />
             <Btn size="sm" tone="ghost" icon={<ChevronDown />} aria-label={`Move ${ref(e.url)} down`} disabled={i === v.entries.length - 1} onClick={() => move(e.url, i + 1)} />
@@ -378,12 +385,13 @@ function Rows({ v, act, now }: { v: QueueView; act: (a: QueueAction) => Promise<
             </Btn>
           </ItemActions>
         </Item>
-      ))}
+        );
+      })}
     </ItemGroup>
   );
 }
 
-function Row({ e, v, now }: { e: Entry; v: QueueView; now: number }) {
+function Row({ e, v, now, ciLive = false }: { e: Entry; v: QueueView; now: number; ciLive?: boolean }) {
   const f = e.facts;
   const a = assess(e, v.history[e.url] ?? null, v.login, now);
   return (
@@ -405,7 +413,7 @@ function Row({ e, v, now }: { e: Entry; v: QueueView; now: number }) {
         ) : null}
         {f ? (
           <>
-            <Chip tone={CI_TONE[f.ci]} data-chip="ci">{`Required checks ${f.ci}`}</Chip>
+            <Chip tone={CI_TONE[f.ci]} data-chip="ci" data-bar-live={ciLive ? "" : undefined}>{`Required checks ${f.ci}`}</Chip>
             <Badge variant="outline" data-chip="threads">{`${f.threads} unresolved ${f.threads === 1 ? "thread" : "threads"}`}</Badge>
             <Badge variant="outline" data-chip="approvals">{`${f.approvals} ${f.approvals === 1 ? "approval" : "approvals"} on head`}</Badge>
           </>

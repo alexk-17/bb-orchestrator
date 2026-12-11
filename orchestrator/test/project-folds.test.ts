@@ -22,7 +22,7 @@ const sdkApp = await import("./sdk-app-stub.ts");
 Object.assign(globalThis, { __bbPluginRuntime: { pluginSdkApp: sdkApp } });
 
 const { ProjectExpandBody } = await importTsx<typeof import("../app/project-expand.tsx")>("app/project-expand.tsx");
-const { ProjectDetail, PathwaysPart } = await importTsx<typeof import("../app/project-detail.tsx")>("app/project-detail.tsx");
+const { PathwaysPart } = await importTsx<typeof import("../app/pathways.tsx")>("app/pathways.tsx");
 const { FoldedStaleWaits } = await importTsx<typeof import("../app/cc-lines.tsx")>("app/cc-lines.tsx");
 
 const NOW = Date.parse("2026-12-10T01:00:00Z");
@@ -285,22 +285,6 @@ test("ProjectExpandBody defaults Waiting on, Open PRs, and Deliverables collapse
     if (prev) Object.defineProperty(globalThis, "localStorage", prev);
     else delete (globalThis as { localStorage?: unknown }).localStorage;
   }
-});
-
-test("ProjectDetail folds waits when >10 items with 0 rows mounted", () => {
-  const data = makeHeavyData(12);
-  const detailHtml = renderToStaticMarkup(
-    h(ProjectDetail, {
-      project: data.project as never,
-      lanes: data.lanes,
-      onBack() {},
-      openCard() {},
-      ownerName: "Owner",
-    }),
-  );
-  assert.ok(detailHtml.includes('data-fold-section="waits" data-fold-open="false"'), "ProjectDetail waits defaults folded for >10");
-  assert.equal((detailHtml.match(/data-wait-line=/g) ?? []).length, 0, "ProjectDetail mounts 0 wait rows while folded");
-  assert.ok(detailHtml.includes('data-fold-section="pathways" data-fold-open="false"'), "Pathways defaults folded");
 });
 
 test("latchFoldDefault keeps first non-zero count decision stable across subsequent count changes", () => {

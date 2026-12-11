@@ -1,6 +1,6 @@
 import { matchesAction } from "./action-cache.ts";
 import { ActionError, Sent } from "./action-feedback.tsx";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 import { WRITES, type Board, type BoardTask, type Card, type Deliverables, type NeedsYou, type OwnerAction, type Roster } from "../contract.ts";
 import { ACCENT_VAR, sectionColor } from "./accent.ts";
@@ -10,7 +10,8 @@ import { ComposerDock } from "./composer-dock.tsx";
 import { useCoarsePointer } from "./phone.ts";
 import { AskStep } from "./phone-steps.tsx";
 import { FlatBlocks } from "./visual-blocks.tsx";
-import { StatusBadge } from "./status-badge.tsx";
+import { HairlineLoader, StatusBadge } from "./status-badge.tsx";
+import { useFoldPresence, type DrawerPhase } from "./motion.ts";
 import { buildProjectNameMap, projectDisplayName, useIdentity } from "./identity.ts";
 import { sidebarFace } from "./faces.ts";
 import type { TargetLike } from "./keys.ts";
@@ -33,19 +34,25 @@ import {
 } from "./projects-model.ts";
 import {
   GROUP_INITIAL,
+  buildNeedsProjectChips,
   buildNeedsYouGroups,
   deadlineLabel,
+  filterNeedsExtras,
   itemDueAt,
   normalizeGroupProject,
   reconcileOpenGroups,
+  resolveNeedsProject,
   type NeedsFilter,
 } from "./needs-you-groups.ts";
+import { ScrollRow } from "./scroll-row.tsx";
 import { gate, showError, useGate, write } from "./store.ts";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
 import { ago, when } from "./ui.tsx";
+import { ExtraSheetSkeleton, NeedsRailRowsSkeleton, RailActivityRowsSkeleton } from "./skeletons.tsx";
+import { useSkeletonDelay } from "./motion.ts";
 import { Activity, ArrowLeft, ChevronRight, Clock, ExternalLink, GitPullRequest, Hand, Maximize2, MessageSquare, Minimize2 } from "lucide-react";
 
 type Arming = ReturnType<typeof useArming>;
@@ -72,17 +79,31 @@ export const railCss = `
   min-width: 0;
 }
 [data-desktop-projects] .p-rail-chips {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 4px;
-  min-width: 0;
+  width: max-content;
 }
 [data-desktop-projects] .p-chip {
   border-radius: 9999px;
   border: 1px solid var(--border);
   background: transparent;
   color: var(--muted-foreground);
+  line-height: 1;
+}
+[data-desktop-projects] .p-chip-label {
+  max-width: 132px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+[data-desktop-projects] .p-chip-sep {
+  width: 1px;
+  height: 14px;
+  flex: none;
+  background: var(--border);
+  margin-inline: 2px;
 }
 [data-desktop-projects] .p-chip:hover {
   background: var(--secondary);
@@ -127,7 +148,7 @@ export const railCss = `
 [data-desktop-projects] .p-grp-chev {
   margin-top: 2px;
   color: var(--p-subtle);
-  transition: transform 120ms ease;
+  transition: transform var(--motion-chevron, 200ms) var(--motion-ease, cubic-bezier(.2, 0, 0, 1));
 }
 [data-desktop-projects] .p-grp[data-open="true"] .p-grp-chev {
   transform: rotate(90deg);
@@ -262,7 +283,7 @@ export const railCss = `
 }
 [data-desktop-projects] .p-rail-sec-chev {
   color: var(--p-subtle);
-  transition: transform 120ms ease;
+  transition: transform var(--motion-chevron, 200ms) var(--motion-ease, cubic-bezier(.2, 0, 0, 1));
 }
 [data-desktop-projects] [data-section-open="true"] .p-rail-sec-chev {
   transform: rotate(90deg);
@@ -563,6 +584,7 @@ export const railCss = `
   [data-desktop-projects]:not([data-wide]) .p-sheet { width: 100%; border-left: 0; }
   [data-desktop-projects] .p-rail-pad { padding: 12px 12px 16px; }
   [data-desktop-projects] .p-rail-chips { gap: 6px; }
+  [data-desktop-projects] .p-rail-chips-scroll { margin-bottom: -20px; padding-bottom: 20px; }
   [data-desktop-projects] .p-rail-head-btn { min-height: 44px; padding: 6px 4px; }
   [data-desktop-projects] .p-rail-expand { min-height: 44px; min-width: 44px; }
   [data-desktop-projects] .p-grp-head { min-height: 44px; padding: 8px 4px; }
@@ -585,6 +607,8 @@ export function RailAskRow({
   onInspect,
   showProject = true,
   statusBadges = false,
+  pulseAmber = false,
+  scopeTaskName = null,
 }: {
   item: OwnerItem;
   arming: Arming;
@@ -594,8 +618,11 @@ export function RailAskRow({
   onInspect: (id: string) => void;
   showProject?: boolean;
   statusBadges?: boolean;
+  pulseAmber?: boolean;
+  scopeTaskName?: string | null;
 }) {
   useGate();
+  const { projectNames } = useIdentity();
   const { terminals, hosts } = useSdk();
   const navigate = useBbNavigate();
   const [working, setWorking] = useState(false);
@@ -605,6 +632,8 @@ export function RailAskRow({
   const rec = itemRecommendation(item, now);
   const dueAt = itemDueAt(item);
   const due = dueAt !== null ? deadlineLabel(dueAt, now) : null;
+  const projSlug = normalizeGroupProject(item.project);
+  const projLabel = projSlug ? projectDisplayName(projSlug, projectNames) : "No project";
 
   const cardId = item.kind === "card" || item.kind === "action" || item.kind === "review" ? item.id : undefined;
   const rev =
@@ -686,8 +715,8 @@ export function RailAskRow({
       <div className="p-rail-ask-body">
         <div className="p-rail-eyebrow">
           {showProject ? (
-            <span className="p-eyebrow-proj" title={normalizeGroupProject(item.project) ?? "No project"}>
-              {normalizeGroupProject(item.project) ?? "No project"}
+            <span className="p-eyebrow-proj" title={projLabel}>
+              {projLabel}
             </span>
           ) : null}
           {due ? (
@@ -697,9 +726,15 @@ export function RailAskRow({
           ) : null}
           {statusBadges ? (
             <>
-              <StatusBadge status={item.kind === "review" ? "in review" : "needs you"}>
-                {kindLabel}
-              </StatusBadge>
+              {(() => {
+                const badgeStatus = item.kind === "review" ? "in review" : item.kind === "card" && item.card.scopingDone ? "scoping" : "needs you";
+                return (
+                  <StatusBadge status={badgeStatus} data-pulse={pulseAmber && badgeStatus === "needs you" ? "amber" : undefined}>
+                    {kindLabel}
+                  </StatusBadge>
+                );
+              })()}
+              {scopeTaskName ? <StatusBadge status="scoping">{scopeTaskName}</StatusBadge> : null}
               <span className="k">{ago(item.at, now)}</span>
             </>
           ) : (
@@ -762,9 +797,24 @@ export function RailAskRow({
   );
 }
 
+function NeedsGroupFold({ open, children }: { open: boolean; children: () => ReactNode }) {
+  const foldRef = useRef<HTMLDivElement>(null);
+  const fold = useFoldPresence(open, foldRef);
+  return (
+    <CollapsibleContent ref={foldRef} forceMount={fold.mounted || undefined} className="orch-fold-grid" data-fold-state={fold.phase}>
+      {fold.mounted ? (
+        <div className="orch-fold-inner">
+          <div className="p-grp-items">{children()}</div>
+        </div>
+      ) : null}
+    </CollapsibleContent>
+  );
+}
+
 export function NeedsWordSection({
   items,
   needs,
+  loading = false,
   leadByProject,
   nameByProject: propNameByProject,
   arming,
@@ -774,12 +824,15 @@ export function NeedsWordSection({
   collapsible = false,
   railExpand,
   initialFilter = "all",
+  projectFilter,
+  onProjectFilter,
   initialOpenGroups,
   onInspect,
   onOpenExtra,
 }: {
   items: OwnerItem[];
   needs?: NeedsYou;
+  loading?: boolean;
   leadByProject?: ReadonlyMap<string, string>;
   nameByProject?: ReadonlyMap<string, string>;
   arming: Arming;
@@ -790,10 +843,13 @@ export function NeedsWordSection({
   railExpand?: { widened: boolean; onToggle: () => void };
   initialLimit?: number;
   initialFilter?: NeedsFilter;
+  projectFilter?: string | null;
+  onProjectFilter?: (slug: string | null) => void;
   initialOpenGroups?: readonly string[];
   onInspect: (id: string) => void;
   onOpenExtra: (tab: "deferred" | "triaging" | "done") => void;
 }) {
+  const { reveal: needsReveal } = useSkeletonDelay(loading && items.length === 0);
   const identityNames = useIdentity().projectNames;
   const nameByProject = useMemo(() => {
     const map = buildProjectNameMap(identityNames);
@@ -802,12 +858,29 @@ export function NeedsWordSection({
   }, [identityNames, propNameByProject]);
   const [sectionOpen, setSectionOpen] = useState(true);
   const [filter, setFilter] = useState<NeedsFilter>(initialFilter);
+  const controlledProject = onProjectFilter !== undefined;
+  const [localProject, setLocalProject] = useState<string | null>(() => normalizeGroupProject(projectFilter));
+  const rawProject = controlledProject ? normalizeGroupProject(projectFilter) : localProject;
+  const projectChips = useMemo(
+    () => buildNeedsProjectChips(items, { deferred: needs?.deferred, now, nameByProject }),
+    [items, needs?.deferred, now, nameByProject],
+  );
+  const showProjectChips = projectChips.length >= 2;
+  const effectiveProject = loading ? rawProject : resolveNeedsProject(rawProject, projectChips);
+
+  useEffect(() => {
+    if (loading || !rawProject || effectiveProject !== null) return;
+    if (controlledProject) onProjectFilter?.(null);
+    else setLocalProject(null);
+  }, [loading, rawProject, effectiveProject, controlledProject, onProjectFilter]);
+
   const [expandedGroupLists, setExpandedGroupLists] = useState<ReadonlySet<string>>(() => new Set());
-  const grouped = buildNeedsYouGroups(items, { filter, now, leadByProject, nameByProject });
+  const grouped = buildNeedsYouGroups(items, { filter, project: effectiveProject, now, leadByProject, nameByProject });
 
   const hasSeededOpen = useRef(initialOpenGroups !== undefined || grouped.defaultOpenKey !== null);
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => {
     if (initialOpenGroups) return new Set(initialOpenGroups);
+    if (effectiveProject) return new Set([effectiveProject]);
     if (initialFilter !== "all") return new Set(grouped.groups.map((g) => g.key));
     return grouped.defaultOpenKey ? new Set([grouped.defaultOpenKey]) : new Set();
   });
@@ -815,8 +888,8 @@ export function NeedsWordSection({
   useEffect(() => {
     if (hasSeededOpen.current || !grouped.defaultOpenKey) return;
     hasSeededOpen.current = true;
-    setOpenGroups(filter === "all" ? new Set([grouped.defaultOpenKey]) : new Set(grouped.groups.map((g) => g.key)));
-  }, [filter, grouped.defaultOpenKey, grouped.groups]);
+    setOpenGroups(filter === "all" && !effectiveProject ? new Set([grouped.defaultOpenKey]) : new Set(grouped.groups.map((g) => g.key)));
+  }, [filter, effectiveProject, grouped.defaultOpenKey, grouped.groups]);
 
   // If the last card in every open group was answered, open the next urgent group in the same render and persist it so polls don't shift focus.
   const { open: effectiveOpenGroups, fellBack } = reconcileOpenGroups(openGroups, grouped.groups, grouped.defaultOpenKey);
@@ -836,56 +909,119 @@ export function NeedsWordSection({
     });
   };
 
+  const setProject = (next: string | null) => {
+    if (controlledProject) onProjectFilter?.(next);
+    else setLocalProject(next);
+  };
+
   const selectFilter = (next: NeedsFilter) => {
     setFilter(next);
-    const preview = buildNeedsYouGroups(items, { filter: next, now, leadByProject, nameByProject });
-    if (next === "all") {
+    const nextProject = next === "all" ? null : effectiveProject;
+    if (next === "all" && effectiveProject !== null) setProject(null);
+    const preview = buildNeedsYouGroups(items, { filter: next, project: nextProject, now, leadByProject, nameByProject });
+    if (next === "all" && !nextProject) {
       setOpenGroups(preview.defaultOpenKey ? new Set([preview.defaultOpenKey]) : new Set());
     } else {
       setOpenGroups(new Set(preview.groups.map((g) => g.key)));
     }
   };
 
-  const deferred = needs?.deferred ?? [];
-  const triaging = needs?.triaging ?? [];
-  const doneActions = (needs?.actions ?? []).filter((a) => a.state === "done");
+  const selectProject = (slug: string) => {
+    const nextProject = effectiveProject === slug ? null : slug;
+    setProject(nextProject);
+    const withCur = buildNeedsYouGroups(items, { filter, project: nextProject, now, leadByProject, nameByProject });
+    const nextFilter = nextProject && filter !== "all" && withCur.groups.length === 0 ? "all" : filter;
+    if (nextFilter !== filter) setFilter(nextFilter);
+    const preview = nextFilter === filter ? withCur : buildNeedsYouGroups(items, { filter: nextFilter, project: nextProject, now, leadByProject, nameByProject });
+    if (nextProject) {
+      setOpenGroups(new Set([nextProject]));
+    } else if (nextFilter === "all") {
+      setOpenGroups(preview.defaultOpenKey ? new Set([preview.defaultOpenKey]) : new Set());
+    } else {
+      setOpenGroups(new Set(preview.groups.map((g) => g.key)));
+    }
+  };
 
-  const chips: Array<{ id: NeedsFilter; label: string; count: number }> = [
-    { id: "all", label: "All", count: grouped.counts.all },
-    { id: "merge", label: "Merge", count: grouped.counts.merge },
-    { id: "review", label: "Review", count: grouped.counts.review },
-  ];
+  const { deferred, triaging, doneActions } = filterNeedsExtras(needs, effectiveProject);
 
-  const body = (
+  const kindChips: Array<{ id: NeedsFilter; label: string; count: number }> =
+    items.length > 0
+      ? [
+          { id: "all", label: "All", count: grouped.counts.all },
+          { id: "merge", label: "Merge", count: grouped.counts.merge },
+          { id: "review", label: "Review", count: grouped.counts.review },
+        ]
+      : [{ id: "all", label: "All", count: 0 }];
+  const showChipRow = items.length > 0 || showProjectChips;
+
+  const body = loading && items.length === 0 ? (
+    <NeedsRailRowsSkeleton phone={collapsible} />
+  ) : (
     <>
-      {items.length > 0 ? (
-        <div className="p-rail-chips" role="group" aria-label="Filter items">
-          {chips.map((c) => (
-            <Button
-              key={c.id}
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="p-chip"
-              data-needs-filter={c.id}
-              data-active={filter === c.id ? "true" : undefined}
-              aria-pressed={filter === c.id}
-              onClick={() => selectFilter(c.id)}
-            >
-              <span>{c.label}</span>
-              <span className="p-chip-n">{c.count}</span>
-            </Button>
-          ))}
-        </div>
+      {showChipRow ? (
+        <ScrollRow className="p-rail-chips-scroll">
+          <div className="p-rail-chips" role="group" aria-label="Filter items">
+            {kindChips.map((c) => {
+              const active = c.id === "all" ? filter === "all" && effectiveProject === null : filter === c.id;
+              return (
+                <Button
+                  key={c.id}
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  className="p-chip"
+                  data-needs-filter={c.id}
+                  data-active={active ? "true" : undefined}
+                  aria-pressed={active}
+                  onClick={() => selectFilter(c.id)}
+                >
+                  <span>{c.label}</span>
+                  <span className="p-chip-n">{c.count}</span>
+                </Button>
+              );
+            })}
+            {showProjectChips ? (
+              <>
+                <span className="p-chip-sep" aria-hidden="true" />
+                {projectChips.map((p) => {
+                  const active = effectiveProject === p.slug;
+                  return (
+                    <Button
+                      key={p.slug}
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      className="p-chip"
+                      data-needs-project={p.slug}
+                      data-active={active ? "true" : undefined}
+                      aria-pressed={active}
+                      title={p.label}
+                      onClick={() => selectProject(p.slug)}
+                    >
+                      <span className="p-chip-label" title={p.label}>
+                        {p.label}
+                      </span>
+                      <span className="p-chip-n">{p.count}</span>
+                    </Button>
+                  );
+                })}
+              </>
+            ) : null}
+          </div>
+        </ScrollRow>
       ) : null}
 
-      {items.length === 0 ? (
+      {items.length === 0 && !effectiveProject ? (
         <div className="p-rail-list">
           <div className="py-2 text-xs text-muted-foreground">Nothing needs you</div>
         </div>
       ) : grouped.groups.length === 0 ? (
         <div className="p-rail-list">
-          <div className="py-2 text-xs text-muted-foreground">No {filter} items waiting on you.</div>
+          <div className="py-2 text-xs text-muted-foreground">
+            {effectiveProject && filter === "all"
+              ? `No open items for ${nameByProject.get(effectiveProject) ?? effectiveProject}.`
+              : `No ${filter} items waiting on you.`}
+          </div>
         </div>
       ) : (
         <div className="p-grp-list" data-needs-groups="">
@@ -918,7 +1054,7 @@ export function NeedsWordSection({
                     className="p-grp-head"
                     data-needs-group-trigger={g.key}
                   >
-                    <ChevronRight className="p-grp-chev size-3.5 shrink-0" aria-hidden />
+                    <ChevronRight className="p-grp-chev size-3.5 shrink-0" data-fold-chevron="" data-open={isOpen ? "true" : "false"} aria-hidden />
                     <span className="p-grp-body">
                       <span className="p-grp-top">
                         <span className="p-grp-name" title={g.label}>
@@ -947,42 +1083,44 @@ export function NeedsWordSection({
                     </span>
                   </Button>
                 </CollapsibleTrigger>
-                {isOpen ? (
-                  <CollapsibleContent className="p-grp-items">
-                    {shown.map((item) => (
-                      <RailAskRow
-                        key={item.id}
-                        item={item}
-                        arming={arming}
-                        now={now}
-                        busy={busy}
-                        after={after}
-                        onInspect={onInspect}
-                        showProject={false}
-                      />
-                    ))}
-                    {moreCount > 0 ? (
-                      <div className="p-grp-more">
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="xs"
-                          className="p-flink"
-                          data-group-more={g.key}
-                          onClick={() =>
-                            setExpandedGroupLists((prev) => {
-                              const copy = new Set(prev);
-                              copy.add(g.key);
-                              return copy;
-                            })
-                          }
-                        >
-                          Show {moreCount} more
-                        </Button>
-                      </div>
-                    ) : null}
-                  </CollapsibleContent>
-                ) : null}
+                <NeedsGroupFold open={isOpen}>
+                  {() => (
+                    <>
+                      {shown.map((item) => (
+                        <RailAskRow
+                          key={item.id}
+                          item={item}
+                          arming={arming}
+                          now={now}
+                          busy={busy}
+                          after={after}
+                          onInspect={onInspect}
+                          showProject={false}
+                        />
+                      ))}
+                      {moreCount > 0 ? (
+                        <div className="p-grp-more">
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            className="p-flink"
+                            data-group-more={g.key}
+                            onClick={() =>
+                              setExpandedGroupLists((prev) => {
+                                const copy = new Set(prev);
+                                copy.add(g.key);
+                                return copy;
+                              })
+                            }
+                          >
+                            Show {moreCount} more
+                          </Button>
+                        </div>
+                      ) : null}
+                    </>
+                  )}
+                </NeedsGroupFold>
               </Collapsible>
             );
           })}
@@ -1012,6 +1150,8 @@ export function NeedsWordSection({
   );
 
   const open = !collapsible || sectionOpen;
+  const secFoldRef = useRef<HTMLDivElement>(null);
+  const secFold = useFoldPresence(open, secFoldRef);
   return (
     <section
       className="p-rail-sec"
@@ -1029,7 +1169,7 @@ export function NeedsWordSection({
           onClick={() => setSectionOpen((v) => !v)}
         >
           <span className="p-rail-head-warn">
-            <ChevronRight className="p-rail-sec-chev size-3.5 shrink-0" aria-hidden />
+            <ChevronRight className="p-rail-sec-chev size-3.5 shrink-0" data-fold-chevron="" data-open={sectionOpen ? "true" : "false"} aria-hidden />
             <Hand className="size-3.5 shrink-0" aria-hidden />
             Needs a word
           </span>
@@ -1065,60 +1205,57 @@ export function NeedsWordSection({
           </span>
         </div>
       )}
-      {open ? <div className="p-rail-sec-body">{body}</div> : null}
+      {collapsible ? (
+        secFold.mounted ? (
+          <div ref={secFoldRef} className="orch-fold-grid" data-fold-state={secFold.phase}>
+            <div className="orch-fold-inner">
+              <div className="p-rail-sec-body" data-skeleton-reveal={needsReveal ? "" : undefined}>{body}</div>
+            </div>
+          </div>
+        ) : null
+      ) : open ? (
+        <div className="p-rail-sec-body" data-skeleton-reveal={needsReveal ? "" : undefined}>{body}</div>
+      ) : null}
     </section>
   );
 }
 
 export function AlsoInMotionSection({
   items,
-  onScope,
+  loading = false,
 }: {
   items: MotionItem[];
-  onScope?: (key: string) => void;
+  loading?: boolean;
 }) {
   const nav = useBbNavigate();
+  const { reveal } = useSkeletonDelay(loading && items.length === 0);
   return (
     <section className="p-rail-sec" data-rail-motion="">
       <div className="p-rail-head">
         <span>Also in motion</span>
         <Activity className="size-3.5 shrink-0" aria-hidden />
       </div>
-      <div className="p-rail-list">
-        {items.length === 0 ? (
-          <div className="py-2 text-xs text-muted-foreground">No scoping tasks, PR waits or active jobs.</div>
+      <div className="p-rail-list" data-skeleton-reveal={reveal ? "" : undefined}>
+        {loading && items.length === 0 ? (
+          <RailActivityRowsSkeleton rows={2} />
+        ) : items.length === 0 ? (
+          <div className="py-2 text-xs text-muted-foreground">No PR waits or active jobs.</div>
         ) : (
           items.map((m) => (
             <div
               key={m.id}
               className="p-motion-row"
               data-motion-item={m.id}
-              data-project-item={m.kind === "scoping" ? m.slug : undefined}
             >
-              <span
-                className="p-motion-face"
-                data-face=""
-                style={
-                  m.kind === "scoping"
-                    ? ({ [ACCENT_VAR]: sectionColor(m.slug, null) } as CSSProperties)
-                    : undefined
-                }
-                aria-hidden="true"
-              >
-                {m.kind === "scoping" ? (
-                  m.slug.slice(0, 2).toUpperCase()
-                ) : m.kind === "wait" ? (
+              <span className="p-motion-face" data-face="" aria-hidden="true">
+                {m.kind === "wait" ? (
                   <GitPullRequest className="size-3" />
                 ) : (
                   <Clock className="size-3" />
                 )}
               </span>
               <div className="p-motion-body">
-                {m.kind === "scoping" ? (
-                  <Button type="button" variant="ghost" className="p-motion-name" onClick={() => onScope?.(m.scopeKey)}>
-                    {m.title}
-                  </Button>
-                ) : m.kind === "wait" ? (
+                {m.kind === "wait" ? (
                   <Button type="button" variant="ghost" className="p-motion-name" onClick={() => openInBb(nav, { url: m.prUrl })}>
                     {m.title}
                   </Button>
@@ -1140,14 +1277,17 @@ export function AlsoInMotionSection({
   );
 }
 
-export function TodaySection({ items }: { items: TodayItem[] }) {
+export function TodaySection({ items, loading = false }: { items: TodayItem[]; loading?: boolean }) {
+  const { reveal } = useSkeletonDelay(loading && items.length === 0);
   return (
     <section className="p-rail-sec" data-rail-today="">
       <div className="p-rail-head">
         <span>Today</span>
       </div>
-      <div className="p-today-list">
-        {items.length === 0 ? (
+      <div className="p-today-list" data-skeleton-reveal={reveal ? "" : undefined}>
+        {loading && items.length === 0 ? (
+          <RailActivityRowsSkeleton rows={2} />
+        ) : items.length === 0 ? (
           <div className="text-xs text-muted-foreground">No finished updates yet today.</div>
         ) : (
           items.map((row) => (
@@ -1183,9 +1323,13 @@ export function SheetBackButton({ onBack, compact = false }: { onBack: () => voi
 
 export function DockedSheet({
   sheet,
+  motionPhase = "open",
   projects,
   roster,
   itemsByAge,
+  scopeItems,
+  scopeCardIds,
+  scopeTaskNames,
   needs,
   deliverables,
   boardTasksByProject,
@@ -1197,11 +1341,16 @@ export function DockedSheet({
   onOpenProject,
   onTalk,
   onClose,
+  projectFilter = null,
 }: {
   sheet: NonNullable<DockSheet>;
+  motionPhase?: DrawerPhase;
   projects: Project[];
   roster?: Roster;
   itemsByAge: OwnerItem[];
+  scopeItems?: OwnerItem[];
+  scopeCardIds?: ReadonlySet<string>;
+  scopeTaskNames?: ReadonlyMap<string, string>;
   needs?: NeedsYou;
   deliverables?: Deliverables;
   boardTasksByProject?: ReadonlyMap<string, BoardTask[]>;
@@ -1213,8 +1362,12 @@ export function DockedSheet({
   onOpenProject: (slug: string) => void;
   onTalk: (slug: string) => void;
   onClose: () => void;
+  projectFilter?: string | null;
 }) {
   const sheetRef = useRef<HTMLElement>(null);
+  const lastTalkRef = useRef<Project | null>(null);
+  const lastItemRef = useRef<OwnerItem | null>(null);
+  const closing = motionPhase === "closing";
   const touch = useCoarsePointer();
   const identityNames = useIdentity().projectNames;
   const nameByProject = useMemo(() => buildProjectNameMap(identityNames, projects), [identityNames, projects]);
@@ -1224,14 +1377,22 @@ export function DockedSheet({
   // focus forces a restyle of bb's whole page: at the next frame it comes with the one the frame does anyway, not as
   // another inside the click or key that opened the sheet
   useEffect(() => {
+    if (closing) return;
     const raf = requestAnimationFrame(() => {
       const el = sheetRef.current;
       if (el && !el.contains(document.activeElement)) focusQuietly(el);
     });
     return () => cancelAnimationFrame(raf);
-  }, [sheetKey]);
+  }, [sheetKey, closing]);
+
+  useLayoutEffect(() => {
+    if (!closing) return;
+    const active = typeof document !== "undefined" ? document.activeElement : null;
+    if (active instanceof HTMLElement && sheetRef.current?.contains(active)) active.blur();
+  }, [closing]);
 
   const onSheetKey = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (closing) return;
     const targetEl = e.target instanceof HTMLElement ? e.target : null;
     const inSheet = !!targetEl && !!sheetRef.current?.contains(targetEl);
     const target: TargetLike = targetEl
@@ -1250,7 +1411,9 @@ export function DockedSheet({
   };
 
   if (sheet.kind === "talk") {
-    const project = projects.find((p) => p.slug === sheet.slug);
+    const liveProject = projects.find((p) => p.slug === sheet.slug) ?? null;
+    if (liveProject) lastTalkRef.current = liveProject;
+    const project = liveProject ?? (closing && lastTalkRef.current?.slug === sheet.slug ? lastTalkRef.current : null);
     if (!project) return null;
     const lead = project.lead ? roster?.find((a) => a.threadId === project.lead!.threadId) : undefined;
     const items = itemsByAge.filter((i) => i.project === project.slug);
@@ -1274,8 +1437,22 @@ export function DockedSheet({
       />
     );
     const projectLabel = projectDisplayName(project, nameByProject);
+    const leadActive = Boolean(project.summary?.leadWorking || project.lead?.status === "active");
     return (
-      <aside ref={sheetRef} tabIndex={-1} onKeyDown={onSheetKey} className="p-sheet orch-cc outline-none" role="dialog" data-arm-root="" aria-label={`Talk to lead: ${projectLabel}`} data-talk-sheet={project.slug}>
+      <aside
+        ref={sheetRef}
+        tabIndex={-1}
+        onKeyDown={onSheetKey}
+        className="p-sheet orch-cc outline-none"
+        role="dialog"
+        data-arm-root=""
+        data-drawer-state={motionPhase}
+        aria-label={`Talk to lead: ${projectLabel}`}
+        aria-hidden={closing || undefined}
+        inert={closing || undefined}
+        data-talk-sheet={project.slug}
+      >
+        {leadActive ? <HairlineLoader tone="running" /> : null}
         <div className="p-sheet-head">
           <SheetBackButton onBack={onClose} />
           {avatar(project, lead, dotTone)}
@@ -1306,12 +1483,12 @@ export function DockedSheet({
   }
 
   if (sheet.kind === "item") {
-    const foundItem = itemsByAge.find((i) => i.id === sheet.id);
+    const foundItem = itemsByAge.find((i) => i.id === sheet.id) ?? scopeItems?.find((i) => i.id === sheet.id);
     const foundDeliverable =
       !foundItem && sheet.deliverable
         ? deliverables?.find((d) => d.id === sheet.id && d.state !== "withdrawn")
         : undefined;
-    const item: OwnerItem | undefined =
+    const liveItem: OwnerItem | undefined =
       foundItem ??
       (foundDeliverable
         ? {
@@ -1323,15 +1500,39 @@ export function DockedSheet({
             id: foundDeliverable.id,
           }
         : undefined);
+    if (liveItem) lastItemRef.current = liveItem;
+    const item = liveItem ?? (closing && lastItemRef.current?.id === sheet.id ? lastItemRef.current : undefined);
     if (!item) return null;
-    const act = cardActions(arming, after);
+    const isScopeCard = item.kind === "card" && (scopeCardIds?.has(item.id) ?? false);
+    const scopeTaskLabel = item.kind === "card" && item.card.scopeTask ? (scopeTaskNames?.get(item.card.scopeTask) ?? item.card.scopeTask) : null;
+    const cardPresets = isScopeCard ? [] : (needs?.presets ?? []);
+    const baseAct = cardActions(arming, after);
+    const act = isScopeCard ? { ...baseAct, defer: () => undefined, bringBack: () => undefined } : baseAct;
+    const subParts = [
+      isScopeCard ? "Scoping" : null,
+      scopeTaskLabel,
+      railItemKindLabel(item),
+      ago(item.at, now),
+    ].filter(Boolean);
     return (
-      <aside ref={sheetRef} tabIndex={-1} onKeyDown={onSheetKey} className="p-sheet orch-cc outline-none" role="dialog" data-arm-root="" aria-label={item.title} data-ask-sheet={item.id}>
+      <aside
+        ref={sheetRef}
+        tabIndex={-1}
+        onKeyDown={onSheetKey}
+        className="p-sheet orch-cc outline-none"
+        role="dialog"
+        data-arm-root=""
+        data-drawer-state={motionPhase}
+        aria-label={item.title}
+        aria-hidden={closing || undefined}
+        inert={closing || undefined}
+        data-ask-sheet={item.id}
+      >
         <div className="p-sheet-head">
           <SheetBackButton onBack={onClose} />
           <div className="min-w-0 flex-1">
             <div className="p-sheet-title">{projectDisplayName(normalizeGroupProject(item.project), nameByProject)}</div>
-            <div className="p-sheet-sub">{railItemKindLabel(item)} · {ago(item.at, now)}</div>
+            <div className="p-sheet-sub">{subParts.join(" · ")}</div>
           </div>
           {normalizeGroupProject(item.project) ? (
             <Button
@@ -1344,7 +1545,7 @@ export function DockedSheet({
               Lead
             </Button>
           ) : null}
-          {touch && item.kind === "card" && (needs?.presets?.length ?? 0) > 0 && !item.card.deferred ? (
+          {touch && item.kind === "card" && cardPresets.length > 0 && !item.card.deferred ? (
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
                 <Button
@@ -1361,7 +1562,7 @@ export function DockedSheet({
                 </Button>
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end" aria-label="Defer until">
-                {needs!.presets.map((p) => (
+                {cardPresets.map((p) => (
                   <DropdownMenuItem key={p.id} disabled={busy} data-preset={p.id} onSelect={() => act.defer(item.card, p.id)}>
                     {p.label}
                   </DropdownMenuItem>
@@ -1377,7 +1578,7 @@ export function DockedSheet({
             <div className="flex min-h-0 flex-1 flex-col" data-card={item.kind === "card" ? item.card.id : item.action.id} data-rev={item.kind === "card" ? item.card.rev : item.action.rev}>
               <FlatBlocks.Provider value={true}>
                 {item.kind === "card" ? (
-                  <AskStep key={item.card.id} header={false} card={item.card} presets={needs?.presets ?? []} arming={arming} refetchAll={after} done={onClose} onBack={onClose} />
+                  <AskStep key={item.card.id} header={false} card={item.card} presets={cardPresets} arming={arming} refetchAll={after} done={onClose} onBack={onClose} />
                 ) : (
                   <OwnerActionRow key={`${item.action.id}@${item.action.rev}`} step row={item.action} now={now} check={arming.check} isArmed={arming.isArmed} refetch={after} moved={onClose} />
                 )}
@@ -1392,7 +1593,7 @@ export function DockedSheet({
                   key={item.card.id}
                   card={item.card}
                   list="cards"
-                  presets={needs?.presets ?? []}
+                  presets={cardPresets}
                   isArmed={arming.isArmed(item.id, item.card.rev)}
                   act={act}
                   mon={null}
@@ -1424,11 +1625,13 @@ export function DockedSheet({
     <ExtraSheetPanel
       tab={sheet.tab}
       needs={needs}
+      project={projectFilter}
       now={now}
       cos={cos}
       busy={busy}
       after={after}
       onClose={onClose}
+      motionPhase={motionPhase}
       sheetRef={sheetRef}
       onKeyDown={onSheetKey}
     />
@@ -1438,36 +1641,40 @@ export function DockedSheet({
 export function ExtraSheetPanel({
   tab,
   needs,
+  project = null,
   now,
   cos,
   busy,
   after,
   onClose,
   inline = false,
+  motionPhase = "open",
   sheetRef,
   onKeyDown,
 }: {
   tab: "deferred" | "triaging" | "done";
   needs?: NeedsYou;
+  project?: string | null;
   now: number;
   cos: string;
   busy: boolean;
   after: () => void;
   onClose: () => void;
   inline?: boolean;
+  motionPhase?: DrawerPhase;
   sheetRef?: RefObject<HTMLElement | null>;
   onKeyDown?: (e: ReactKeyboardEvent<HTMLElement>) => void;
 }) {
+  const closing = !inline && motionPhase === "closing";
   const localRef = useRef<HTMLElement>(null);
   const rootRef = sheetRef ?? localRef;
   const arming = useArming(rootRef);
   const act = cardActions(arming, after);
   const extraNames = useIdentity().projectNames;
-  const deferred: Card[] = needs?.deferred ?? [];
-  const triaging = needs?.triaging ?? [];
-  const doneActions = (needs?.actions ?? []).filter((a) => a.state === "done");
+  const { deferred, triaging, doneActions } = filterNeedsExtras(needs, normalizeGroupProject(project));
   const title = tab === "deferred" ? "Deferred" : tab === "triaging" ? `Being triaged by ${cos}` : "Actions done";
 
+  const { reveal: extraReveal } = useSkeletonDelay(needs === undefined);
   return (
     <aside
       ref={rootRef}
@@ -1476,7 +1683,10 @@ export function ExtraSheetPanel({
       className={inline ? "p-two-extra orch-cc outline-none" : "p-sheet orch-cc outline-none"}
       role={inline ? undefined : "dialog"}
       data-arm-root=""
+      data-drawer-state={inline ? undefined : motionPhase}
       aria-label={title}
+      aria-hidden={closing || undefined}
+      inert={closing || undefined}
       data-extra-sheet={tab}
     >
       <div className="p-sheet-head">
@@ -1486,8 +1696,10 @@ export function ExtraSheetPanel({
         </div>
       </div>
       <div className="p-sheet-body">
-        <div className="p-sheet-inspect">
-          {tab === "deferred"
+        <div className="p-sheet-inspect" data-skeleton-reveal={extraReveal ? "" : undefined}>
+          {needs === undefined ? (
+            <ExtraSheetSkeleton />
+          ) : tab === "deferred"
             ? deferred.map((card) =>
                 matchesAction(gate.lock?.action, card.id, card.rev) ? (
                   <div key={card.id} className="border-b pb-3 last:border-b-0">

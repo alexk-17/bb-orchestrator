@@ -16,7 +16,8 @@ import { PROOF_ROUTE, WRITE_BASE, WRITES, rpcContract, type DeliverableRows, typ
 import { touches } from "../change-notice.ts";
 import { ItemGroup } from "./ui/item.tsx";
 import { Button } from "./ui/button.tsx";
-import { Skeleton } from "./ui/skeleton.tsx";
+import { DeliverableCardBodySkeleton, DeliverableFilesSkeleton, DeliverablesListSkeleton, TextProofSkeleton } from "./skeletons.tsx";
+import { useSettleIds, useSettleState, useSkeletonDelay } from "./motion.ts";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card.tsx";
 import { CompactBar, ReplyField } from "./reply-composer.tsx";
 import { cn } from "./ui/utils.ts";
@@ -46,6 +47,11 @@ import { useElementWidth, usePaneFits } from "./panes.tsx";
 import { useCardRead, useDeliverableIndex } from "./deliverable-prefetch.tsx";
 import { isWide } from "./source.ts";
 import { expand, isPartial } from "./deliverable-data.ts";
+
+function DeliverableLead({ address }: { address: string }) {
+  const touch = useCoarsePointer();
+  return <Who address={address} nowrap={!touch} />;
+}
 
 type Deliverable = Deliverables[number];
 type Proof = Deliverable["revisions"][number]["proof"][number];
@@ -91,12 +97,14 @@ function TextProof({ id, markdown }: { id: string; markdown: boolean }) {
   if (text && "error" in text) return <p className="orch-danger m-0 text-xs">Can't show this file: {text.error}</p>;
   return (
     <>
-      {markdown && text ? (
-        <div className="max-h-96 min-w-0 max-w-full overflow-x-hidden overflow-y-auto rounded-md bg-muted/50 p-3 text-sm [overflow-wrap:anywhere]">
+      {!text ? (
+        <TextProofSkeleton />
+      ) : markdown ? (
+        <div data-skeleton-reveal="" className="max-h-96 min-w-0 max-w-full overflow-x-hidden overflow-y-auto rounded-md bg-muted/50 p-3 text-sm [overflow-wrap:anywhere]">
           <Markdown content={text.lines.join("\n")} />
         </div>
       ) : (
-        <pre className="orch-mono m-0 max-h-64 min-w-0 max-w-full overflow-auto rounded-md bg-muted/50 p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{text ? text.lines.join("\n") : "Loading…"}</pre>
+        <pre data-skeleton-reveal="" className="orch-mono m-0 max-h-64 min-w-0 max-w-full overflow-auto rounded-md bg-muted/50 p-2 text-xs whitespace-pre-wrap [overflow-wrap:anywhere]">{text.lines.join("\n")}</pre>
       )}
       {text && text.more > 0 ? <p className="m-0 text-xs text-muted-foreground">{text.more} more lines not shown.</p> : null}
     </>
@@ -109,6 +117,7 @@ const prNumber = (url: string | null | undefined) => url?.match(/\/pull\/(\d+)/)
 export function ProofView({ p }: { p: Proof }) {
   const navigate = useBbNavigate();
   const [unopened, setUnopened] = useState(false);
+  const prSettling = useSettleState(p.kind === "pr" ? p.id : null, p.kind === "pr" ? (p.pr?.state ?? null) : null);
   const caption = <figcaption className="mt-1 text-xs text-muted-foreground [overflow-wrap:anywhere]">{p.caption}</figcaption>;
   // every kind opens as a bb pane (open-proof.ts); a file's fallback is the proof route in a new tab
   const file = p.kind === "image" || p.kind === "video" || p.kind === "text" ? proofSrc(p.id) : undefined;
@@ -151,7 +160,7 @@ export function ProofView({ p }: { p: Proof }) {
     return (
       <div className="flex flex-wrap items-center gap-2" data-proof={p.id}>
         <ProofLink open={p} className="no-underline">
-          <Kind of="pr" group={p.pr ? prKind(p.pr) : undefined}>
+          <Kind of="pr" group={p.pr ? prKind(p.pr) : undefined} data-settle={prSettling ? "badge-glow" : undefined}>
             {p.pr ? `PR${p.pr.number ? ` #${p.pr.number}` : ""} · ${p.pr.state ?? "?"}${p.pr.attention && p.pr.attention !== "none" && p.pr.attention !== p.pr.state ? ` · ${p.pr.attention.replace(/_/g, " ")}` : ""}${p.pr.checks ? ` · checks ${p.pr.checks}` : ""}` : `PR${prNumber(p.url) ? ` #${prNumber(p.url)}` : ""}`}
           </Kind>
         </ProofLink>
@@ -474,7 +483,7 @@ export function History({ d }: { d: Deliverable }) {
 }
 
 /** A deliverable's title, its project and its state, as a shadcn card header. */
-function Head({ d }: { d: Deliverable }) {
+function Head({ d, settling = false }: { d: Deliverable; settling?: boolean }) {
   const projectName = useProjectName();
   return (
     <CardHeader className="px-5">
@@ -483,15 +492,20 @@ function Head({ d }: { d: Deliverable }) {
       </CardTitle>
       <CardDescription>{projectName(d.project)}</CardDescription>
       <CardAction>
-        <StateChip d={d} />
+        <StateChip d={d} settling={settling} />
       </CardAction>
     </CardHeader>
   );
 }
 
 /** "in review · rev 2" while it waits for the owner; afterwards its state (the wide tab's detail shows past ones too). */
-export function StateChip({ d }: { d: Deliverable }) {
-  if (d.state !== "review") return <Kind of={d.state}>{STATE_WORD[d.state]}</Kind>;
+export function StateChip({ d, settling = false }: { d: Deliverable; settling?: boolean }) {
+  if (d.state !== "review")
+    return (
+      <Kind of={d.state} data-settle={settling ? "badge" : undefined}>
+        {STATE_WORD[d.state]}
+      </Kind>
+    );
   return <Kind of="review">{d.rev > 1 ? `in review · rev ${d.rev}` : "in review"}</Kind>;
 }
 
@@ -535,28 +549,29 @@ export function useWhole(d: Deliverable): Deliverable | null {
   }, [need, whole, d]);
 }
 
-/** A card while its deliverable loads whole: its head as it will be, the body held by skeletons. */
 function CardLoading({ d }: { d: Deliverable }) {
+  const phone = useTouchPhone();
   return (
     <Card role="article" data-shown={d.id} aria-busy="true" className="gap-4 py-5">
       <Head d={d} />
-      <CardContent className="grid gap-3 px-5" role="status">
-        <span className="sr-only">Loading…</span>
-        <Skeleton className="h-4 w-56" />
-        <Skeleton className="aspect-video w-full" />
+      <CardContent className="px-5">
+        <DeliverableCardBodySkeleton phone={phone} />
       </CardContent>
     </Card>
   );
 }
 
-export function DeliverableCard(props: { d: Deliverable; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; closed?: boolean; onOpen?: (id: string) => void; dock?: boolean; onDone?: () => void }) {
+export function DeliverableCard(props: { d: Deliverable; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; closed?: boolean; onOpen?: (id: string) => void; dock?: boolean; onDone?: () => void; settling?: boolean }) {
   useGate();
   const whole = useWhole(props.d);
+  const { reveal } = useSkeletonDelay(!whole);
+  const ownSettling = useSettleState(props.d.id, props.d.state, undefined, { disabled: props.settling !== undefined });
+  const settling = props.settling ?? ownSettling;
   if (matchesAction(gate.lock?.action, props.d.id, props.d.rev)) return <Sent />;
-  return whole ? <WholeCard {...props} d={whole} /> : <CardLoading d={props.d} />;
+  return whole ? <WholeCard {...props} d={whole} reveal={reveal} settling={settling} /> : <CardLoading d={props.d} />;
 }
 
-function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false, onOpen, dock = false, onDone }: { d: Deliverable; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; closed?: boolean; onOpen?: (id: string) => void; dock?: boolean; onDone?: () => void }) {
+function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false, onOpen, dock = false, onDone, reveal = false, settling = false }: { d: Deliverable; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; closed?: boolean; onOpen?: (id: string) => void; dock?: boolean; onDone?: () => void; reveal?: boolean; settling?: boolean }) {
   const latest = d.revisions.find((r) => r.rev === d.rev) ?? d.revisions[d.revisions.length - 1];
   const proof = latest?.proof ?? [];
   const media = proof.filter((p) => p.kind === "image" || p.kind === "video");
@@ -566,15 +581,15 @@ function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false, onOpe
   // the opened item (the feed's item, Scope, a past one) it is whole
   const phone = useTouchPhone();
   const [opened, setOpened] = useActionDraft(`review:${d.id}@${d.rev}:opened`, false);
-  if (closed && phone && !opened) return <CompactCard d={d} summary={latest?.summary ?? d.summary} shot={media.find((m) => m.kind === "image") ?? null} refetchAll={refetchAll} onOpen={() => (onOpen ? onOpen(d.id) : setOpened(true))} />;
-  if (short && latest) return <ShortCard d={d} rev={latest} layout={short} media={media} files={files} refetchAll={refetchAll} outputs={outputs} outputsAfter={outputsAfter} dock={dock} onDone={onDone} />;
+  if (closed && phone && !opened) return <CompactCard d={d} summary={latest?.summary ?? d.summary} shot={media.find((m) => m.kind === "image") ?? null} refetchAll={refetchAll} onOpen={() => (onOpen ? onOpen(d.id) : setOpened(true))} settling={settling} />;
+  if (short && latest) return <ShortCard d={d} rev={latest} layout={short} media={media} files={files} refetchAll={refetchAll} outputs={outputs} outputsAfter={outputsAfter} dock={dock} onDone={onDone} reveal={reveal} settling={settling} />;
   const card = (
-    <Card role="article" data-deliverable={!dock && d.state === "review" ? d.id : undefined} {...(!dock && d.state === "review" ? keyRowData(d.id, null) : {})} data-shown={d.id} className="gap-4 py-5">
-      <Head d={d} />
-      <CardContent className="px-5">
+    <Card role="article" data-deliverable={!dock && d.state === "review" ? d.id : undefined} {...(!dock && d.state === "review" ? keyRowData(d.id, null) : {})} data-shown={d.id} data-settle={settling ? "row" : undefined} className="gap-4 py-5">
+      <Head d={d} settling={settling} />
+      <CardContent className="px-5" data-skeleton-reveal={reveal ? "" : undefined}>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <AgentFace face={{ mon: d.leadMon, persona: d.leadPersona }} address={d.lead} size={28} />
-          <Who address={d.lead} nowrap />
+          <DeliverableLead address={d.lead} />
           {d.leadPersona ? <span data-lead-persona="">{personaName(d.leadPersona)}</span> : null}
           <span>{when(d.updatedAt)}</span>
         </div>
@@ -611,17 +626,17 @@ function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false, onOpe
  * A deliverable closed on a phone: the title (two lines at most) beside a small square of its first screenshot, one
  * meta line, the summary in two lines, and the two answers. The title, the shot and the summary open the full card.
  */
-function CompactCard({ d, summary, shot, refetchAll, onOpen }: { d: Deliverable; summary: string; shot: Proof | null; refetchAll: () => void; onOpen: () => void }) {
+function CompactCard({ d, summary, shot, refetchAll, onOpen, settling = false }: { d: Deliverable; summary: string; shot: Proof | null; refetchAll: () => void; onOpen: () => void; settling?: boolean }) {
   const projectName = useProjectName();
   return (
-    <Card role="article" data-deliverable={d.state === "review" ? d.id : undefined} {...(d.state === "review" ? keyRowData(d.id, null) : {})} data-shown={d.id} data-layout="compact" className="gap-0 p-3">
+    <Card role="article" data-deliverable={d.state === "review" ? d.id : undefined} {...(d.state === "review" ? keyRowData(d.id, null) : {})} data-shown={d.id} data-layout="compact" data-settle={settling ? "row" : undefined} className="gap-0 p-3">
       <div className="flex min-w-0 items-start gap-3">
         <Button type="button" variant="ghost" className="block h-auto min-h-11 min-w-0 flex-1 p-0 text-left font-normal whitespace-normal hover:bg-transparent" onClick={onOpen} data-open-deliverable={d.id}>
           <span role="heading" aria-level={3} className="line-clamp-2 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">
             {d.title}
           </span>
           <span className="mt-0.5 block truncate text-xs text-muted-foreground" data-meta-line="">
-            {projectName(d.project)} · <span data-compact-state={d.state}>{d.state === "review" ? (d.rev > 1 ? `in review · rev ${d.rev}` : "in review") : STATE_WORD[d.state]}</span> · {age(d.updatedAt, Date.now())} ago
+            {projectName(d.project)} · <span data-compact-state={d.state} data-settle={settling ? "badge" : undefined}>{d.state === "review" ? (d.rev > 1 ? `in review · rev ${d.rev}` : "in review") : STATE_WORD[d.state]}</span> · {age(d.updatedAt, Date.now())} ago
           </span>
         </Button>
         {shot ? (
@@ -643,15 +658,19 @@ function CompactCard({ d, summary, shot, refetchAll, onOpen }: { d: Deliverable;
  * it was settled), then its files as full items: images and videos inline at full width, the rest as rows with name,
  * kind and size, and Open folder; then its links and PRs, and its history.
  */
-export function PastDeliverable(props: { d: Deliverable; files: FileItem[]; folders: FoldersState; refetchAll: () => void; outputsAfter: () => void }) {
+export function PastDeliverable(props: { d: Deliverable; files: FileItem[]; folders: FoldersState; refetchAll: () => void; outputsAfter: () => void; settling?: boolean }) {
   useGate();
   const whole = useWhole(props.d);
+  const { reveal } = useSkeletonDelay(!whole);
+  const ownSettling = useSettleState(props.d.id, props.d.state, undefined, { disabled: props.settling !== undefined });
+  const settling = props.settling ?? ownSettling;
   if (matchesAction(gate.lock?.action, props.d.id, props.d.rev)) return <Sent />;
-  return whole ? <PastWhole {...props} d={whole} /> : <CardLoading d={props.d} />;
+  return whole ? <PastWhole {...props} d={whole} reveal={reveal} settling={settling} /> : <CardLoading d={props.d} />;
 }
 
-function PastWhole({ d, files, folders, refetchAll, outputsAfter }: { d: Deliverable; files: FileItem[]; folders: FoldersState; refetchAll: () => void; outputsAfter: () => void }) {
-  if (d.state === "review") return <DeliverableCard d={d} refetchAll={refetchAll} outputs={[]} outputsAfter={outputsAfter} />;
+function PastWhole({ d, files, folders, refetchAll, outputsAfter, reveal = false, settling = false }: { d: Deliverable; files: FileItem[]; folders: FoldersState; refetchAll: () => void; outputsAfter: () => void; reveal?: boolean; settling?: boolean }) {
+  const phone = useTouchPhone();
+  if (d.state === "review") return <DeliverableCard d={d} refetchAll={refetchAll} outputs={[]} outputsAfter={outputsAfter} settling={settling} />;
   const rev = shownRevision(d);
   const host = folders.data?.hostId ?? null;
   const folder = folders.data?.folders[d.id];
@@ -659,12 +678,12 @@ function PastWhole({ d, files, folders, refetchAll, outputsAfter }: { d: Deliver
   const rest = files.filter((f) => !media.includes(f));
   const links = (rev?.proof ?? []).filter((p) => p.url);
   return (
-    <Card role="article" data-shown={d.id} data-past-detail={d.id} className="gap-4 py-5">
-      <Head d={d} />
-      <CardContent className="grid gap-3 px-5">
+    <Card role="article" data-shown={d.id} data-past-detail={d.id} data-settle={settling ? "row" : undefined} className="gap-4 py-5">
+      <Head d={d} settling={settling} />
+      <CardContent className="grid gap-3 px-5" data-skeleton-reveal={reveal ? "" : undefined}>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <AgentFace face={{ mon: d.leadMon, persona: d.leadPersona }} address={d.lead} size={28} />
-          <Who address={d.lead} nowrap />
+          <DeliverableLead address={d.lead} />
           {d.leadPersona ? <span data-lead-persona="">{personaName(d.leadPersona)}</span> : null}
           <span>{when(d.updatedAt)}</span>
         </div>
@@ -682,11 +701,7 @@ function PastWhole({ d, files, folders, refetchAll, outputsAfter }: { d: Deliver
             <OpenFolder folder={folder} host={host} />
           </div>
           {!folders.data && !folders.error ? (
-            <div role="status" className="grid gap-2">
-              <span className="sr-only">Loading…</span>
-              <Skeleton className="aspect-video w-full" />
-              <Skeleton className="h-4 w-56" />
-            </div>
+            <DeliverableFilesSkeleton phone={phone} />
           ) : files.length === 0 ? (
             <p className="m-0 text-sm text-muted-foreground">No files: its proof is links only.</p>
           ) : (
@@ -718,7 +733,7 @@ function PastWhole({ d, files, folders, refetchAll, outputsAfter }: { d: Deliver
 }
 
 /** A deliverable with points: pictures, then each decision and finding in a line; the rest closed. */
-function ShortCard({ d, rev, layout, media, files, refetchAll, outputs, outputsAfter, dock = false, onDone }: { d: Deliverable; rev: Deliverable["revisions"][number]; layout: NonNullable<ReturnType<typeof lessText>>; media: Proof[]; files: Proof[]; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; dock?: boolean; onDone?: () => void }) {
+function ShortCard({ d, rev, layout, media, files, refetchAll, outputs, outputsAfter, dock = false, onDone, reveal = false, settling = false }: { d: Deliverable; rev: Deliverable["revisions"][number]; layout: NonNullable<ReturnType<typeof lessText>>; media: Proof[]; files: Proof[]; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; dock?: boolean; onDone?: () => void; reveal?: boolean; settling?: boolean }) {
   const part = (p: (typeof layout.parts)[number]) => {
     switch (p) {
       case "context":
@@ -758,12 +773,12 @@ function ShortCard({ d, rev, layout, media, files, refetchAll, outputs, outputsA
     }
   };
   const card = (
-    <Card role="article" data-deliverable={!dock && d.state === "review" ? d.id : undefined} {...(!dock && d.state === "review" ? keyRowData(d.id, null) : {})} data-shown={d.id} data-layout="short" className="gap-4 py-5">
-      <Head d={d} />
-      <CardContent className="px-5">
+    <Card role="article" data-deliverable={!dock && d.state === "review" ? d.id : undefined} {...(!dock && d.state === "review" ? keyRowData(d.id, null) : {})} data-shown={d.id} data-layout="short" data-settle={settling ? "row" : undefined} className="gap-4 py-5">
+      <Head d={d} settling={settling} />
+      <CardContent className="px-5" data-skeleton-reveal={reveal ? "" : undefined}>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <AgentFace face={{ mon: d.leadMon, persona: d.leadPersona }} address={d.lead} size={28} />
-          <Who address={d.lead} nowrap />
+          <DeliverableLead address={d.lead} />
           {d.leadPersona ? <span data-lead-persona="">{personaName(d.leadPersona)}</span> : null}
           <span>{when(d.updatedAt)}</span>
         </div>
@@ -820,7 +835,7 @@ function HistoryRows({ children }: { children: ReactNode }) {
   return useDeferredValue(children);
 }
 
-export function DeliverablesView({ q, refetchAll, item, onItem, onScope, onBoard, files = false, onStep, onBack }: { onBoard?: (id: string) => void; onScope?: (slug: string, task?: string) => void; item?: string; onItem: (id: string) => void; q: Query; refetchAll: () => void; files?: boolean; onStep?: (id: string) => void; onBack?: () => void }) {
+export function DeliverablesView({ q, refetchAll, item, onItem, onBoard, files = false, onStep, onBack }: { onBoard?: (id: string) => void; item?: string; onItem: (id: string) => void; q: Query; refetchAll: () => void; files?: boolean; onStep?: (id: string) => void; onBack?: () => void }) {
   useGate();
   const projectName = useProjectName();
   const root = useRef<HTMLDivElement | null>(null);
@@ -948,21 +963,35 @@ export function DeliverablesView({ q, refetchAll, item, onItem, onScope, onBoard
     }
     return true;
   }, { selected: picked, select: pick });
-  if (!data || !drawn) return <ReadState q={data ? { ...q, data: undefined, error: null } : q} what="the deliverables" />;
-  // a scoping project's deliverables in review are reviewed in the Scope tab; once decided they file here as usual
+  const loadingList = !data || !drawn;
+  const { reveal: listReveal } = useSkeletonDelay(loadingList);
+  const allOnTab = useMemo(() => (data ? data.filter(onDeliverablesTab) : []), [data]);
+  const settlingDeliverableIds = useSettleIds(
+    allOnTab.map((d) => ({ id: d.id, state: d.state })),
+    root,
+    { phone },
+  );
+  if (loadingList) {
+    return (
+      <div ref={setRoot} data-deliverables-width={width} data-fits-pane={wide && coarse ? "" : undefined} className={wide && coarse ? "flex min-h-0 flex-1 flex-col" : undefined}>
+        {q.error && !data ? (
+          <ReadState q={q} what="the deliverables" />
+        ) : (
+          <DeliverablesListSkeleton wide={wide} coarse={coarse} phone={phone} />
+        )}
+      </div>
+    );
+  }
   if (linkedId && !listId) {
     return <div ref={setRoot} data-deliverables-width={width}>
       {linked?.board ? <Btn onClick={() => onBoard?.(linked.board!.id)}>{linked.title} · Open Multiplayer</Btn>
-        : linked?.scope && linked.project ? <Btn onClick={() => onScope?.(linked.project!, linked.scopeTask)}>{linked.title} · Open Scope</Btn>
         : <EmptyState title="Proof unavailable" text="This proof could not be found." />}
     </div>;
   }
-  const all = data.filter(onDeliverablesTab);
+  const all = allOnTab;
   const tab = deliverablesTab(all, offBoards(data, outputs.data ?? []), view, sorted, folders.data?.folders ?? {});
   const review = tab.review;
   const reviewAction = gate.lock?.action?.kind === "approve" || gate.lock?.action?.kind === "changes" ? gate.lock.action : null;
-  const scoped = data.filter(d => d.scope && !d.board && d.state === "review" && d.project);
-  const scopeLinks = scoped.map(d => <Btn key={d.id} tone="ghost" className="min-h-11 justify-start" onClick={() => onScope?.(d.project!, d.scopeTask)}>{d.title} · Open Scope</Btn>);
   const filesState = { loaded: outputs.data !== undefined, error: outputs.error?.message ?? null };
   const foldersState: FoldersState = { data: folders.data, error: folders.error?.message ?? null };
   const empty = <EmptyState title="Nothing to review" text="Leads deliver finished work here with proof (orch_deliver). You approve it or send it back." />;
@@ -977,7 +1006,7 @@ export function DeliverablesView({ q, refetchAll, item, onItem, onScope, onBoard
   };
   const rows = (pick?: { id: string | null; on: (id: string) => void }) => (
     <HistoryRows>
-      <PastRows revealId={revealId} onRevealed={() => setRevealId(undefined)} tab={tab} view={view} setView={setView} outputs={filesState} folders={foldersState} outputsAfter={refetchOutputs} refetchAll={refetchAll} pick={pick} onDeliverable={showDeliverable} />
+      <PastRows revealId={revealId} onRevealed={() => setRevealId(undefined)} tab={tab} view={view} setView={setView} outputs={filesState} folders={foldersState} outputsAfter={refetchOutputs} refetchAll={refetchAll} pick={pick} onDeliverable={showDeliverable} settlingIds={settlingDeliverableIds} />
     </HistoryRows>
   );
   if (!wide) {
@@ -996,12 +1025,11 @@ export function DeliverablesView({ q, refetchAll, item, onItem, onScope, onBoard
     } : undefined;
     return (
       <ShowsProof.Provider value={shows}>
-      <div ref={setRoot} data-deliverables-width={width}>
+      <div ref={setRoot} data-deliverables-width={width} data-skeleton-reveal={listReveal ? "" : undefined}>
         <div className="flex flex-col gap-4 pb-8" data-layout="column" style={{ maxWidth: capped(768), marginInline: "auto" }}>
           <ReadState q={q} what="the deliverables" />
           {reviewingHere ? <Sent /> : null}
-          {off ? null : scopeLinks}
-          {off ? null : review.length === 0 ? (scoped.length ? null : phone ? nothing : empty) : review.map((r) => <DeliverableCard key={r.d.id} d={r.d} refetchAll={refetchAll} outputs={r.outputs} outputsAfter={refetchOutputs} closed onOpen={open} />)}
+          {off ? null : review.length === 0 ? (phone ? nothing : empty) : review.map((r) => <DeliverableCard key={r.d.id} d={r.d} refetchAll={refetchAll} outputs={r.outputs} outputsAfter={refetchOutputs} closed onOpen={open} />)}
           <h2 className="m-0 text-base leading-6 font-semibold">{heading}</h2>
           <PastControls tab={tab} view={view} setView={setView} />
           {rows()}
@@ -1021,15 +1049,14 @@ export function DeliverablesView({ q, refetchAll, item, onItem, onScope, onBoard
   showing.current = (id) => !filesView && shown?.id === id;
   return (
     <ShowsProof.Provider value={shows}>
-    <div ref={setRoot} data-deliverables-width={width} data-fits-pane={coarse ? "" : undefined} className={coarse ? "flex min-h-0 flex-1 flex-col" : undefined}>
+    <div ref={setRoot} data-deliverables-width={width} data-fits-pane={coarse ? "" : undefined} data-skeleton-reveal={listReveal ? "" : undefined} className={coarse ? "flex min-h-0 flex-1 flex-col" : undefined}>
       <div className={coarse ? "flex min-h-0 flex-1 flex-col" : "pb-8"} data-layout="list-detail">
         <ReadState q={q} what="the deliverables" />
         <div className={coarse ? "grid min-h-0 flex-1 grid-cols-[minmax(300px,360px)_minmax(0,1fr)] items-stretch gap-4 overflow-hidden" : "grid grid-cols-[minmax(340px,420px)_minmax(0,1fr)] items-start gap-6"}>
           <nav className={coarse ? "flex min-h-0 min-w-0 flex-col gap-6 overflow-y-auto pb-8" : "flex min-w-0 flex-col gap-6"} aria-label="Deliverables">
             <section aria-label="In review" hidden={off}>
-              <h2 className="m-0 mb-2 text-base leading-6 font-semibold">In review · {review.length + scoped.length}</h2>
-              {scopeLinks}
-              {review.length === 0 && !scoped.length ? (
+              <h2 className="m-0 mb-2 text-base leading-6 font-semibold">In review · {review.length}</h2>
+              {review.length === 0 ? (
                 nothing
               ) : (
                 <ul className="m-0 grid list-none gap-0.5 p-0" role="list">
@@ -1069,10 +1096,10 @@ export function DeliverablesView({ q, refetchAll, item, onItem, onScope, onBoard
                 <Sent />
               ) : shown ? (
                 shown.state === "review" ? (
-                  <DeliverableCard key={shown.id} d={shown} refetchAll={refetchAll} outputs={shownOutputs} outputsAfter={refetchOutputs} dock={coarse} />
+                  <DeliverableCard key={shown.id} d={shown} refetchAll={refetchAll} outputs={shownOutputs} outputsAfter={refetchOutputs} dock={coarse} settling={settlingDeliverableIds.has(shown.id)} />
                 ) : (
                   <div className={coarse ? "min-h-0 flex-1 overflow-y-auto pb-8" : undefined}>
-                    <PastDeliverable key={shown.id} d={shown} files={tab.filesBy.get(shown.id) ?? []} folders={foldersState} refetchAll={refetchAll} outputsAfter={refetchOutputs} />
+                    <PastDeliverable key={shown.id} d={shown} files={tab.filesBy.get(shown.id) ?? []} folders={foldersState} refetchAll={refetchAll} outputsAfter={refetchOutputs} settling={settlingDeliverableIds.has(shown.id)} />
                   </div>
                 )
               ) : (

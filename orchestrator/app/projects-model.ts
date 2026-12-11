@@ -1,4 +1,5 @@
 import { WRITES, type Board, type BoardTask, type Card, type Deliverables, type NeedsYou, type Projects, type Watchers } from "../contract.ts";
+import type { Workstream } from "../core/workstreams.ts";
 export {
   WORKSTREAM_STAGES,
   deriveWorkstreams,
@@ -12,7 +13,6 @@ export {
 } from "../core/workstreams.ts";
 import { KEY_STEP, storage } from "./column-widths.ts";
 import { where, type TargetLike } from "./keys.ts";
-import type { ScopeChild } from "./kit.ts";
 import type { OwnerItem } from "./owner-queue.ts";
 import type { DockSheet } from "./projects-rail.tsx";
 
@@ -168,6 +168,13 @@ export type OffClockAction = {
 
 export function isLeadLive(lead: Project["lead"]): boolean {
   return !!lead && !["stopped", "archived"].includes(lead.status);
+}
+
+export function isProjectRunning(project: Project, workstreams?: readonly Workstream[]): boolean {
+  if (project.summary?.leadWorking || (project.summary?.threads.working ?? 0) > 0) return true;
+  if (project.lead?.status === "active") return true;
+  if (workstreams?.some((w) => w.running || w.condition === "checks running")) return true;
+  return (project.prs ?? []).some((pr) => pr.state === "open" && (pr.checks === "pending" || pr.checks === "running"));
 }
 
 export function hasBlocker(project: Project, tasks?: readonly BoardTask[]): boolean {
@@ -327,20 +334,27 @@ export function projectStepsFreshness(project: Project, now: number): string | n
 export function partitionProjects(
   projects: readonly Project[],
   itemsByProject: ReadonlyMap<string, readonly OwnerItem[]>,
-): { active: Project[]; scoping: Project[]; offClock: Project[] } {
+): { active: Project[]; offClock: Project[] } {
   const active: Project[] = [];
-  const scoping: Project[] = [];
   const offClock: Project[] = [];
   for (const p of projects) {
-    if (p.archivedAt != null || p.heldAt != null || !isLeadLive(p.lead)) {
+    const items = itemsByProject.get(p.slug) ?? [];
+    if (p.archivedAt != null || p.heldAt != null) {
       offClock.push(p);
       continue;
     }
-    if (p.mode === "scoping") {
-      scoping.push(p);
+    if (!isLeadLive(p.lead)) {
+      if (p.mode === "scoping" && items.length > 0) {
+        active.push(p);
+      } else {
+        offClock.push(p);
+      }
       continue;
     }
-    const items = itemsByProject.get(p.slug) ?? [];
+    if (p.mode === "scoping") {
+      active.push(p);
+      continue;
+    }
     const hasOpenPr = (p.prs ?? []).some((pr) => pr.state === "open");
     if (p.summary?.motion === "quiet" && items.length === 0 && !hasOpenPr) {
       offClock.push(p);
@@ -348,7 +362,7 @@ export function partitionProjects(
     }
     active.push(p);
   }
-  return { active, scoping, offClock };
+  return { active, offClock };
 }
 
 export function offClockActions(offClock: readonly Project[]): OffClockAction[] {
@@ -384,7 +398,7 @@ export function railAskPolicy(item: OwnerItem): RailAskPolicy {
     return { mode: "sheet", label: "Open" };
   }
   const c = item.card;
-  if (c.merge || isPlanCard(c)) return { mode: "sheet", label: "Review" };
+  if (c.merge || c.kind === "plan" || isPlanCard(c)) return { mode: "sheet", label: "Review" };
   if (c.statusAsk || c.scopingDone || c.options.length === 0) return { mode: "sheet", label: "Reply" };
   const rec = c.options.find((o) => o.recommended) ?? c.options[0]!;
   if (rec.label.length > RAIL_ONE_CLICK_MAX) return { mode: "sheet", label: "Answer" };
@@ -396,44 +410,22 @@ export function railItemKindLabel(item: OwnerItem): string {
   if (item.kind === "action") return "Action";
   if (item.kind === "interaction") return "Prompt";
   if (item.card.merge) return "Merge";
-  if (item.card.scopingDone) return "Scoping";
-  if (isPlanCard(item.card)) return "Plan";
+  if (item.card.scopingDone) return "Scoping done?";
+  if (item.card.statusAsk) return "Status ask";
+  if (item.card.kind === "plan" || isPlanCard(item.card)) return "Plan";
   return "Question";
 }
 
 export type MotionItem =
-  | { id: string; kind: "scoping"; slug: string; title: string; sub: string; badge: string; scopeKey: string }
   | { id: string; kind: "wait"; title: string; sub: string; badge: string; prUrl: string }
   | { id: string; kind: "job"; title: string; sub: string; badge: string };
 
 export function deriveAlsoInMotion({
-  scoping,
-  scopeChildren,
   watchers,
 }: {
-  scoping: readonly Project[];
-  scopeChildren?: ReadonlyMap<string, ScopeChild[]>;
   watchers?: Watchers;
 }): MotionItem[] {
   const out: MotionItem[] = [];
-  for (const p of scoping) {
-    const tasks = p.tasks ?? [];
-    const kids = scopeChildren?.get(p.slug) ?? [];
-    const firstTask = tasks[0]?.name ?? kids[0]?.entry.task?.name;
-    const count = tasks.length || kids.length;
-    const sub = firstTask
-      ? `${firstTask}${count > 0 ? ` · ${count} ${count === 1 ? "task" : "tasks"} open` : ""}`
-      : p.status?.goal || "Working out the scope";
-    out.push({
-      id: p.slug,
-      kind: "scoping",
-      slug: p.slug,
-      title: p.name?.trim() || p.slug,
-      sub,
-      badge: "scoping",
-      scopeKey: kids[0]?.entry.key ?? p.slug,
-    });
-  }
   for (const w of watchers?.waits ?? []) {
     const num = /\/pull\/(\d+)/.exec(w.prUrl)?.[1];
     const project = /^(?:lead|thread):([^:]+)/.exec(w.owner)?.[1] ?? w.owner;
@@ -613,9 +605,11 @@ export function liveSheet(
   projects: readonly { slug: string }[],
   needs?: Pick<NeedsYou, "deferred" | "triaging" | "actions">,
   deliverables?: readonly { id: string; state?: string }[],
+  scopeItems?: readonly { id: string }[],
 ): DockSheet {
   if (sheet?.kind === "item") {
     if (items.some((i) => i.id === sheet.id)) return sheet;
+    if (scopeItems?.some((i) => i.id === sheet.id)) return sheet;
     if (sheet.deliverable && deliverables?.some((d) => d.id === sheet.id && d.state !== "withdrawn")) return sheet;
     return null;
   }

@@ -4,14 +4,15 @@
 // gutter. 2026-11-17 (the shadcn pass): the dots are bb's success, destructive and warning tokens, and the tab's buttons,
 // filters and confirm are app/ui's. On a narrow panel (a phone) every line wraps and nothing is cut; on a wide one a shortened line carries its
 // full text as a title.
-import { useState } from "react";
-import { ChevronDown, ChevronRight, Info } from "lucide-react";
+import { useRef, useState } from "react";
+import { ChevronRight, Info } from "lucide-react";
 import { styleHref } from "./style-href.ts";
 import type { StaleReplyWait, SummaryWait } from "../contract.ts";
 import { STALE_WAIT_RULE } from "../core/history.ts";
 import { foldStaleWaits, waitLine } from "./command-center.ts";
 import { FoldSection } from "./fold-section.tsx";
 import { age } from "./lanes.ts";
+import { useFoldPresence } from "./motion.ts";
 import { FOLD_DEFAULT_LIMIT, useProjectFold } from "./pr-groups.ts";
 import { RefText } from "./ref-text.tsx";
 import { Button } from "./ui/button.tsx";
@@ -125,34 +126,38 @@ function StaleWaitGroup({
   projectSlug?: string;
 }) {
   const [open, setOpen] = useStaleFold(projectSlug, `stale:${g.who}`);
+  const foldRef = useRef<HTMLDivElement>(null);
+  const fold = useFoldPresence(open, foldRef, { phone });
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <div data-stale-wait-group={g.who} className="min-w-0">
         <CollapsibleTrigger asChild>
           <Button type="button" variant="ghost" size="sm" className={btnCls} data-stale-wait-toggle={g.who} title={STALE_WAIT_RULE}>
-            {open ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />}
+            <ChevronRight className="size-3.5 shrink-0" data-fold-chevron="" data-open={open ? "true" : "false"} aria-hidden />
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{g.summary}</span>
             <span className="shrink-0 whitespace-nowrap tabular-nums">{age(g.newest, now)}</span>
           </Button>
         </CollapsibleTrigger>
-        <CollapsibleContent>
-          {open ? (
-            <ul className={phone ? "m-0 list-none divide-y border-t p-0" : "m-0 flex list-none flex-col gap-1 py-1 pl-6 pr-2"}>
-              {g.items.map((it) => (
-                <li
-                  key={it.id}
-                  data-stale-wait-row={it.id}
-                  data-wait-stale="true"
-                  className={phone ? "flex min-w-0 items-baseline justify-between gap-2 px-4 py-2 text-xs text-muted-foreground" : "flex min-w-0 items-baseline justify-between gap-2 text-xs text-muted-foreground"}
-                >
-                  <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{it.label}</span>
-                  <span className="shrink-0 whitespace-nowrap tabular-nums">
-                    {age(it.since, now)}
-                    {it.expired ? " · >7d" : ""}
-                  </span>
-                </li>
-              ))}
-            </ul>
+        <CollapsibleContent ref={foldRef} forceMount={fold.mounted || undefined} className="orch-fold-grid" data-fold-state={fold.phase}>
+          {fold.mounted ? (
+            <div className="orch-fold-inner">
+              <ul className={phone ? "m-0 list-none divide-y border-t p-0" : "m-0 flex list-none flex-col gap-1 py-1 pl-6 pr-2"}>
+                {g.items.map((it) => (
+                  <li
+                    key={it.id}
+                    data-stale-wait-row={it.id}
+                    data-wait-stale="true"
+                    className={phone ? "flex min-w-0 items-baseline justify-between gap-2 px-4 py-2 text-xs text-muted-foreground" : "flex min-w-0 items-baseline justify-between gap-2 text-xs text-muted-foreground"}
+                  >
+                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{it.label}</span>
+                    <span className="shrink-0 whitespace-nowrap tabular-nums">
+                      {age(it.since, now)}
+                      {it.expired ? " · >7d" : ""}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           ) : null}
         </CollapsibleContent>
       </div>
@@ -176,23 +181,27 @@ function StaleWaitMany({
   projectSlug?: string;
 }) {
   const [open, setOpen] = useStaleFold(projectSlug, "stale:all");
+  const foldRef = useRef<HTMLDivElement>(null);
+  const fold = useFoldPresence(open, foldRef, { phone });
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <div data-stale-wait-many="" className="min-w-0">
         <CollapsibleTrigger asChild>
           <Button type="button" variant="ghost" size="sm" className={btnCls} data-stale-wait-many-toggle="" title={STALE_WAIT_RULE}>
-            {open ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />}
+            <ChevronRight className="size-3.5 shrink-0" data-fold-chevron="" data-open={open ? "true" : "false"} aria-hidden />
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
               {visibleCount} older {visibleCount === 1 ? "message" : "messages"} across {visible.length} recipients, no reply
             </span>
           </Button>
         </CollapsibleTrigger>
-        <CollapsibleContent>
-          {open ? (
-            <div className={phone ? "flex min-w-0 flex-col divide-y border-t" : "flex min-w-0 flex-col gap-1 pl-4"}>
-              {visible.map((g) => (
-                <StaleWaitGroup key={g.who} g={g} now={now} phone={phone} btnCls={btnCls} projectSlug={projectSlug} />
-              ))}
+        <CollapsibleContent ref={foldRef} forceMount={fold.mounted || undefined} className="orch-fold-grid" data-fold-state={fold.phase}>
+          {fold.mounted ? (
+            <div className="orch-fold-inner">
+              <div className={phone ? "flex min-w-0 flex-col divide-y border-t" : "flex min-w-0 flex-col gap-1 pl-4"}>
+                {visible.map((g) => (
+                  <StaleWaitGroup key={g.who} g={g} now={now} phone={phone} btnCls={btnCls} projectSlug={projectSlug} />
+                ))}
+              </div>
             </div>
           ) : null}
         </CollapsibleContent>
@@ -217,36 +226,40 @@ function StaleWaitArchived({
   projectSlug?: string;
 }) {
   const [open, setOpen] = useStaleFold(projectSlug, "stale:archived");
+  const foldRef = useRef<HTMLDivElement>(null);
+  const fold = useFoldPresence(open, foldRef, { phone });
   return (
     <Collapsible open={open} onOpenChange={setOpen}>
       <div data-stale-wait-archived="">
         <CollapsibleTrigger asChild>
           <Button type="button" variant="ghost" size="sm" className={btnCls} data-stale-wait-archived-toggle="" title={STALE_WAIT_RULE}>
-            {open ? <ChevronDown className="size-3.5 shrink-0" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0" aria-hidden />}
+            <ChevronRight className="size-3.5 shrink-0" data-fold-chevron="" data-open={open ? "true" : "false"} aria-hidden />
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
               {archivedCount} older {archivedCount === 1 ? "message" : "messages"} (&gt;7d), no reply
             </span>
           </Button>
         </CollapsibleTrigger>
-        <CollapsibleContent>
-          {open ? (
-            <ul className={phone ? "m-0 list-none divide-y border-t p-0" : "m-0 flex list-none flex-col gap-1 py-1 pl-6 pr-2"}>
-              {expiredOnly.flatMap((g) =>
-                g.items.map((it) => (
-                  <li
-                    key={it.id}
-                    data-stale-wait-row={it.id}
-                    data-wait-stale="true"
-                    className={phone ? "flex min-w-0 items-baseline justify-between gap-2 px-4 py-2 text-xs text-muted-foreground" : "flex min-w-0 items-baseline justify-between gap-2 text-xs text-muted-foreground"}
-                  >
-                    <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
-                      {g.displayWho}: {it.label}
-                    </span>
-                    <span className="shrink-0 whitespace-nowrap tabular-nums">{age(it.since, now)}</span>
-                  </li>
-                )),
-              )}
-            </ul>
+        <CollapsibleContent ref={foldRef} forceMount={fold.mounted || undefined} className="orch-fold-grid" data-fold-state={fold.phase}>
+          {fold.mounted ? (
+            <div className="orch-fold-inner">
+              <ul className={phone ? "m-0 list-none divide-y border-t p-0" : "m-0 flex list-none flex-col gap-1 py-1 pl-6 pr-2"}>
+                {expiredOnly.flatMap((g) =>
+                  g.items.map((it) => (
+                    <li
+                      key={it.id}
+                      data-stale-wait-row={it.id}
+                      data-wait-stale="true"
+                      className={phone ? "flex min-w-0 items-baseline justify-between gap-2 px-4 py-2 text-xs text-muted-foreground" : "flex min-w-0 items-baseline justify-between gap-2 text-xs text-muted-foreground"}
+                    >
+                      <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                        {g.displayWho}: {it.label}
+                      </span>
+                      <span className="shrink-0 whitespace-nowrap tabular-nums">{age(it.since, now)}</span>
+                    </li>
+                  )),
+                )}
+              </ul>
+            </div>
           ) : null}
         </CollapsibleContent>
       </div>

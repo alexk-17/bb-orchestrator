@@ -918,15 +918,6 @@ test("a CoS that moved itself and whose turn end the plugin missed is stopped at
   assert.deepEqual(s.engine.pendingMoveStops(), []);
 });
 
-test("the Projects page's Retry posts the same move of the old thread, never a move of its successor", () => {
-  const src = readFileSync(new URL("../app/projects.tsx", import.meta.url), "utf8");
-  const retry = src.slice(src.indexOf("function UnfinishedMove("), src.indexOf("const layoutCss"));
-  assert.match(retry, /const body: z\.input<typeof moveFreshBody> = \{ threadId: move\.from \};/);
-  assert.match(retry, /write\(WRITES\.moveFresh, body/);
-  assert.match(src, /moves\?\.map\(\(m\) => <UnfinishedMove key=\{m\.from\} move=\{m\}/);
-  assert.match(readFileSync(new URL("../app.tsx", import.meta.url), "utf8"), /moves=\{board\.data\?\.moves\}/);
-});
-
 /** Lets every flush and send the handlers started run to the end. */
 const settle = () => new Promise((r) => setTimeout(r, 50));
 

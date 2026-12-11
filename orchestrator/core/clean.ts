@@ -2,6 +2,9 @@
 // means nothing would be lost: no uncommitted files, and every commit of its branch is in its base branch (merged,
 // also by squash or a local merge without a PR) or on the remote (pushed). Requested 2026-11-14: resolve archives a
 // clean thread and refuses a dirty one with the reason. No bb or zod import, so node --test checks it.
+import { execFile } from "node:child_process";
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath } from "node:path";
 
 /** What bb--git workspaceStatus returns, as far as this reads it. */
 export type WorkspaceRead =
@@ -55,7 +58,268 @@ const COMMITTED = new Set(["clean", "committed_unmerged"]);
  */
 export const EXEMPT_NOTE = /^(handoff-[^/]*\.md|report\.md)$/;
 const exemptNote = (f: { path: string; status?: string }) => f.status === "??" && EXEMPT_NOTE.test(f.path);
-const list = (items: string[], max = 5) => items.slice(0, max).join(", ") + (items.length > max ? ` (+${items.length - max} more)` : "");
+const safeDisplay = (s: string) => s.replace(/[\r\n\t\x00-\x1f\x7f]/g, (c) => (c === "\n" ? "\\n" : c === "\r" ? "\\r" : c === "\t" ? "\\t" : `\\x${c.charCodeAt(0).toString(16).padStart(2, "0")}`));
+const list = (items: string[], max = 5) => items.slice(0, max).map(safeDisplay).join(", ") + (items.length > max ? ` (+${items.length - max} more)` : "");
+
+const IGNORED_TOOL_DIRS = new Set([
+  "node_modules",
+  ".cache",
+  "__pycache__",
+  ".venv",
+  "venv",
+  ".scratch-test",
+  ".scratch",
+  ".pytest_cache",
+  ".mypy_cache",
+  ".ruff_cache",
+  ".next",
+  ".turbo",
+  ".nx",
+  ".expo",
+  ".remote-sim",
+  ".tsx-render",
+  ".tmp",
+  ".vite",
+  ".parcel-cache",
+  ".eslintcache",
+  ".tox",
+  ".hypothesis",
+  "cdk.out",
+  ".cdk.out",
+  "out-tsc",
+  ".checkpoint-redis",
+  ".idea",
+  ".temp",
+  ".branches",
+]);
+const IGNORED_BUILD_DIRS = new Set(["dist", "build", "coverage", "target"]);
+const IGNORED_JUNK_FILES = new Set([".DS_Store", "next-env.d.ts", "expo-env.d.ts", ".env.worktree"]);
+const IGNORED_JUNK_EXTS = [".pyc", ".tsbuildinfo"] as const;
+const CLAUDE_RUNTIME_DIRS = new Set([".cc-writes", "checkpoints", "mailbox", ".claude"]);
+const CLAUDE_RUNTIME_FILES = new Set([
+  "context-receipts.log",
+  "CONTEXT.md",
+  "context-archive.md",
+  "settings.local.json",
+  "scheduled_tasks.json",
+  "scheduled_tasks.lock",
+  "agent-registry.json",
+  "first-run",
+  "assistant-daemon-state.json",
+]);
+const CLAUDE_GUARD_FILES = new Set(["commands", "hooks", "launch.json", "loop.md", "output-styles", "routines", "settings.json", "workflows"]);
+
+function isClaudeRuntimePath(parts: string[], dir: boolean): boolean {
+  const idx = parts.indexOf(".claude");
+  if (idx < 0) return false;
+  const rest = parts.slice(idx + 1);
+  if (rest.length === 0) return false;
+  if (rest.length === 1) return dir ? CLAUDE_RUNTIME_DIRS.has(rest[0]!) : CLAUDE_RUNTIME_FILES.has(rest[0]!);
+  if (CLAUDE_RUNTIME_DIRS.has(rest[0]!)) return true;
+  return rest[0] === "routines" && rest[1] === ".state" && (dir || rest.length > 2);
+}
+
+function isToolJunk(path: string): boolean {
+  if (EXEMPT_NOTE.test(path)) return true;
+  const dir = path.endsWith("/");
+  const parts = (dir ? path.slice(0, -1) : path).split("/");
+  const dirParts = dir ? parts : parts.slice(0, -1);
+  if (dirParts.some((p) => IGNORED_TOOL_DIRS.has(p) || p.startsWith(".ministack-slot"))) return true;
+  for (let i = 0; i + 1 < dirParts.length; i++) {
+    if (dirParts[i] === ".pi" && dirParts[i + 1] === ".runtime") return true;
+  }
+  if (isClaudeRuntimePath(parts, dir)) return true;
+  if (dir) return false;
+  const base = parts[parts.length - 1] ?? "";
+  if (IGNORED_JUNK_FILES.has(base) || IGNORED_JUNK_EXTS.some((ext) => base.endsWith(ext))) return true;
+  return base === "install-state.gz" && dirParts[dirParts.length - 1] === ".yarn";
+}
+
+function isBuildJunk(path: string): boolean {
+  const dir = path.endsWith("/");
+  const parts = (dir ? path.slice(0, -1) : path).split("/");
+  const dirParts = dir ? parts : parts.slice(0, -1);
+  return dirParts.some((p) => IGNORED_BUILD_DIRS.has(p));
+}
+
+const isAnyJunk = (path: string) => isToolJunk(path) || isBuildJunk(path);
+
+function dirAncestors(entry: string): string[] {
+  const trimmed = entry.endsWith("/") ? entry.slice(0, -1) : entry;
+  const out: string[] = [];
+  let slash = trimmed.indexOf("/");
+  while (slash !== -1) {
+    out.push(trimmed.slice(0, slash + 1));
+    slash = trimmed.indexOf("/", slash + 1);
+  }
+  return out;
+}
+
+function underIgnoredWork(ancs: string[], ignoredDirs: ReadonlySet<string>): boolean {
+  for (let i = ancs.length - 1; i >= 0; i--) {
+    const a = ancs[i]!;
+    if (!ignoredDirs.has(a)) return false;
+    if (!isAnyJunk(a)) return true;
+  }
+  return false;
+}
+
+export function filterIgnoredWork(raw: string[], ignoredDirs: ReadonlySet<string> = new Set()): string[] {
+  const entries = raw.filter(Boolean);
+  const present = new Set(entries);
+  // git ls-files --directory emits unignored parent dirs alongside their ignored children.
+  const parents = new Set<string>();
+  for (const entry of entries) for (const anc of dirAncestors(entry)) parents.add(anc);
+  return entries.filter((e) => {
+    if (e.endsWith("/") && parents.has(e) && !ignoredDirs.has(e)) return false;
+    const ancs = dirAncestors(e);
+    if (ancs.some((a) => present.has(a) && ignoredDirs.has(a))) return false;
+    if (isToolJunk(e)) return false;
+    if (underIgnoredWork(ancs, ignoredDirs)) return true;
+    return !isBuildJunk(e);
+  });
+}
+
+const GIT_ENV_STRIP = ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES"] as const;
+
+function gitExec(dir: string, args: string[], opts?: { stdin?: string; okCodes?: number[] }): Promise<{ code: number; stdout: string }> {
+  const env = { ...process.env };
+  for (const k of GIT_ENV_STRIP) delete env[k];
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      "git",
+      ["--no-optional-locks", "-C", dir, ...args],
+      { encoding: "utf8", timeout: 15_000, maxBuffer: 8 << 20, env },
+      (err, stdout, stderr) => {
+        if (!err) return resolve({ code: 0, stdout });
+        const code = typeof err.code === "number" ? err.code : null;
+        if (code !== null && opts?.okCodes?.includes(code)) return resolve({ code, stdout });
+        const msg = stderr.trim();
+        if (!msg && err.killed) reject(new Error(`git ${args[0]} timed out after 15s`));
+        else reject(new Error(msg || err.message));
+      },
+    );
+    if (opts?.stdin !== undefined) {
+      child.stdin?.on("error", () => {});
+      child.stdin?.end(opts.stdin);
+    }
+  });
+}
+
+const isEnvFile = (p: string) => !p.endsWith("/") && basename(p).startsWith(".env");
+
+async function dropIdenticalEnvFiles(dir: string, work: string[], ignoredDirs: ReadonlySet<string>): Promise<string[]> {
+  const eligible = (e: string) => isEnvFile(e) && !underIgnoredWork(dirAncestors(e), ignoredDirs);
+  if (!work.some(eligible)) return work;
+  const { stdout } = await gitExec(dir, ["rev-parse", "--git-common-dir", "--show-toplevel"]);
+  const [commonRaw, topRaw] = stdout.trimEnd().split("\n");
+  if (!commonRaw || !topRaw) return work;
+  const commonAbs = resolvePath(dir, commonRaw);
+  if (basename(commonAbs) !== ".git") return work;
+  const mainRoot = dirname(commonAbs);
+  const topAbs = resolvePath(dir, topRaw);
+  let mainReal: string;
+  let topReal: string;
+  let dirReal: string;
+  try {
+    mainReal = realpathSync(mainRoot);
+    topReal = realpathSync(topAbs);
+    dirReal = realpathSync(dir);
+    if (mainReal === topReal) return work;
+  } catch {
+    return work;
+  }
+  return work.filter((entry) => {
+    if (!eligible(entry)) return true;
+    const localFile = resolvePath(dirReal, entry);
+    const rel = relative(topReal, localFile);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) return true;
+    const mainFile = join(mainReal, rel);
+    try {
+      const a = lstatSync(localFile);
+      const b = lstatSync(mainFile);
+      if (!a.isFile() || !b.isFile() || a.size !== b.size || a.size > 1 << 20) return true;
+      return !readFileSync(localFile).equals(readFileSync(mainFile));
+    } catch {
+      return true;
+    }
+  });
+}
+
+function isZeroByteFile(full: string): boolean {
+  try {
+    const st = lstatSync(full);
+    return st.isFile() && st.size === 0;
+  } catch {
+    return false;
+  }
+}
+
+function isOnDiskToolArtifact(dir: string, entry: string): boolean {
+  const full = resolvePath(dir, entry);
+  if (!entry.endsWith("/")) {
+    const parts = entry.split("/");
+    const base = parts[parts.length - 1] ?? "";
+    if (base === ".idea") return isZeroByteFile(full);
+    if (parts.length >= 2 && parts[parts.length - 2] === ".claude" && CLAUDE_GUARD_FILES.has(base)) return isZeroByteFile(full);
+    return false;
+  }
+  const trimmed = entry.slice(0, -1);
+  if (basename(trimmed) !== ".claude") return false;
+  try {
+    for (const child of readdirSync(full, { withFileTypes: true })) {
+      if (child.isDirectory()) {
+        if (CLAUDE_RUNTIME_DIRS.has(child.name)) continue;
+        if (child.name === "routines") {
+          const rKids = readdirSync(join(full, "routines"), { withFileTypes: true });
+          if (rKids.every((k) => k.isDirectory() && k.name === ".state")) continue;
+        }
+        return false;
+      }
+      if (child.isFile()) {
+        if (CLAUDE_RUNTIME_FILES.has(child.name)) continue;
+        if (CLAUDE_GUARD_FILES.has(child.name) && isZeroByteFile(join(full, child.name))) continue;
+        return false;
+      }
+      return false;
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function normalizeSymlinkDir(dir: string, entry: string): string {
+  if (entry.endsWith("/")) return entry;
+  const base = basename(entry);
+  if (!IGNORED_TOOL_DIRS.has(base) && !IGNORED_BUILD_DIRS.has(base) && !base.startsWith(".ministack-slot")) return entry;
+  try {
+    const full = resolvePath(dir, entry);
+    return lstatSync(full).isSymbolicLink() && statSync(full).isDirectory() ? `${entry}/` : entry;
+  } catch {
+    return entry;
+  }
+}
+
+export async function listIgnoredWork(dir: string): Promise<string[]> {
+  const { stdout } = await gitExec(dir, ["ls-files", "-z", "-o", "-i", "--exclude-standard", "--directory"]);
+  const entries = stdout
+    .split("\0")
+    .filter(Boolean)
+    .map((e) => normalizeSymlinkDir(dir, e));
+  const candidateDirs = new Set<string>();
+  for (const e of entries) for (const anc of dirAncestors(e)) candidateDirs.add(anc);
+  let ignoredDirs = new Set<string>();
+  if (candidateDirs.size > 0) {
+    const ci = await gitExec(dir, ["check-ignore", "--no-index", "-z", "--stdin"], {
+      stdin: `${[...candidateDirs].join("\0")}\0`,
+      okCodes: [1],
+    });
+    ignoredDirs = new Set(ci.stdout.split("\0").filter(Boolean));
+  }
+  const work = filterIgnoredWork(entries, ignoredDirs).filter((e) => !isOnDiskToolArtifact(dir, e));
+  return dropIdenticalEnvFiles(dir, work, ignoredDirs);
+}
 
 /** The remote copy of `branch`: origin's, else the only remote's. */
 export function remoteBranchFor(branch: string | null, remoteBranches: string[]): string | null {
@@ -85,7 +349,14 @@ export function baseBranchOf(base: WorkspaceRead): string | null {
  * The verdict for one worktree. `base` is workspaceStatus against the base branch; `pushed` is workspaceStatus against
  * the branch's remote copy (null when it has none); `remoteBranches` is every remote branch bb lists (none: no remote).
  */
-export function worktreeVerdict(base: WorkspaceRead, remoteBranches: string[], pushed: WorkspaceRead | null, baseUnread: string | null = null): Verdict {
+export function worktreeVerdict(
+  base: WorkspaceRead,
+  remoteBranches: string[],
+  pushed: WorkspaceRead | null,
+  baseUnread: string | null = null,
+  ignoredWork: string[] | null = null,
+  ignoredUnread: string | null = null,
+): Verdict {
   if (isWorktreeGone(base)) return { clean: true, inBase: false, why: WORKTREE_GONE_WHY };
   if (!available(base)) return { clean: false, kind: "unread", why: `its git status is unavailable (${unavailable(base)})` };
   const w = base.workspace;
@@ -97,6 +368,10 @@ export function worktreeVerdict(base: WorkspaceRead, remoteBranches: string[], p
       const n = w.workingTree.fileCount - (w.workingTree.files.length - counted.length);
       return { clean: false, kind: "dirty", why: `uncommitted changes in ${n} file(s): ${list(counted.map((f) => f.path))}` };
     }
+  }
+  if (ignoredUnread !== null) return { clean: false, kind: "unread", why: `its ignored files couldn't be read (${ignoredUnread})` };
+  if (ignoredWork && ignoredWork.length > 0) {
+    return { clean: false, kind: "dirty", why: `ignored work in ${ignoredWork.length} path(s): ${list(ignoredWork)}` };
   }
   const mb = baseUnread === null ? w.mergeBase : null;
   // ahead by sha but squash-merged counts only once bb finished that check: a false clean would lose work

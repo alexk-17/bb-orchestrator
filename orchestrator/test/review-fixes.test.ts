@@ -182,7 +182,6 @@ test("Must 4: TwoPaneProjects does not navigate away from the selected ask while
         onSelectAsk: (id: string) => navCalls.push(`ask:${id}`),
         onSelectProject: (slug: string) => navCalls.push(`proj:${slug}`),
         onClearSelection: () => navCalls.push("clear"),
-        onScope() {},
         openCard() {},
         refs: { allPrs: [], linearWorkspace: "", linearTeams: [], cards: new Map(), deliverables: new Set(), threads: new Map() },
       } as never);

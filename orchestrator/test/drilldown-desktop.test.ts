@@ -20,7 +20,6 @@ const { CardView } = await importTsx<typeof import("../app/needs-you.tsx")>("app
 const { DeliverableCard } = await importTsx<typeof import("../app/deliverables.tsx")>("app/deliverables.tsx");
 const { OwnerActionList } = await importTsx<typeof import("../app/owner-actions.tsx")>("app/owner-actions.tsx");
 const { MoveProjects } = await importTsx<typeof import("../app/move-projects.tsx")>("app/move-projects.tsx");
-const { ProjectBook } = await importTsx<typeof import("../app/project-book.tsx")>("app/project-book.tsx");
 
 const DIR = new URL("./fixtures/desktop-goldens/", import.meta.url);
 const act = { answer() {}, defer() {}, bringBack() {}, secret() {} };
@@ -53,8 +52,4 @@ test("desktop: a Projects row with an ask and a proof draws as before", () => {
   const needs = { cards: [card], deferred: [], interactions: [], actions: [action], presets: [...presets], triaging: [] };
   same("projects-row", h(MoveProjects, { projects: [project], queue: ownerQueue(needs as never), reviews: projectReviews([proof(true)]), needs: needs as never, now: NOW, cos: "CoS", picked: null, after() {}, openProject() {}, onPick() {} }));
   same("projects-row-open", h(MoveProjects, { projects: [project], queue: ownerQueue(needs as never), reviews: projectReviews([proof(true)]), needs: needs as never, now: NOW, cos: "CoS", picked: "kite", after() {}, openProject() {}, onPick() {} }));
-});
-
-test("desktop: the project book draws as before", () => {
-  same("project-book", h(ProjectBook, { project, lanes: [], now: NOW, cards: [card], cos: "CoS", ownerName: "you", openCard() {}, askStatus: null, pinning: false, setPinning() {}, busy: false }));
 });

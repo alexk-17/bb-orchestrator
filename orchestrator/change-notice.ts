@@ -5,6 +5,7 @@ export const STATUS = "status";
 export const LIVE = "live";
 export const NEXT_MOVES = "next_moves";
 export const OWNER_MAIL = "owner_mail";
+export const PR_EVENTS = "pr_events";
 export const FOLDER_FILES = "folder_files";
 
 // Named only when these tables' rows of these kinds change; a read declaring one reads them only for these kinds.
@@ -12,6 +13,7 @@ const OWNER_KINDS = ["owner.message", "owner.cos", "cos.reply"] as const;
 export const DERIVED = {
   [NEXT_MOVES]: { items: ["deliverable.next"] },
   [OWNER_MAIL]: { items: OWNER_KINDS, inbox_entries: OWNER_KINDS },
+  [PR_EVENTS]: { events: ["pr"] },
 } as const satisfies Record<string, Record<string, readonly string[]>>;
 export type DerivedTable = keyof typeof DERIVED;
 
@@ -20,15 +22,15 @@ const ITEMS = ["items", "external_mail", "direct_images", "cursors"] as const;
 // null: the read also reads the disk, which no write names, so every notice refetches it.
 export const READS = {
   config: ["multiplayer_boards", "projects", "review_queue_state"],
-  needsYou: ["owner_actions", "agents", STATUS, "decisions", "prs", BB],
+  needsYou: ["owner_actions", "agents", STATUS, "decisions", PR_EVENTS, "pr_readings", "prs", BB],
   board: ["agents", STATUS, "board", "decisions", "events", "pr_readings", "prs", "projects", "role_moves", "rules", "waits", "xp", ...ITEMS],
-  projects: ["agents", STATUS, "board", "decisions", "deliverables", "events", "handed_off_prs", "inbox_entries", "lead_status", "owner_actions", "project_order", "projects", "prs", "scoping_tasks", "spawns", "waits", "xp", ...ITEMS],
+  projects: ["agents", STATUS, "board", "decisions", "deliverables", "events", "handed_off_prs", "inbox_entries", "lead_status", "owner_actions", "pr_readings", "project_order", "projects", "prs", "scoping_tasks", "spawns", "waits", "xp", ...ITEMS],
   plans: ["lead_status", "tasks"],
   agents: ["agents", STATUS, "projects", "xp", BB],
-  projectAgents: ["agents", STATUS, "board", "projects", "prs", "scoping_tasks", "spawn_intents", "spawns", "xp", BB],
-  scope: ["agents", STATUS, "board", "decisions", "deliverables", "projects", "prs", "scoping_tasks", "spawns", BB],
-  deliverables: ["agents", LIVE, "deliverables", NEXT_MOVES, "projects", "prs"],
-  deliverable: ["agents", LIVE, "deliverables", NEXT_MOVES, "projects", "prs"],
+  projectAgents: ["agents", STATUS, "board", PR_EVENTS, "pr_readings", "projects", "prs", "scoping_tasks", "spawn_intents", "spawns", "xp", BB],
+  scope: ["agents", STATUS, "board", "decisions", "deliverables", PR_EVENTS, "pr_readings", "projects", "prs", "scoping_tasks", "spawns", BB],
+  deliverables: ["agents", LIVE, "deliverables", NEXT_MOVES, PR_EVENTS, "pr_readings", "projects", "prs"],
+  deliverable: ["agents", LIVE, "deliverables", NEXT_MOVES, PR_EVENTS, "pr_readings", "projects", "prs"],
   deliverableIndex: ["deliverables"],
   outputs: ["outputs"],
   projectOrder: ["agents", "board", "decisions", "deliverables", "events", "lead_status", "owner_actions", "project_order", "projects"],

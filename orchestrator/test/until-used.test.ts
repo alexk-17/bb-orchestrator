@@ -16,7 +16,7 @@ const VIEWS = [
   { id: "board", label: "Activity" },
 ];
 const FRESH = { boards: 0, queueSetUp: queueSetUp(initialState(), true), gameboy: false, cloud: false };
-const ids = (on: string[], onPanes: string[] = ["feed"], hidden: string[] = []) => shownTabs(VIEWS, new Set(hidden), 0, new Set(onPanes), new Set(on)).map((v) => v.id);
+const ids = (on: string[], onPanes: string[] = ["feed"], hidden: string[] = []) => shownTabs(VIEWS, new Set(hidden), new Set(onPanes), new Set(on)).map((v) => v.id);
 
 test("a default install shows none of the four", () => {
   assert.deepEqual(shownUntilUsed(FRESH), [], "a fresh queue in dry-run, no board, both settings off");

@@ -23,7 +23,8 @@ import { changed, gate, gone, useGate, write, type Lock } from "./store.ts";
 import { useProjectName } from "./identity.ts";
 import { FoldRow } from "./fold-row.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
-import { Skeleton } from "./ui/skeleton.tsx";
+import { DeliverableCardBodySkeleton } from "./skeletons.tsx";
+import { useSkeletonDelay } from "./motion.ts";
 import { cn } from "./ui/utils.ts";
 import { Btn, Kind, PageError, Tag, ago, when } from "./ui.tsx";
 
@@ -307,6 +308,7 @@ export function ProofStep({ proof, arming, refetchAll, done, onBack, extra, dock
   const approve = () => send(WRITES.approve, { id: proof.id, rev: proof.rev, note: null, next: action || null } satisfies z.input<typeof approveBody>, "approve");
   const sendBack = () => send(WRITES.requestChanges, { id: proof.id, rev: proof.rev, text: text.trim() } satisfies z.input<typeof requestChangesBody>, "changes");
   const head = header && onBack ? <StepHeader title={projectName(proof.project)} onBack={onBack} /> : null;
+  const { reveal } = useSkeletonDelay(!d);
   if (matchesAction(gate.lock?.action, proof.id, proof.rev)) {
     return (
       <>
@@ -322,18 +324,16 @@ export function ProofStep({ proof, arming, refetchAll, done, onBack, extra, dock
       <>
         {head}
         <div className="min-h-0 flex-1 overflow-y-auto pb-6">
-          <div className="grid gap-3 px-4 pt-3" role="status" aria-busy="true">
-            <span className="sr-only">Loading…</span>
+          <div className="grid gap-3 px-4 pt-3">
             <h1 className="m-0 text-base leading-6 font-semibold [overflow-wrap:anywhere]">{proof.title}</h1>
-            <Skeleton className="h-4 w-56" />
-            <Skeleton className="aspect-video w-full" />
+            <DeliverableCardBodySkeleton phone />
           </div>
         </div>
       </>
     );
   const review = d.state === "review";
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-deliverable={review ? d.id : undefined}>
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col" data-deliverable={review ? d.id : undefined} data-skeleton-reveal={reveal ? "" : undefined}>
       {head}
       <ProofBody d={d} proofId={proof.id} showProject={!onBack} extra={extra} />
       {review ? (

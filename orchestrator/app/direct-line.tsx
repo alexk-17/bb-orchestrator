@@ -17,6 +17,8 @@ import { firstScroller, useStickBottom } from "./stick-bottom.ts";
 import { usePaneShown } from "./panes.tsx";
 import { gate, stage, write, type Outcome } from "./store.ts";
 import { Btn, when } from "./ui.tsx";
+import { ChatLogSkeleton } from "./skeletons.tsx";
+import { useSkeletonDelay } from "./motion.ts";
 import { Button } from "./ui/button.tsx";
 import { Card } from "./ui/card.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
@@ -33,7 +35,6 @@ export const directCss = /* css */ `
 [data-orch] .orch-cc .k-chatcard > * + *, [data-orch] .orch-cc .k-chat > * + * { border-top: 1px solid var(--border); }
 [data-orch] .orch-cc .k-chat { display: flex; flex-direction: column; min-width: 0; }
 [data-orch] .orch-cc .k-chat__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--k-need); }
-/* a head that is not a button (the Scope tab's): whose chat, and the way to its thread */
 [data-orch] .orch-cc .k-chat__bar { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 48px; padding: 8px 16px; }
 [data-orch] .orch-cc .k-chat__bar h3 { margin: 0; }
 [data-orch] .orch-cc .k-chat__bar .tail { margin-left: auto; }
@@ -106,8 +107,6 @@ const PAGE = 30;
  */
 export function ChatLog({ project, now, cos, busy, refetchAll, onPick, startOpen = false }: { project: Project; now: number; cos: string; busy: boolean; refetchAll: () => void; onPick: () => void; startOpen?: boolean }) {
   const slug = project.slug;
-  // starts open while a reply is unread: opening the project (an explicit act, projects.tsx) marks it seen, so it must show.
-  // The Scope tab opens it always: the chat is what the owner came there for.
   const [open, setOpen] = useState(() => startOpen || openChats.has(slug) || !!project.direct?.unread);
   const toggle = () => {
     const next = !open;
@@ -231,9 +230,8 @@ function ChatPage({ project, before, now, cos, busy, refetchAll, oldest, onOlder
   // the newest page follows the line live (a send, the lead's ack); older pages don't change
   useChangeNotice((n) => latest && touches(n, "directHistory") && void again.current());
   const ms = chatOrder(q.data?.messages ?? []);
-  // an older page on its way holds the button's place: the button leaving first, at the top of the log, would
-  // shift the message being read up by its height, where no scroll can make up for it
-  if (!q.data) return latest ? <p className="k-chat__empty">{q.error ? `Can't read the chat: ${q.error.message}` : "Loading…"}</p> : oldest ? <Btn tone="ghost" size="sm" className="k-chat__older" disabled>Older messages</Btn> : null;
+  const { reveal } = useSkeletonDelay(!q.data && !q.error && latest);
+  if (!q.data) return latest ? (q.error ? <p className="k-chat__empty">{`Can't read the chat: ${q.error.message}`}</p> : <ChatLogSkeleton />) : oldest ? <Btn tone="ghost" size="sm" className="k-chat__older" disabled>Older messages</Btn> : null;
   const texts = new Map(ms.map((m) => [m.id, m.text]));
   return (
     <>
@@ -242,11 +240,11 @@ function ChatPage({ project, before, now, cos, busy, refetchAll, oldest, onOlder
           Older messages
         </Btn>
       ) : null}
-      {latest && ms.length === 0 ? <p className="k-chat__empty">No messages yet. Write to the lead below.</p> : null}
+      {latest && ms.length === 0 ? <p className="k-chat__empty" data-skeleton-reveal={reveal ? "" : undefined}>No messages yet. Write to the lead below.</p> : null}
       {ms.map((m) => {
         const st = directState(m, cos);
         return (
-          <div key={m.id} className="k-chat__pair" data-chat-msg={m.id} data-direct-state={m.state}>
+          <div key={m.id} className="k-chat__pair" data-chat-msg={m.id} data-direct-state={m.state} data-skeleton-reveal={reveal ? "" : undefined}>
             <div className="k-msg text-sm" data-from="you">
               {m.followUp ? (
                 <div className="k-msg__re" title={texts.get(m.followUp) ?? undefined}>
@@ -524,7 +522,7 @@ function resend(slug: string, id: string, refetchAll: () => void) {
  * keystroke fixes it, and a newer message elsewhere never retargets a draft. It never takes focus by itself.
  * Whatever the chat above shows, a send is the owner's tracked direct message (lead-chat.ts directWrite). While the
  * lead's thread shows, the quiet line also says where the latest message is, and offers Resend for a dead one: the
- * transcript doesn't. `via`: where the message goes, when it is not plainly "the lead" (the Scope tab's scoping thread).
+ * transcript doesn't. `via`: where the message goes, when it is not plainly "the lead".
  * It is reply-composer.tsx's CompactBar, the one bar every message box draws: no avatar, a bordered field (ReplyField,
  * never a controlled textarea) with attach and Send beside it, and under them the follow-up switch and one quiet line.
  * The line says only what changes (the last message's state, a dead one's Resend, who passes it on) and "Not an

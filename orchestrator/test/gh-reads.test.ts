@@ -24,7 +24,8 @@ import {
   uncoveredWaitUrls,
   type BbPrReading,
 } from "../core/open-prs.ts";
-import { Engine, type DeliverResult } from "../core/engine.ts";
+import { Engine, PR_READING_RETENTION_MS, RETIRED_PR_READ_CAP, RETIRED_PR_READ_COOLDOWN_MS, type DeliverResult } from "../core/engine.ts";
+import { prStateKey, prStates } from "../core/work-board.ts";
 import type { Item } from "../core/model.ts";
 
 const PR = "https://github.com/acme-co/widgets/pull/7";
@@ -238,8 +239,9 @@ test("only waits no available bb reading covered are read with gh; an unavailabl
 
 function engine() {
   let clock = Date.parse("2026-11-17T10:00:00Z");
+  let changes = 0;
   const db = new DatabaseSync(":memory:");
-  const e = new Engine(db as never, { now: () => clock, deliver: async (): Promise<DeliverResult> => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} });
+  const e = new Engine(db as never, { now: () => clock, deliver: async (): Promise<DeliverResult> => ({ delivery: "sent" }), mirror: () => {}, changed: () => void changes++, log: () => {} });
   const cos = e.register("T-cos", "cos", null);
   const lead = e.register("T-lead", "lead", "cd");
   const w1 = e.register("T-w1", "thread", "cd", "T-lead");
@@ -248,7 +250,7 @@ function engine() {
   e.triageAskPerson(cos, d.id, { question: "Merge it?", options: [{ label: "Merge when approved" }, { label: "Hold" }], allowText: true });
   e.personAnswer(d.id, e.decision(d.id)!.rev, "1", null, "phone");
   const wakes = (): Item[] => e.items(500).filter((i) => i.recipient === lead.address && i.sender === "orchestrator" && i.kind === "message");
-  return { e, db, lead, w1, d, wakes, advance: (ms: number) => (clock += ms) };
+  return { e, db, lead, w1, d, wakes, changes: () => changes, advance: (ms: number) => (clock += ms) };
 }
 
 test("a wait on a PR no environment shows closes from a gh pr view reading, once, when its condition holds", () => {
@@ -314,6 +316,306 @@ test("a daily reminder for a PR read through gh says what gh last saw, not that 
   s.e.tick();
   const nudge = s.e.items(500).find((i) => i.recipient === s.lead.address && i.body.startsWith("Still waiting"));
   assert.match(nudge!.body, /unchanged for 1d: open, checks pending, review review required/);
+});
+
+test("a retired thread's frozen open/pending prs row loses to a newer merged pr_readings row in knownPrs and the lane PR", () => {
+  const s = engine();
+  const retired = s.e.register("T-ret", "thread", "cd", "T-lead");
+  s.e.setEnvironment("T-ret", "env-ret");
+  s.e.prSeen(retired, "env-ret", {
+    outcome: "available",
+    pullRequest: {
+      url: PR,
+      number: 7,
+      state: "open",
+      attention: "review_requested",
+      checks: { state: "pending" },
+      review: { state: "review_required" },
+      mergeability: { mergeable: "MERGEABLE", state: "blocked" },
+    },
+  });
+  s.e.retire("T-ret");
+  s.advance(60_000);
+  const beforeChanges = s.changes();
+  s.e.waitPrSeen(
+    parseWaitReading({
+      url: PR,
+      number: 7,
+      state: "MERGED",
+      isDraft: false,
+      reviewDecision: "APPROVED",
+      statusCheckRollup: [],
+      mergeable: "UNKNOWN",
+      mergeStateStatus: "UNKNOWN",
+    }),
+  );
+  assert.ok(s.changes() > beforeChanges);
+  const afterChange = s.changes();
+  s.advance(1_000);
+  s.e.waitPrSeen(
+    parseWaitReading({
+      url: PR,
+      number: 7,
+      state: "MERGED",
+      isDraft: false,
+      reviewDecision: "APPROVED",
+      statusCheckRollup: [],
+      mergeable: "UNKNOWN",
+      mergeStateStatus: "UNKNOWN",
+    }),
+  );
+  assert.equal(s.changes(), afterChange);
+
+  const known = s.e.knownPrs().find((p) => p.url === PR);
+  assert.equal(known?.project, "cd");
+  assert.equal(known?.state, "merged");
+  assert.equal(known?.checks, null);
+  assert.notEqual(known?.attention, "review_requested");
+
+  for (const lane of [s.e.prFor("env-ret"), s.e.prFor("env-ret", s.e.prStates()), s.e.prsForEnvironments(["env-ret"]).get("env-ret")]) {
+    assert.equal(lane?.url, PR);
+    assert.equal(lane?.state, "merged");
+    assert.equal(lane?.checks, null);
+    assert.notEqual(lane?.attention, "review_requested");
+  }
+  assert.equal(s.e.prByUrl(PR)?.state, "merged");
+
+  s.db.prepare(`DELETE FROM pr_readings WHERE url = ?`).run(PR);
+  const fromLog = s.e.knownPrs().find((p) => p.url === PR);
+  assert.equal(fromLog?.state, "merged");
+  assert.equal(fromLog?.checks, null);
+  assert.equal(fromLog?.review, null);
+  assert.equal(fromLog?.attention, null);
+  assert.equal(s.e.prFor("env-ret")?.state, "merged");
+  assert.equal(s.e.prByUrl(PR)?.state, "merged");
+});
+
+test("retired-only open PRs with no gh reading are queued for the gh pass, bounded oldest-first, and keep their readings across prune", () => {
+  const s = engine();
+  const url = (n: number) => `https://github.com/acme-co/widgets/pull/${n}`;
+  const openPr = (n: number, state: "open" | "draft" = "open"): BbPrReading => ({
+    outcome: "available",
+    pullRequest: { url: url(n), number: n, state, checks: { state: "pending" }, review: { state: "review_required" } },
+  });
+
+  s.e.prSeen(s.w1, "env-1", openPr(999));
+
+  const sharedRet = s.e.register("T-sh", "thread", "cd", "T-lead");
+  s.e.setEnvironment("T-sh", "env-sh");
+  s.e.prSeen(sharedRet, "env-sh", openPr(997));
+  s.e.retire("T-sh");
+  s.e.prSeen(s.w1, "env-1", openPr(997));
+
+  const handoff = s.e.register("T-ho1", "thread", "cd", "T-lead");
+  s.e.setEnvironment("T-ho1", "env-ho");
+  s.e.prSeen(handoff, "env-ho", openPr(998));
+  s.e.takeOver("T-ho1", "T-ho2", "swap");
+
+  const total = RETIRED_PR_READ_CAP + 5;
+  for (let i = 1; i <= total; i++) {
+    s.advance(1_000);
+    const tid = `T-r${i}`;
+    const env = `env-r${i}`;
+    const a = s.e.register(tid, "thread", "cd", "T-lead");
+    s.e.setEnvironment(tid, env);
+    s.e.prSeen(a, env, openPr(i, i === 1 ? "draft" : "open"));
+    s.e.retire(tid);
+  }
+
+  const batch1 = s.e.waitUrlsToRead();
+  assert.equal(batch1.length, RETIRED_PR_READ_CAP);
+  assert.deepEqual(batch1, Array.from({ length: RETIRED_PR_READ_CAP }, (_, i) => url(i + 1)));
+  assert.ok(!batch1.includes(url(999)) && !batch1.includes(url(998)) && !batch1.includes(url(997)));
+
+  s.advance(60_000);
+  for (let i = 1; i <= RETIRED_PR_READ_CAP; i++) {
+    s.e.waitPrSeen(
+      parseWaitReading({
+        url: url(i),
+        number: i,
+        state: i <= 10 ? "MERGED" : "OPEN",
+        isDraft: false,
+        reviewDecision: "REVIEW_REQUIRED",
+        statusCheckRollup: [],
+        mergeable: "MERGEABLE",
+        mergeStateStatus: "BLOCKED",
+      }),
+    );
+  }
+  s.e.waitPrSeen(parseWaitReading(wait({ state: "OPEN" })));
+  assert.equal(s.e.pruneWaitReadings(), 1);
+  assert.equal((s.db.prepare(`SELECT COUNT(*) AS n FROM pr_readings`).get() as { n: number }).n, RETIRED_PR_READ_CAP);
+
+  const batch2 = s.e.retiredOpenPrsToRead();
+  assert.deepEqual(batch2, Array.from({ length: 5 }, (_, i) => url(RETIRED_PR_READ_CAP + i + 1)));
+
+  s.advance(RETIRED_PR_READ_COOLDOWN_MS + 1_000);
+  const batch3 = s.e.retiredOpenPrsToRead();
+  assert.deepEqual(batch3, [
+    ...Array.from({ length: 5 }, (_, i) => url(RETIRED_PR_READ_CAP + i + 1)),
+    ...Array.from({ length: RETIRED_PR_READ_CAP - 10 }, (_, i) => url(i + 11)),
+  ]);
+
+  s.advance(PR_READING_RETENTION_MS + 1_000);
+  assert.equal(s.e.pruneWaitReadings(), 10);
+  assert.equal((s.db.prepare(`SELECT COUNT(*) AS n FROM pr_readings`).get() as { n: number }).n, RETIRED_PR_READ_CAP - 10);
+  assert.equal(s.e.knownPrs().find((p) => p.url === url(1))?.state, "merged");
+});
+
+test("a failed gh read for a retired open PR still cools down for 30 minutes so newer PRs get read", () => {
+  const s = engine();
+  const url = (n: number) => `https://github.com/acme-co/widgets/pull/${n}`;
+  for (let i = 1; i <= RETIRED_PR_READ_CAP + 2; i++) {
+    s.advance(1_000);
+    const a = s.e.register(`T-f${i}`, "thread", "cd", "T-lead");
+    s.e.setEnvironment(`T-f${i}`, `env-f${i}`);
+    s.e.prSeen(a, `env-f${i}`, { outcome: "available", pullRequest: { url: url(i), number: i, state: "open" } });
+    s.e.retire(`T-f${i}`);
+  }
+
+  const first = s.e.retiredOpenPrsToRead();
+  assert.equal(first.length, RETIRED_PR_READ_CAP);
+  assert.equal(first[0], url(1));
+
+  s.advance(5 * 60_000);
+  const second = s.e.retiredOpenPrsToRead();
+  assert.deepEqual(second, [url(RETIRED_PR_READ_CAP + 1), url(RETIRED_PR_READ_CAP + 2)]);
+
+  s.advance(RETIRED_PR_READ_COOLDOWN_MS - 5 * 60_000 + 1_000);
+  const third = s.e.retiredOpenPrsToRead();
+  assert.equal(third.length, RETIRED_PR_READ_CAP);
+  assert.equal(third[0], url(1));
+});
+
+test("a just-read retired open PR is skipped until its gh reading is older than 30 minutes", () => {
+  const s = engine();
+  const a = s.e.register("T-cool", "thread", "cd", "T-lead");
+  s.e.setEnvironment("T-cool", "env-cool");
+  s.e.prSeen(a, "env-cool", { outcome: "available", pullRequest: { url: PR, number: 7, state: "open" } });
+  s.e.retire("T-cool");
+
+  s.advance(60_000);
+  s.e.waitPrSeen(
+    parseWaitReading({
+      url: PR,
+      number: 7,
+      state: "OPEN",
+      isDraft: false,
+      reviewDecision: "REVIEW_REQUIRED",
+      statusCheckRollup: [],
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "BLOCKED",
+    }),
+  );
+  assert.deepEqual(s.e.retiredOpenPrsToRead(), []);
+
+  s.advance(RETIRED_PR_READ_COOLDOWN_MS - 1_000);
+  assert.deepEqual(s.e.retiredOpenPrsToRead(), []);
+
+  s.advance(2_000);
+  assert.deepEqual(s.e.retiredOpenPrsToRead(), [PR]);
+});
+
+test("owner/repo case differences merge into one reading across knownPrs, prFor, prByUrl, projectSummaries and pruneWaitReadings", () => {
+  const s = engine();
+  s.e.ensureProject("cd", null);
+  const lower = "https://github.com/acme-co/widgets/pull/77";
+  const upper = "https://github.com/Acme-Co/Widgets/pull/77";
+  const a = s.e.register("T-case", "thread", "cd", "T-lead");
+  s.e.setEnvironment("T-case", "env-case");
+  s.e.prSeen(a, "env-case", {
+    outcome: "available",
+    pullRequest: { url: lower, number: 77, state: "open", checks: { state: "pending" }, review: { state: "review_required" } },
+  });
+  s.e.retire("T-case");
+  s.e.publishStatus(s.lead, {
+    goal: "Ship",
+    steps: [{ title: "Land 77", state: "current" }],
+    waiting_on: { kind: "pr", ref: lower, label: "PR #77" },
+    blockers: [],
+  });
+  assert.equal(s.e.projectSummaries().get("cd")?.waits.length, 1);
+
+  s.advance(60_000);
+  s.e.waitPrSeen(
+    parseWaitReading({
+      url: upper,
+      number: 77,
+      state: "MERGED",
+      isDraft: false,
+      reviewDecision: "APPROVED",
+      statusCheckRollup: [],
+      mergeable: "UNKNOWN",
+      mergeStateStatus: "UNKNOWN",
+    }),
+  );
+  assert.equal(s.e.pruneWaitReadings(), 0);
+
+  const known = s.e.knownPrs().filter((p) => p.number === 77);
+  assert.equal(known.length, 1);
+  assert.equal(known[0]?.state, "merged");
+  assert.equal(known[0]?.project, "cd");
+  assert.equal(s.e.prFor("env-case")?.state, "merged");
+  assert.equal(s.e.prByUrl(lower)?.state, "merged");
+  assert.deepEqual(s.e.retiredOpenPrsToRead(), []);
+  assert.equal(s.e.projectSummaries().get("cd")?.waits.length, 0);
+
+  const liveMixed = s.e.register("T-case-ret", "thread", "cd", "T-lead");
+  s.e.setEnvironment("T-case-ret", "env-case-ret");
+  s.e.prSeen(liveMixed, "env-case-ret", { outcome: "available", pullRequest: { url: "https://github.com/acme-co/widgets/pull/78", number: 78, state: "open" } });
+  s.e.retire("T-case-ret");
+  s.e.prSeen(s.w1, "env-1", { outcome: "available", pullRequest: { url: "https://github.com/Acme-Co/Widgets/pull/78", number: 78, state: "open" } });
+  assert.deepEqual(s.e.retiredOpenPrsToRead(), []);
+});
+
+test("prStates fills missing fields on same-state partial readings, clears them on state changes, and filters >200 or multi-slash URLs", () => {
+  const s = engine();
+  const uSame = "https://github.com/acme-co/widgets/pull/501";
+  const a1 = s.e.register("T-p1", "thread", "cd", "T-lead");
+  const a2 = s.e.register("T-p2", "thread", "cd", "T-lead");
+  s.e.prSeen(a1, "env-p1", {
+    outcome: "available",
+    pullRequest: {
+      url: uSame,
+      number: 501,
+      state: "open",
+      attention: "conflicts",
+      checks: { state: "failing" },
+      review: { state: "changes_requested" },
+      mergeability: { mergeable: "CONFLICTING", state: "conflicts" },
+    },
+  });
+  s.advance(10_000);
+  s.e.prSeen(a2, "env-p2", { outcome: "available", pullRequest: { url: uSame, number: 501, state: "open" } });
+  const same = prStates(s.db as never, new Map(), [uSame]).get(prStateKey(uSame));
+  assert.equal(same?.state, "open");
+  assert.equal(same?.checks, "failing");
+  assert.equal(same?.review, "changes_requested");
+  assert.equal(same?.attention, "conflicts");
+
+  s.advance(10_000);
+  s.e.prSeen(a2, "env-p2", { outcome: "available", pullRequest: { url: uSame, number: 501, state: "merged" } });
+  const diff = prStates(s.db as never, new Map(), [uSame]).get(prStateKey(uSame));
+  assert.equal(diff?.state, "merged");
+  assert.equal(diff?.checks, null);
+  assert.equal(diff?.review, null);
+  assert.equal(diff?.attention, null);
+
+  s.db.prepare(`INSERT INTO prs (environment_id, thread_id, url, number, state, attention, checks, sig, seen_at) VALUES ('env-sl', 'T-p1', '  https://github.com/acme-co/widgets/pull/502//  ', 502, 'open', NULL, NULL, 'v2|x', 1)`).run();
+  const padded = prStates(s.db as never, new Map(), ["https://github.com/acme-co/widgets/pull/502"]);
+  assert.equal(padded.get("https://github.com/acme-co/widgets/pull/502")?.number, 502);
+
+  const many = Array.from({ length: 205 }, (_, i) => `https://github.com/acme-co/widgets/pull/${1000 + i}`);
+  const filtered = prStates(s.db as never, new Map(), many);
+  assert.equal(filtered.size, 0);
+
+  const multi = s.e.register("T-multi", "thread", "cd", "T-lead");
+  s.e.setEnvironment("T-multi", "env-multi");
+  s.e.prSeen(multi, "env-multi", { outcome: "available", pullRequest: { url: "https://github.com/acme-co/widgets/pull/600", number: 600, state: "open" } });
+  s.e.prSeen(multi, "env-multi", { outcome: "available", pullRequest: { url: "https://github.com/acme-co/widgets/pull/601", number: 601, state: "open" } });
+  s.advance(10_000);
+  s.e.waitPrSeen(parseWaitReading({ url: "https://github.com/acme-co/widgets/pull/601", number: 601, state: "MERGED", isDraft: false, reviewDecision: "", statusCheckRollup: [], mergeable: "UNKNOWN", mergeStateStatus: "UNKNOWN" }));
+  assert.equal(s.e.prFor("env-multi")?.number, 600);
 });
 
 // ---------------------------------------------------------------- the host handlers, against a stand-in gh on PATH

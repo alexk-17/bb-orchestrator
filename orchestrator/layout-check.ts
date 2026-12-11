@@ -5,7 +5,7 @@
 // margin), or an element's content is wider than the element. Let off: what truncates on purpose (overflow hidden with
 // an ellipsis or a title) or scrolls on purpose, and absolutely placed or visually hidden elements.
 // Run: npm run check:layout
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import { createElement as h, useRef, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -47,8 +47,16 @@ const PROMPT = {
 const needs = { cards: [LONG, WIDE, MERGE], deferred: [], triaging: [], interactions: [PROMPT], actions: [], presets: [], badge: 4 };
 const queue = ownerQueue(needs as never);
 
-type Width = 350 | 390 | 864 | 1440;
-type Surface = { name: string; at: Width[]; phone?: boolean; card: string; text: string; panel?: { selector: string; width: number }; render: (w: number) => Promise<ReactElement> };
+const TOUCH_VIEWPORTS = [
+  { width: 466, height: 678, inset: 0 }, { width: 678, height: 466, inset: 59 },
+  { width: 626, height: 890, inset: 0 }, { width: 890, height: 626, inset: 59 },
+  { width: 358, height: 626, inset: 0 }, { width: 358, height: 330, inset: 0 },
+  { width: 438, height: 626, inset: 0 }, { width: 385, height: 571, inset: 0 },
+  { width: 466, height: 380, inset: 0 }, { width: 438, height: 330, inset: 0 },
+] as const;
+type Width = number;
+type Viewport = { width: number; height: number; inset: number };
+type Surface = { name: string; at: Width[]; phone?: boolean; card: string; text: string; skipText?: boolean; panel?: { selector: string; width: number }; render: (w: number) => Promise<ReactElement> };
 
 async function surfaces(): Promise<Surface[]> {
   const { useArming, CardView, cardActions } = await importTsx<typeof import("./app/needs-you.tsx")>("app/needs-you.tsx");
@@ -61,15 +69,19 @@ async function surfaces(): Promise<Surface[]> {
   const { ProjectExpandBody } = await importTsx<typeof import("./app/project-expand.tsx")>("app/project-expand.tsx");
   const { ThreadFlow } = await importTsx<typeof import("./app/thread-flow.tsx")>("app/thread-flow.tsx");
   const { buildLanes } = await import("./app/lanes.ts");
+  const { SettingsView } = await importTsx<typeof import("./app/settings.tsx")>("app/settings.tsx");
+  const { DeliverableCard } = await importTsx<typeof import("./app/deliverables.tsx")>("app/deliverables.tsx");
+  const { Composer, directCss } = await importTsx<typeof import("./app/direct-line.tsx")>("app/direct-line.tsx");
+  const emptyQuery = { data: undefined, error: null, refetch: async () => {} };
 
   const pane = (inner: ReactElement) => h("div", { style: { padding: "0 var(--orch-pane-pad, 1rem)" } }, inner);
   const wideShell = (w: number, inner: ReactElement, panelWidth?: number) =>
     w >= 1000
-      ? h("div", { "data-desktop-projects": "", "data-wide": "", style: { height: 900, ...(panelWidth ? { [RAIL_WIDTH_VAR]: `${panelWidth}px` } : {}) } },
+      ? h("div", { "data-desktop-projects": "", "data-wide": "", style: { height: "100dvh", ...(panelWidth ? { [RAIL_WIDTH_VAR]: `${panelWidth}px` } : {}) } },
           h("style", null, desktopCss + rail.railCss + answerCss),
           h("div", { className: "p-col-main" }),
           h("aside", { className: "p-col-rail" }, h("div", { className: "orch-pane__scroll p-scroll" }, h("div", { className: "p-rail-pad" }, inner))))
-      : h("div", { "data-desktop-projects": "", style: { height: 844 } },
+      : h("div", { "data-desktop-projects": "", style: { height: "100dvh" } },
           h("style", null, desktopCss + rail.railCss + answerCss),
           h("div", { className: "orch-pane__scroll p-scroll" }, h("div", { className: "p-stack-needs" }, h("div", { className: "p-rail-pad" }, inner))));
 
@@ -142,8 +154,8 @@ async function surfaces(): Promise<Surface[]> {
       after() {}, avatar: () => null, onOpenProject() {}, onTalk() {}, onClose() {},
     });
     return w >= 1000
-      ? h("div", { "data-desktop-projects": "", "data-wide": "", style: { height: 900, ...(panelWidth ? { [RAIL_WIDTH_VAR]: `${panelWidth}px` } : {}) } }, h("style", null, desktopCss + rail.railCss + answerCss), sheet)
-      : h("div", { "data-desktop-projects": "", style: { height: 844 } }, h("style", null, desktopCss + rail.railCss + answerCss), sheet);
+      ? h("div", { "data-desktop-projects": "", "data-wide": "", style: { height: "100dvh", ...(panelWidth ? { [RAIL_WIDTH_VAR]: `${panelWidth}px` } : {}) } }, h("style", null, desktopCss + rail.railCss + answerCss), sheet)
+      : h("div", { "data-desktop-projects": "", style: { height: "100dvh" } }, h("style", null, desktopCss + rail.railCss + answerCss), sheet);
   }
 
   function Needs({ w }: { w: number }) {
@@ -232,7 +244,7 @@ async function surfaces(): Promise<Surface[]> {
     state: "review", rev: 2, createdAt: NOW - 7200_000, updatedAt: NOW - 1800_000, scope: null, board: null, next: null, feedback: [],
     revisions: [
       { rev: 1, summary: LABEL, at: new Date(NOW - 7200_000).toISOString(), points: [], proof: [], blocks: [], prs: [] },
-      { rev: 2, summary: `${LABEL} ${UNBROKEN}`, at: new Date(NOW - 1800_000).toISOString(), points: [], proof: [{ kind: "link", label: "Doc", url: PR_URL }], blocks: [], prs: [] },
+      { rev: 2, summary: `${LABEL} ${UNBROKEN}`, at: new Date(NOW - 1800_000).toISOString(), points: [], proof: [{ id: "proof-made-up", kind: "link", caption: "Made-up document", path: null, url: PR_URL, hostId: null, pr: null }], blocks: [], prs: [] },
     ],
   };
 
@@ -278,6 +290,10 @@ async function surfaces(): Promise<Surface[]> {
   };
 
   return [
+    { name: "settings", at: [390], phone: true, card: "[data-settings-page]", text: "[data-addon-row] > div:first-child", render: async () => pane(h(SettingsView, { section: "add-ons", onSection() {}, board: emptyQuery, wakeRules: emptyQuery, profiles: emptyQuery, profileCatalog: emptyQuery, inUse: new Set<string>(), reviewQueueDryRun: true, onOpenRoute() {}, refetchAll() {} })) },
+    { name: "delivered past", at: [390], phone: true, card: "[data-shown]", text: "h3", render: async () => pane(h(DeliverableCard, { d: { ...busyDeliverable, state: "approved" } as never, refetchAll() {}, outputs: [], outputsAfter() {} })) },
+    { name: "delivered", at: [390], phone: true, card: "[data-deliverable]", text: "h3", render: async () => pane(h(DeliverableCard, { d: busyDeliverable as never, refetchAll() {}, outputs: [], outputsAfter() {} })) },
+    { name: "chat composer", at: [390], phone: true, card: "[data-chat-fixture]", text: "", skipText: true, render: async () => pane(h("div", { "data-chat-fixture": "", className: "orch-cc" }, h("style", null, directCss), h("p", null, "Made-up lead: the sample is ready for your review."), h(Composer, { project: busyProject as never, now: NOW, cos: "Made-up coordinator", busy: false, refetchAll() {}, onFocus() {} }))) },
     ...panelWidths.map((pw): Surface => ({
       name: `projects rail (panel ${pw})`, at: [1440], card: "[data-ask-item], [data-needs-group-trigger]", text: ".p-rail-ask-body",
       panel: { selector: ".p-col-rail", width: pw },
@@ -318,6 +334,10 @@ async function surfaces(): Promise<Surface[]> {
       }),
     },
     { name: "phone ask", at: [390], phone: true, card: "[data-step]", text: "[data-step] h4, [data-step] h1, [data-step] h2", render: async () => pane(h(PhoneStep, { item: queue[0]!, presets: [], refetchAll() {}, onBack() {} })) },
+    {
+      name: "narrow mouse projects", at: [358], phone: false, card: "[data-ask-item], [data-project-item]", text: ".p-rail-ask-body, .p-title-wrap",
+      render: async () => h(MoveProjects, { projects: [busyProject as never], roster: busyRoster as never, lanes: busyLanes, queue, reviews: [], needs: needs as never, deliverables: [busyDeliverable] as never, now: NOW, cos: "CoS", after() {}, openProject() {}, picked: null, onPick() {}, phone: false }),
+    },
     {
       name: "phone projects", at: [390, 350], phone: true, card: "[data-ask-item], [data-project-item]", text: ".p-rail-ask-body, .p-title-wrap",
       render: async () => h(MoveProjects, { projects: [busyProject as never], roster: busyRoster as never, lanes: busyLanes, queue, reviews: [], needs: needs as never, deliverables: [busyDeliverable] as never, now: NOW, cos: "CoS", after() {}, openProject() {}, picked: null, onPick() {}, phone: true }),
@@ -424,23 +444,34 @@ function bbPage(): { dir: string; head: string } {
 
 const ORIGIN = "http://layout-check.test";
 
-type Finding = { surface: string; at: number; problem: string };
+type Finding = { surface: string; at: number | string; problem: string };
 
-async function lay(browser: Browser, s: Surface, at: Width, css: string, bb: { dir: string; head: string }): Promise<{ findings: Finding[]; cards: number; textMin: number | null }> {
-  const touch = at === 390 || (at === 350 && !!s.phone);
+async function lay(browser: Browser, s: Surface, at: Width, css: string, bb: { dir: string; head: string }, touchViewport?: Viewport): Promise<{ findings: Finding[]; cards: number; textMin: number | null; audit: unknown }> {
+  (globalThis as { __renderPaneWidth?: number }).__renderPaneWidth = at - 2 * (touchViewport?.inset ?? 0);
+  const touch = !!touchViewport || at === 390 || (at === 350 && !!s.phone);
   (globalThis as { __renderPhone?: boolean }).__renderPhone = touch && !!s.phone;
-  const markup = renderToStaticMarkup(await s.render(at));
-  const ctx = await browser.newContext({ viewport: { width: at, height: touch ? 844 : 900 }, hasTouch: touch, isMobile: touch, colorScheme: "dark" });
+  const { Look } = await importTsx<typeof import("./app/ui.tsx")>("app/ui.tsx");
+  const markup = renderToStaticMarkup(h("div", null, h(Look), await s.render(at - 2 * (touchViewport?.inset ?? 0))));
+  const ctx = await browser.newContext({ viewport: { width: at, height: touchViewport?.height ?? (touch ? 844 : 900) }, deviceScaleFactor: touchViewport ? 3 : 1, hasTouch: touch, isMobile: touch, colorScheme: "dark" });
   const page = await ctx.newPage();
-  const html = `<!doctype html><html class="bb-app-shell-root dark"><head><meta name="viewport" content="width=device-width">${bb.head}<style>${css}</style></head><body class="bb-app-shell" data-bb-plugin="orchestrator" data-orch=""${touch && s.phone ? ' data-phone=""' : ""}>${markup}</body></html>`;
+  const html = `<!doctype html><html class="bb-app-shell-root dark"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">${bb.head}<style>${touchViewport ? css.replaceAll("env(safe-area-inset-left)", `${touchViewport.inset}px`).replaceAll("env(safe-area-inset-right)", `${touchViewport.inset}px`) : css}</style></head><body class="bb-app-shell" data-bb-plugin="orchestrator" data-orch=""${touch && s.phone ? ' data-phone=""' : ""}><main style="padding-inline:${touchViewport?.inset ?? 0}px">${markup}</main></body></html>`;
   await ctx.route(`${ORIGIN}/**`, (r) => {
     const path = new URL(r.request().url()).pathname;
     if (path === "/") return r.fulfill({ contentType: "text/html; charset=utf-8", body: html });
     return path.startsWith("/assets/") && existsSync(join(bb.dir, path)) ? r.fulfill({ path: join(bb.dir, path) }) : r.abort();
   });
   await page.goto(`${ORIGIN}/`);
+  await page.addStyleTag({ content: "*, *::before, *::after { animation-play-state: paused !important; animation-delay: 0s !important; transition: none !important; }" });
   await page.evaluate(() => document.fonts.ready);
-  const out = await page.evaluate(({ cardSel, textSel, min, panel }) => {
+  // Invisible touch hit boxes are deliberately wider than the control; measure visible ink without them.
+  await page.evaluate(() => {
+    for (const el of document.querySelectorAll<HTMLElement>('button, [role=button], summary, a:has(> [data-pr])')) {
+      const p = getComputedStyle(el, "::after");
+      if ((p.content === '""' || p.content === "''") && parseFloat(p.width) >= 44 && parseFloat(p.height) >= 44) el.dataset.layoutHit = "";
+    }
+  });
+  const hitStyle = await page.addStyleTag({ content: '[data-layout-hit]::after { content: none !important; }' });
+  const out = await page.evaluate(({ cardSel, textSel, skipText, min, panel }) => {
     const found: string[] = [];
     if (panel) {
       const el = document.querySelector<HTMLElement>(panel.selector);
@@ -483,7 +514,8 @@ async function lay(browser: Browser, s: Surface, at: Width, css: string, bb: { d
         }
         if (!clips(e) && e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1) found.push(`${id}: ${name(e)} holds ${e.scrollWidth}px of content in ${e.clientWidth}px`);
       }
-      for (const t of c.querySelectorAll<HTMLElement>(textSel)) {
+      for (const t of skipText ? [] : c.querySelectorAll<HTMLElement>(textSel)) {
+        if (!t.getClientRects().length) continue;
         const tw = Math.round(t.getBoundingClientRect().width);
         textMin = textMin === null ? tw : Math.min(textMin, tw);
         if (tw < min) found.push(`${id}: text column ${tw}px, under ${min}px`);
@@ -495,12 +527,42 @@ async function lay(browser: Browser, s: Surface, at: Width, css: string, bb: { d
     }
     if (document.documentElement.scrollWidth > innerWidth + 1) found.push(`page scrolls sideways: ${document.documentElement.scrollWidth}px in ${innerWidth}px`);
     return { found, cards: cards.length, textMin };
-  }, { cardSel: s.card, textSel: s.text, min: MIN_TEXT, panel: s.panel ?? null });
-  if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: join(process.env.LAYOUT_SHOTS, `${s.name.replace(/\W+/g, "-")}-${at}.png`), fullPage: true });
+  }, { cardSel: s.card, textSel: s.text, skipText: s.skipText === true, min: MIN_TEXT, panel: s.panel ?? null });
+  await hitStyle.evaluate((el) => (el as HTMLElement).remove());
+  if (process.env.LAYOUT_SHOTS) await page.screenshot({ path: join(process.env.LAYOUT_SHOTS, `${s.name.replace(/\W+/g, "-")}-chromium-${at}x${touchViewport?.height ?? (touch ? 844 : 900)}.png`), fullPage: !touchViewport });
+  const audit = await page.evaluate(({ inset }) => {
+    const smallTargets: string[] = [];
+    const unsafe: string[] = [];
+    const tallDialogs: string[] = [];
+    const inputs: string[] = [];
+    for (const el of document.querySelectorAll<HTMLElement>('button, a[href], input, textarea, select, [role="menuitem"], [role="option"]')) {
+      const b = el.getBoundingClientRect();
+      if (!b.width || !b.height) continue;
+      const name = el.getAttribute("aria-label") || el.textContent?.trim().slice(0, 60) || el.tagName;
+      const after = getComputedStyle(el, "::after");
+      const hit = after.content !== "none" && after.content !== "normal";
+      const width = Math.max(b.width, hit ? parseFloat(after.width) || 0 : 0);
+      const height = Math.max(b.height, hit ? parseFloat(after.height) || 0 : 0);
+      if (width < 43.5 || height < 43.5) smallTargets.push(`${name}: ${Math.round(width)}x${Math.round(height)}`);
+      if (b.left < inset - 1 || b.right > innerWidth - inset + 1) unsafe.push(name);
+      if (el.matches('textarea,input:not([type="checkbox"],[type="radio"])') && parseFloat(getComputedStyle(el).fontSize) < 16) inputs.push(name);
+    }
+    for (const el of document.querySelectorAll<HTMLElement>('[role="dialog"], [role="alertdialog"]')) {
+      const b = el.getBoundingClientRect();
+      if (b.height > innerHeight || b.top < 0 || b.bottom > innerHeight) tallDialogs.push(el.textContent?.slice(0, 60) ?? "dialog");
+    }
+    return { smallTargets, unsafe, tallDialogs, inputs, sideways: document.documentElement.scrollWidth > innerWidth + 1 };
+  }, { inset: touchViewport?.inset ?? 0 });
   await ctx.close();
-  const findings = out.found.map((problem) => ({ surface: s.name, at, problem }));
-  if (out.cards === 0) findings.push({ surface: s.name, at, problem: `no card matched ${s.card}: the check measured nothing` });
-  return { findings, cards: out.cards, textMin: out.textMin };
+  const label = `chromium ${at}x${touchViewport?.height ?? (touch ? 844 : 900)}`;
+  const findings: Finding[] = out.found.map((problem) => ({ surface: s.name, at: label, problem }));
+  if (touchViewport) {
+    for (const [kind, issues] of Object.entries(audit)) {
+      if (Array.isArray(issues)) for (const issue of issues) findings.push({ surface: s.name, at: label, problem: `${kind}: ${issue}` });
+    }
+  }
+  if (out.cards === 0) findings.push({ surface: s.name, at: label, problem: `no card matched ${s.card}: the check measured nothing` });
+  return { findings, cards: out.cards, textMin: out.textMin, audit };
 }
 
 async function main() {
@@ -514,15 +576,19 @@ async function main() {
 
   stubSdkApp("test/sdk-app-stub.ts");
   stubModule("app/phone.ts", "test/phone-stub.ts");
+  stubModule("app/projects-model.ts", "test/layout-projects-model-stub.ts");
   Object.assign(globalThis, { __bbPluginRuntime: { pluginSdkApp: sdkApp } });
 
+  if (process.env.LAYOUT_SHOTS) mkdirSync(process.env.LAYOUT_SHOTS, { recursive: true });
   const browser = await chromium.launch();
   const findings: Finding[] = [];
   try {
-    for (const s of await surfaces()) {
-      for (const at of s.at) {
-        const r = await lay(browser, s, at, css, bb);
-        console.log(`${r.findings.length ? "FAIL" : "ok  "} ${s.name} @${at}: ${r.cards} card(s), narrowest text ${r.textMin ?? "-"}px`);
+    for (const s of (await surfaces()).filter((s) => !process.env.LAYOUT_SURFACE || s.name === process.env.LAYOUT_SURFACE)) {
+      const sizes: (Viewport | undefined)[] = s.phone ? [undefined, ...TOUCH_VIEWPORTS] : [undefined];
+      for (const touchViewport of sizes) for (const at of touchViewport ? [touchViewport.width] : s.at) {
+        const r = await lay(browser, s, at, css, bb, touchViewport);
+        const height = touchViewport?.height ?? (at === 390 || (at === 350 && s.phone) ? 844 : 900);
+        console.log(`${r.findings.length ? "FAIL" : "ok  "} ${s.name} @chromium ${at}x${height}: ${r.cards} card(s), narrowest text ${r.textMin ?? "-"}px`);
         findings.push(...r.findings);
       }
     }

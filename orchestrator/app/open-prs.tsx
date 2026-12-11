@@ -46,6 +46,7 @@ import { OPEN_PRS_CHANNEL, OPEN_PRS_COPIED, OPEN_PRS_POST, openPrsContract, type
 import { buildPrompt, initialTicks, mentionHandles, prChips, prRef, slackHtml, slackLines, sortPrs, type Chip, type PrSort, type PromptPr } from "../core/open-prs.ts";
 import { changesForSent, changesSince, withChanges, type CopiedPr, type CopyChange, type Section } from "../core/open-prs-copies.ts";
 import { PR_CHIP_TONES, SLACK_TONES, css, tint } from "./palette.ts";
+import { pickLiveHairlineKeys } from "./motion.ts";
 import { openInBb } from "./open-proof.ts";
 import { useIdentity } from "./identity.ts";
 import { ARM_MS } from "./gate.ts";
@@ -147,10 +148,10 @@ function Ago({ at }: { at: number }) {
 }
 
 /** A state chip: a Badge in its tone's colour (PR_CHIP_TONES), cut short with an ellipsis in a narrow column. */
-function PrChip({ c, title }: { c: Chip; title?: string }) {
+function PrChip({ c, title, live = false }: { c: Chip; title?: string; live?: boolean }) {
   const tone = PR_CHIP_TONES[c.tone];
   return (
-    <Badge variant="secondary" data-chip={c.key} data-tone={c.tone} title={title} className="max-w-full shrink" style={{ color: css(tone), background: tint(tone) }}>
+    <Badge variant="secondary" data-chip={c.key} data-tone={c.tone} data-bar-live={live ? "" : undefined} title={title} className="max-w-full shrink" style={{ color: css(tone), background: tint(tone) }}>
       <span className="truncate">{c.text}</span>
     </Badge>
   );
@@ -174,8 +175,8 @@ const stateChip = (chips: Chip[]): Chip => chips.find((c) => c.key === "state") 
 const ciChip = (chips: Chip[]): Chip => chips.find((c) => c.key === "ci")!;
 /** A PR's reviewers in one line: its state's people (to ask, reviewed before, approved by), else the suggested ones. */
 const reviewersOf = (pr: OpenPr): string => (pr.stateWho.length ? pr.stateWho : pr.candidates).map((c) => c.say).join(", ");
-const samePr = (a: { pr: OpenPr }, b: { pr: OpenPr }) => JSON.stringify(a.pr) === JSON.stringify(b.pr);
-const sameRow = (a: { pr: OpenPr; span: number; filler: boolean }, b: { pr: OpenPr; span: number; filler: boolean }) => a.span === b.span && a.filler === b.filler && samePr(a, b);
+const samePr = (a: { pr: OpenPr; ciLive?: boolean }, b: { pr: OpenPr; ciLive?: boolean }) => a.ciLive === b.ciLive && JSON.stringify(a.pr) === JSON.stringify(b.pr);
+const sameRow = (a: { pr: OpenPr; span: number; filler: boolean; ciLive?: boolean }, b: { pr: OpenPr; span: number; filler: boolean; ciLive?: boolean }) => a.span === b.span && a.filler === b.filler && samePr(a, b);
 
 /** The wide table's columns: Title fills what the others leave until it is dragged; the rest start at their old widths in today's box, and grow past it. */
 const PR_COLS: ColumnSpec[] = [
@@ -252,7 +253,7 @@ function PrDetails({ pr }: { pr: OpenPr }) {
  * the age; opened, PrDetails. The title is the Collapsible's trigger (a button with aria-expanded, so a keyboard opens
  * it), and a click elsewhere on the header toggles too, except on the link, which opens the PR.
  */
-const PrCard = memo(function PrCard({ pr }: { pr: OpenPr }) {
+const PrCard = memo(function PrCard({ pr, ciLive = false }: { pr: OpenPr; ciLive?: boolean }) {
   const [open, setOpen] = useState(false);
   const chips = prChips(pr);
   const state = stateChip(chips);
@@ -263,7 +264,7 @@ const PrCard = memo(function PrCard({ pr }: { pr: OpenPr }) {
   return (
     <li data-pr={pr.url} data-needs={pr.needsReview ? "true" : "false"} data-open={open ? "true" : "false"}>
       <Collapsible open={open} onOpenChange={setOpen} asChild>
-        <Card className="gap-0 rounded-lg py-0 shadow-none">
+        <Card className="relative gap-0 rounded-lg py-0 shadow-none">
           <div className={phone ? "grid cursor-pointer gap-0.5 px-3 py-1.5" : "grid cursor-pointer gap-1 px-3 py-2.5"} onClick={toggleOn(setOpen)} data-card-head="">
             <CollapsibleTrigger className="group flex min-h-6 min-w-0 items-start gap-1.5 rounded-sm text-left text-sm font-semibold outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50" data-toggle="" title={pr.title}>
               <ChevronRight aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
@@ -276,7 +277,7 @@ const PrCard = memo(function PrCard({ pr }: { pr: OpenPr }) {
               </ProofLink>
               <PrChip c={state} title={state.text} />
               {/* a phone: CI as its colour, its words as the label and title, so the state keeps its words on one line */}
-              {phone ? <CiDot c={ciChip(chips)} /> : <PrChip c={ciChip(chips)} />}
+              {phone ? <CiDot c={ciChip(chips)} /> : <PrChip c={ciChip(chips)} live={ciLive} />}
               {who ? (
                 <span className={phone ? "min-w-0 shrink-[3] truncate text-muted-foreground" : "max-w-full min-w-0 truncate text-muted-foreground"} title={who} data-reviewers="">
                   {who}
@@ -301,7 +302,7 @@ const PrCard = memo(function PrCard({ pr }: { pr: OpenPr }) {
  * title cut to one line, then the repo#n link, the state, CI, the reviewers and the age in their columns; its expand
  * opens a second row with PrDetails under it.
  */
-const PrRow = memo(function PrRow({ pr, span, filler }: { pr: OpenPr; span: number; filler: boolean }) {
+const PrRow = memo(function PrRow({ pr, span, filler, ciLive = false }: { pr: OpenPr; span: number; filler: boolean; ciLive?: boolean }) {
   const [open, setOpen] = useState(false);
   const chips = prChips(pr);
   const state = stateChip(chips);
@@ -324,7 +325,7 @@ const PrRow = memo(function PrRow({ pr, span, filler }: { pr: OpenPr; span: numb
           <PrChip c={state} title={state.text} />
         </TableCell>
         <TableCell className="max-w-0">
-          <PrChip c={ciChip(chips)} />
+          <PrChip c={ciChip(chips)} live={ciLive} />
         </TableCell>
         <TableCell className="max-w-0 text-xs text-muted-foreground">
           <span className="block truncate" title={who} data-reviewers="">
@@ -394,6 +395,10 @@ function PrList({ prs, wide, action }: { prs: OpenPr[]; wide: boolean; action?: 
   const { collapsed, toggle } = useCollapsed(GROUPS_KEY);
   const { layout, handle, boxRef } = useColumnWidths(COLS_KEY, PR_COLS, OLD_COLS_KEY);
   const phone = useTouchPhone();
+  const liveCiUrls = useMemo(
+    () => pickLiveHairlineKeys(rows.filter((p) => p.ci === "pending").map((p) => p.url), phone),
+    [rows, phone],
+  );
   return (
     <div className={phone ? "grid min-w-0 gap-1" : "grid min-w-0 gap-2"} data-prs-list={wide ? "rows" : "cards"}>
       <div className="flex items-center gap-2">
@@ -441,7 +446,7 @@ function PrList({ prs, wide, action }: { prs: OpenPr[]; wide: boolean; action?: 
                 return (
                   <Fragment key={g.key ?? ""}>
                     <GroupRow g={g} open={open} span={layout.span} onToggle={() => toggle(g.key)} />
-                    {open ? g.prs.map((p) => <PrRow key={p.url} pr={p} span={layout.span} filler={layout.filler} />) : null}
+                    {open ? g.prs.map((p) => <PrRow key={p.url} pr={p} span={layout.span} filler={layout.filler} ciLive={liveCiUrls.has(p.url)} />) : null}
                   </Fragment>
                 );
               })}
@@ -458,7 +463,7 @@ function PrList({ prs, wide, action }: { prs: OpenPr[]; wide: boolean; action?: 
                 {open ? (
                   <ul className="m-0 grid min-w-0 list-none gap-2 p-0" data-prs-cards="">
                     {g.prs.map((p) => (
-                      <PrCard key={p.url} pr={p} />
+                      <PrCard key={p.url} pr={p} ciLive={liveCiUrls.has(p.url)} />
                     ))}
                   </ul>
                 ) : null}

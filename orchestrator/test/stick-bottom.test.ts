@@ -204,7 +204,7 @@ test("every chat in a pane uses the one helper, and no surface sets its own scro
   assert.match(pages, /useStickBottom<HTMLDivElement>\(\{ items: "\[data-chat-msg\]", reset: project\.slug \}\)/, "the direct-message log");
   assert.match(pages, /ref=\{stick\.ref\}/);
   // the 1.10.0 effect forced the bottom on every message, pulling a reader who had scrolled up back down
-  for (const f of ["direct-line.tsx", "scope.tsx", "projects.tsx", "project-detail.tsx", "../app.tsx"]) assert.doesNotMatch(src(f), /\.scrollTop\s*=[^=]/, `${f} scrolls a chat by itself`);
+  for (const f of ["direct-line.tsx", "pathways.tsx", "projects-rail.tsx", "../app.tsx"]) assert.doesNotMatch(src(f), /\.scrollTop\s*=[^=]/, `${f} scrolls a chat by itself`);
 });
 
 test("Jump to latest is a plain 24 px target", () => {

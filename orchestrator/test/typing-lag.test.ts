@@ -50,15 +50,7 @@ test("the command filter (the view picker's) is the still input, not cmdk's Inpu
 // because of :has() rules in the page's CSS (bb's Terminals plugin's, and Tailwind group-has classes). So a keystroke in
 // a filter must not add or remove rows: the Projects results follow the box once typing pauses, and the view picker
 // keeps every row and hides the ones that don't match.
-const projects = readFileSync(new URL("../app/projects.tsx", import.meta.url), "utf8");
 const picker = readFileSync(new URL("../app/view-picker.tsx", import.meta.url), "utf8");
-
-test("the Projects results follow the search box once typing pauses, not on each key", () => {
-  assert.match(projects, /const found = useSettled\(query\);/);
-  assert.match(projects, /<SearchBox value=\{query\} onChange=\{setQuery\} \/>/, "the box itself shows every key at once");
-  for (const use of ["searchLoaded(live, lanes, cards, found,", "searchedProjects(filtered, hits, found)", "<SearchHits q={found}"]) assert.ok(projects.includes(use), `results must follow the settled words: ${use}`);
-  assert.doesNotMatch(projects, /searchLoaded\([^)]*\bquery\b/, "a result list fed by the raw box re-renders rows on every key");
-});
 
 test("the view picker hides rows that don't match instead of removing them, and the arrows skip them", () => {
   assert.match(picker, /\{rows\.main\.length \? <CommandGroup style=\{shown\.main\.length \? undefined : off\}>\{rows\.main\.map\(row\)\}/, "every row is drawn, matching or not");
@@ -165,6 +157,4 @@ test("no handwritten CSS in the plugin has a :has() anchored above what it style
     for (const sel of found) if (!KNOWN_ANCESTOR_HAS.some((k) => k.file === f && sel.includes(k.has))) offenders.push(`${f}: ${sel}`);
   }
   assert.deepEqual(offenders, [], "an ancestor :has() makes every element added or removed on bb's page restyle; give the element an explicit class or attribute");
-  assert.match(projects, /\.k-plist\[data-folds\] > \.k-prow \{/, "the chevron's column follows the list's own attribute (public PR #22)");
-  assert.match(projects, /data-folds=\{folds\(main\)\}/);
 });

@@ -1,7 +1,8 @@
 import { test, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import plugin from "../server.ts";
@@ -33,6 +34,7 @@ async function host() {
   roots.push(root);
   const worktree = join(root, "wt");
   mkdirSync(worktree);
+  execFileSync("git", ["-C", worktree, "init", "-q"]);
   const db = Object.assign(new DatabaseSync(join(root, "data.db")), { name: join(root, "data.db") });
   const pre = new Engine(db as never, { now: Date.now, deliver: async () => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} });
   pre.register("T-lead", "lead", "demo");
@@ -49,13 +51,19 @@ async function host() {
   const remotes: string[] = []; // none: a local-only repo
   const cap = { n: 1000 };
   const env = { mergeBaseBranch: null as string | null, status: "ready" as string | undefined, path: worktree as string | null, hostId: "H1" as string | null, missing: false, error: null as unknown };
+  let primaryHost: string | null | Error = "H1";
   const prs: Record<string, unknown> = {}; // no PR: this project merges locally
   const rec = { archived: [] as string[], hidden: [] as string[], stopped: [] as string[], prompts: [] as string[], parented: [] as { threadId: string; parentThreadId: string; parentNotifications?: string }[], gitCalls: [] as string[] };
   const tools = new Map<string, Tool>();
   let cliRun: ((argv: string[], ctx: { threadId: string | null; cwd: string | null }) => Promise<{ exitCode: number; stdout: string; stderr?: string }>) | null = null;
   const noop: any = new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : noop), apply: () => noop });
   const sdk = {
-    system: { config: async () => ({ primaryHostId: "H1" }) },
+    system: {
+      config: async () => {
+        if (primaryHost instanceof Error) throw primaryHost;
+        return { primaryHostId: primaryHost };
+      },
+    },
     providers: { models: async () => ({ modelLoadError: null, providers: [{ id: "codex", available: true }], models: [{ id: "gpt-6-astra", model: "gpt-6-astra", isDefault: true }] }) },
     threads: {
       get: async ({ threadId }: { threadId: string }) => {
@@ -134,7 +142,7 @@ async function host() {
     const r = await cliRun!(argv, { threadId, cwd: null });
     return { stdout: r.stdout, stderr: r.stderr ?? "" };
   };
-  return { call, cli, rec, git, remotes, cap, env, prs, roleOf, worktree, threads, gone, pre, db, root };
+  return { call, cli, rec, git, remotes, cap, env, prs, roleOf, worktree, threads, gone, pre, db, root, setPrimaryHost: (v: string | null | Error) => (primaryHost = v) };
 }
 
 test("a dirty worktree is refused with the reason, and nothing is archived", async () => {
@@ -602,5 +610,93 @@ test("an offline host, a timeout, a permission error and another unavailable rea
   assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: its git status couldn't be read \(HTTP 503: service unavailable\)/);
 
   assert.equal(h.roleOf("T-w"), true);
+  assert.deepEqual(h.rec.archived, []);
+});
+
+// Ignored work files under .git/info/exclude (like /library/ or uncopied .agent-project/) must block orch_resolve, while ignored deps/caches and root exempt notes still resolve.
+test("orch_resolve refuses ignored work files naming their paths, and allows ignored deps/caches and exempt root notes", async () => {
+  const scratch = join(import.meta.dirname, "..", ".scratch-test");
+  mkdirSync(scratch, { recursive: true });
+  const repo = mkdtempSync(join(scratch, "resolve-ignored-"));
+  roots.push(repo);
+  execFileSync("git", ["-C", repo, "init", "-q"]);
+  writeFileSync(join(repo, "tracked.txt"), "ok\n");
+  execFileSync("git", ["-C", repo, "add", "tracked.txt"]);
+  execFileSync("git", ["-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "init"]);
+  appendFileSync(join(repo, ".git", "info", "exclude"), "\n/library/\n/.agent-project/\nnode_modules/\n__pycache__/\nhandoff-*.md\nreport.md\n");
+
+  const h = await host();
+  h.env.path = repo;
+  mkdirSync(join(repo, "library"), { recursive: true });
+  writeFileSync(join(repo, "library", "packet.txt"), "work");
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: ignored work in 1 path\(s\): library\//);
+  assert.deepEqual(h.rec.archived, []);
+  assert.equal(h.roleOf("T-w"), true);
+
+  rmSync(join(repo, "library"), { recursive: true, force: true });
+  mkdirSync(join(repo, ".agent-project"), { recursive: true });
+  writeFileSync(join(repo, ".agent-project", "state.md"), "work");
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: ignored work in 1 path\(s\): \.agent-project\//);
+  assert.deepEqual(h.rec.archived, []);
+
+  rmSync(join(repo, ".agent-project"), { recursive: true, force: true });
+  mkdirSync(join(repo, "node_modules", "pkg"), { recursive: true });
+  writeFileSync(join(repo, "node_modules", "pkg", "index.js"), "");
+  mkdirSync(join(repo, "__pycache__"), { recursive: true });
+  writeFileSync(join(repo, "__pycache__", "mod.pyc"), "");
+  writeFileSync(join(repo, "handoff-2026-12-11.md"), "# handoff\n");
+  writeFileSync(join(repo, "report.md"), "# report\n");
+  const out = await h.call("orch_resolve", { to: "thread:demo:1" });
+  assert.match(out, /Resolved thread:demo:1/);
+  assert.deepEqual(h.rec.archived, ["T-w"]);
+  assert.equal(readFileSync(join(h.root, "state", "threads", "T-w", "report.md"), "utf8"), "# report\n");
+});
+
+// orch_resolve's discard_ignored escape hatch skips only the ignored-file check after reading the refusal, never uncommitted or unpushed checks.
+test("orch_resolve discard_ignored skips ignored-file refusal but never excuses uncommitted or unpushed work", async () => {
+  const scratch = join(import.meta.dirname, "..", ".scratch-test");
+  mkdirSync(scratch, { recursive: true });
+  const repo = mkdtempSync(join(scratch, "resolve-discard-"));
+  roots.push(repo);
+  execFileSync("git", ["-C", repo, "init", "-q"]);
+  appendFileSync(join(repo, ".git", "info", "exclude"), "\n/custom-cache/\n");
+  mkdirSync(join(repo, "custom-cache"), { recursive: true });
+  writeFileSync(join(repo, "custom-cache", "x.bin"), "x");
+
+  const h = await host();
+  h.env.path = repo;
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /isn't clean: ignored work in 1 path\(s\): custom-cache\//);
+
+  h.git.E1 = status(["src/a.ts"], 0);
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1", discard_ignored: true }), /isn't clean: uncommitted changes in 1 file\(s\): src\/a\.ts/);
+  assert.deepEqual(h.rec.archived, []);
+
+  h.git.E1 = status([], 2);
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1", discard_ignored: true }), /2 commit\(s\) not in main/);
+  assert.deepEqual(h.rec.archived, []);
+
+  h.git.E1 = status([], 0);
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1", discard_ignored: true }), /Resolved thread:demo:1 \(its branch is in main \(ignored files discarded\)\)/);
+  assert.deepEqual(h.rec.archived, ["T-w"]);
+  const row = h.db.prepare("SELECT body FROM board WHERE kind = 'resolved' AND ref = 'T-w'").get() as { body: string };
+  assert.match(row.body, /\(ignored files discarded\)/);
+});
+
+// orch_resolve must fail closed when local host config fails, the worktree is remote, or the local git repo is unreadable.
+test("orch_resolve fails closed on unknown host, remote worktree, and corrupt git dir", async () => {
+  const h = await host();
+  h.setPrimaryHost(new Error("system config timeout"));
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /its ignored files couldn't be read \(couldn't determine local host\)/);
+  assert.deepEqual(h.rec.archived, []);
+
+  h.setPrimaryHost("H1");
+  h.env.hostId = "H-remote";
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /its ignored files couldn't be read \(remote worktree ignored files cannot be checked\)/);
+  assert.deepEqual(h.rec.archived, []);
+
+  h.env.hostId = "H1";
+  rmSync(join(h.worktree, ".git"), { recursive: true, force: true });
+  writeFileSync(join(h.worktree, ".git"), "gitdir: /nonexistent/broken\n");
+  assert.match(await h.call("orch_resolve", { to: "thread:demo:1" }), /its ignored files couldn't be read/);
   assert.deepEqual(h.rec.archived, []);
 });

@@ -1,5 +1,6 @@
 import type { ReactNode, Ref } from "react";
 import type { ConditionTone, WorkstreamStage } from "../core/workstreams.ts";
+import { useBorderLoopPresence } from "./motion.ts";
 import { KIND_TONES, css, type Tone } from "./palette.ts";
 import { styleHref } from "./style-href.ts";
 import { Badge } from "./ui/badge.tsx";
@@ -123,13 +124,21 @@ export const statusBadgeCss = `
 [data-stage-track] .st-col[data-stage-seg="in review"] { --sb-c: var(--sb-in-review); }
 [data-stage-track] .st-col[data-stage-seg="shipping"] { --sb-c: var(--sb-shipping); }
 [data-stage-track] .st-seg {
+  position: relative;
   display: block;
   height: 5px;
   border-radius: 9999px;
+  overflow: hidden;
   background: color-mix(in srgb, var(--foreground) 12%, transparent);
 }
-[data-stage-track] .st-col[data-lit="true"] .st-seg {
+[data-stage-track] .st-seg-fill {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  overflow: hidden;
   background: var(--sb-c);
+  transform-origin: left center;
+  transition: transform var(--motion-bar-fill, var(--motion-progress, 240ms)) var(--motion-ease, cubic-bezier(.2, 0, 0, 1));
 }
 [data-stage-track] .st-meta {
   display: flex;
@@ -273,9 +282,37 @@ export function statusForHeaderPill(label: string, tone: string): StatusKey {
   return "idle";
 }
 
+export function HairlineLoader({
+  tone = "build",
+  loop = false,
+  live = true,
+}: {
+  tone?: "build" | "running" | "ci";
+  loop?: boolean;
+  live?: boolean;
+}) {
+  const presence = useBorderLoopPresence(loop ? live : false);
+  if (loop) {
+    if (!presence.mounted) return null;
+    return (
+      <span
+        className="orch-hairline"
+        data-hairline-live={presence.fading ? undefined : ""}
+        data-hairline-loop=""
+        data-hairline-fading={presence.fading ? "" : undefined}
+        data-tone={tone}
+        aria-hidden="true"
+      />
+    );
+  }
+  if (!live) return null;
+  return <span className="orch-hairline" data-hairline-live="" data-tone={tone} aria-hidden="true" />;
+}
+
 export function StatusBadge({
   status,
   icon,
+  bar,
   children,
   labelRef,
   labelClassName,
@@ -285,6 +322,7 @@ export function StatusBadge({
 }: {
   status: StatusKey;
   icon?: ReactNode;
+  bar?: ReactNode;
   children?: ReactNode;
   labelRef?: Ref<HTMLSpanElement>;
   labelClassName?: string;
@@ -308,6 +346,7 @@ export function StatusBadge({
       ) : (
         (children ?? status)
       )}
+      {bar}
     </Badge>
   );
 }
@@ -322,9 +361,13 @@ export const STAGE_TRACK_STAGES: readonly { stage: WorkstreamStage; label: strin
 
 export function StageTrack({
   counts,
+  liveStages,
+  settledStages,
   className,
 }: {
   counts: readonly { stage: WorkstreamStage; count: number }[];
+  liveStages?: ReadonlySet<WorkstreamStage>;
+  settledStages?: ReadonlySet<WorkstreamStage>;
   className?: string;
 }) {
   const byStage = new Map<WorkstreamStage, number>();
@@ -342,12 +385,28 @@ export function StageTrack({
       {STAGE_TRACK_STAGES.map(({ stage, label }) => {
         const count = byStage.get(stage) ?? 0;
         const lit = count > 0;
+        const barLive = lit && liveStages !== undefined && liveStages.has(stage);
+        const barIdle = lit && liveStages !== undefined && !liveStages.has(stage);
+        const segSettling = settledStages?.has(stage) ?? false;
         return (
           <div key={stage} className="st-col" data-stage-seg={stage} data-lit={lit ? "true" : "false"}>
-            <span className="st-seg" aria-hidden="true" />
+            <span
+              className="st-seg"
+              data-progress-bar=""
+              data-bar-live={barLive ? "" : undefined}
+              data-bar-idle={barIdle ? "" : undefined}
+              data-settle={segSettling ? "segment" : undefined}
+              aria-hidden="true"
+            >
+              <span
+                className="st-seg-fill"
+                data-progress-fill=""
+                style={{ transform: `scale(${lit ? 1 : 0}, 1)` }}
+              />
+            </span>
             <span className="st-meta">
               <span className="st-lbl">{label}</span>
-              <span className="st-cnt" data-stage-count={stage}>
+              <span className="st-cnt" data-stage-count={stage} data-settle={segSettling ? "badge" : undefined}>
                 {count}
               </span>
             </span>

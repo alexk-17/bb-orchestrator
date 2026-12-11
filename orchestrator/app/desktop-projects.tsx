@@ -11,6 +11,7 @@ import {
   type NeedsYou,
   type Projects,
   type Roster,
+  type Scope,
   type holdBody,
   type restoreProjectBody,
   type startLeadBody,
@@ -21,11 +22,10 @@ import { sidebarFace, type SidebarFace } from "./faces.ts";
 import { useViewKeys } from "./key-view.ts";
 import { say } from "./key-state.ts";
 import type { TargetLike } from "./keys.ts";
-import type { ScopeChild } from "./kit.ts";
 import { monSprite } from "../mons.ts";
 import { useArming } from "./needs-you.tsx";
 import { openInBb } from "./open-proof.ts";
-import type { OwnerAsk, OwnerItem, ProjectReview } from "./owner-queue.ts";
+import { scopeCardItems, scopeReviews, type OwnerAsk, type OwnerItem, type ProjectReview } from "./owner-queue.ts";
 import { KIND_TONES, ROLE_TONES, css } from "./palette.ts";
 import { useCoarsePhone } from "./phone.ts";
 import { focusQuietly, useElementWidth, usePaneFits } from "./panes.tsx";
@@ -38,6 +38,7 @@ import {
   deriveAlsoInMotion,
   deriveToday,
   deriveWorkstreams,
+  isProjectRunning,
   isRailWidened,
   isWideRail,
   liveSheet,
@@ -63,6 +64,7 @@ import {
   type Project,
   type RailState,
   type Workstream,
+  type WorkstreamStage,
 } from "./projects-model.ts";
 import type { NeedsFilter } from "./needs-you-groups.ts";
 import { AlsoInMotionSection, DockedSheet, NeedsWordSection, TodaySection, railCss, type DockSheet } from "./projects-rail.tsx";
@@ -71,23 +73,35 @@ import { ProjectReorderButton, ProjectReorderDialog } from "./project-reorder.ts
 import { gate, gone, handledHere, pruneGone, useGate, write } from "./store.ts";
 import { ixKey } from "./question-card.tsx";
 import { styleHref } from "./style-href.ts";
-import { StageTrack, StatusBadge, statusBadgeCss, statusForHeaderPill } from "./status-badge.tsx";
+import { HairlineLoader, STAGE_TRACK_STAGES, StageTrack, StatusBadge, statusBadgeCss, statusForHeaderPill } from "./status-badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Card } from "./ui/card.tsx";
 import { cn } from "./ui/utils.ts";
-import { ChevronDown, ChevronRight, CircleAlert, Clock, Crosshair, GitPullRequest, Hand, MessageSquare, PackageCheck, Terminal } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, Clock, GitPullRequest, Hand, MessageSquare, PackageCheck, Terminal } from "lucide-react";
 import type { Lane } from "./lanes.ts";
-import { ownerOnScreen } from "../core/owner.ts";
 import { buildProjectNameMap, projectDisplayName, useIdentity } from "./identity.ts";
-import { pinsCss } from "./pins.tsx";
-import { ProjectBook } from "./project-book.tsx";
-import { PathwaysPart } from "./project-detail.tsx";
+import { ProjectPins, pinsCss } from "./pins.tsx";
+import { PathwaysPart } from "./pathways.tsx";
 import { ProjectExpandBody } from "./project-expand.tsx";
 import { ProjectMoreMenu } from "./project-menu.tsx";
-import type { OpenCard } from "./projects.tsx";
-import { FlatBlocks } from "./visual-blocks.tsx";
 import { WorkstreamRowList, workstreamCss } from "./workstream-lines.tsx";
-import { motionCss, pickLiveWorkstreamIds, useFlipOrder, useMotionPausedAttr } from "./motion.ts";
+import {
+  isProjectLive,
+  motionCss,
+  pickAmberBadgeIds,
+  pickAmberWorkstreamIds,
+  pickFlowWorkstreamIds,
+  pickLiveHairlineKeys,
+  pickLiveProgressKeys,
+  pickLiveProjectDotSlugs,
+  pickLiveWorkstreamIds,
+  pulseForState,
+  useDrawerPresence,
+  useFlipOrder,
+  useFoldPresence,
+  useMotionPausedAttr,
+  useProjectSettle,
+} from "./motion.ts";
 
 export type DesktopProjectsProps = {
   target?: string;
@@ -102,8 +116,7 @@ export type DesktopProjectsProps = {
   onSelectAsk?: (id: string) => void;
   onTalkProject?: (slug: string) => void;
   onOpenExtra?: (tab: "deferred" | "triaging" | "done") => void;
-  scopeChildren?: ReadonlyMap<string, ScopeChild[]>;
-  onScope?: (key: string) => void;
+  scope?: Scope;
   queue: OwnerAsk[];
   reviews: ProjectReview[];
   needs?: NeedsYou;
@@ -111,17 +124,21 @@ export type DesktopProjectsProps = {
   boardData?: Board;
   boardTasksByProject?: ReadonlyMap<string, BoardTask[]>;
   unfiledByProject?: ReadonlyMap<string, BoardAttachments>;
+  boardLoading?: boolean;
+  reveal?: boolean;
   now: number;
   cos: string;
   after: () => void;
   openProject: (p: string | null, how?: "push" | "replace") => void;
-  openCard?: OpenCard;
+  openCard?: (selector: string) => void;
   expandOnOpen?: string | null;
   onClearDetail?: () => void;
   onClearTarget?: () => void;
   onTarget?: (id: string | null, how?: "push" | "replace") => void;
   picked: string | null;
   onPick: (p: string | null, how?: "push" | "replace") => void;
+  needsProject?: string | null;
+  onNeedsProject?: (slug: string | null) => void;
   initialFilter?: NeedsFilter;
   initialOpenGroups?: readonly string[];
 };
@@ -301,6 +318,7 @@ export const desktopCss = TONE_VARS + `
   font-variant-numeric: tabular-nums;
 }
 [data-desktop-projects] .p-card {
+  position: relative;
   background: var(--p-surface);
   border-color: var(--border);
   border-radius: 10px;
@@ -318,6 +336,12 @@ export const desktopCss = TONE_VARS + `
 [data-desktop-projects] .p-card[data-selected="true"] {
   border-color: var(--ring);
   background: var(--secondary);
+}
+[data-desktop-projects] .p-expand-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
 }
 [data-desktop-projects] .p-head {
   display: flex;
@@ -350,7 +374,7 @@ export const desktopCss = TONE_VARS + `
   transform: rotate(180deg);
 }
 [data-desktop-projects] .p-needs-chev {
-  transition: transform 120ms ease;
+  transition: transform var(--motion-chevron, 200ms) var(--motion-ease, cubic-bezier(.2, 0, 0, 1));
 }
 [data-desktop-projects] .move-face {
   position: relative;
@@ -395,8 +419,8 @@ export const desktopCss = TONE_VARS + `
 [data-desktop-projects] .p-dot[data-tone="ok"] { background: var(--sb-running); }
 [data-desktop-projects] .p-dot[data-tone="warn"] { background: var(--sb-needs-you); }
 [data-desktop-projects] .p-dot[data-tone="bad"] { background: var(--sb-blocked); }
+:where([data-desktop-projects] .p-title-wrap) { min-width: min(100%, 160px); }
 [data-desktop-projects] .p-title-wrap {
-  min-width: 0;
   flex: 1 1 180px;
   display: flex;
   align-items: center;
@@ -567,7 +591,8 @@ export const desktopCss = TONE_VARS + `
 @container (max-width: 440px) {
   [data-desktop-projects] .p-main-pad { padding: 12px 12px 24px; }
   [data-desktop-projects] .p-card { padding: 10px 12px 8px; gap: 6px; }
-  [data-desktop-projects] .p-title-wrap { flex: 1 1 130px; gap: 3px 6px; }
+  [data-desktop-projects] .p-expand-stack { gap: 6px; }
+  [data-desktop-projects] .p-title-wrap { flex: 1 1 160px; gap: 3px 6px; }
   [data-desktop-projects] [data-stage-track] { gap: 4px; }
   [data-desktop-projects] [data-stage-track] .st-meta { gap: 3px; font-size: 10px; }
   [data-desktop-projects] .p-callout { height: auto; min-height: 36px; padding: 6px 10px; flex-wrap: wrap; row-gap: 2px; }
@@ -597,11 +622,13 @@ export function ProjectAvatar({
   face,
   color,
   dotTone,
+  live = false,
 }: {
   slug: string;
   face: SidebarFace | null;
   color: string;
   dotTone?: "ok" | "warn" | "bad";
+  live?: boolean;
 }) {
   const srcId = face ? (face.kind === "mon" ? monSprite(face.mon, true, face.shiny) : face.image) : null;
   const [failed, setFailed] = useState<string | null>(null);
@@ -623,7 +650,7 @@ export function ProjectAvatar({
         projectInitials(slug)
       )}
       {dotTone && !(showImg && face?.kind === "person" && face.partner) ? (
-        <span className="p-dot" data-tone={dotTone} aria-hidden="true" />
+        <span className="p-dot" data-tone={dotTone} data-pulse={live ? "live" : undefined} aria-hidden="true" />
       ) : null}
     </span>
   );
@@ -636,14 +663,22 @@ function ProjectCard({
   lanes,
   roster,
   needs,
-  scopes,
-  onScope,
+  scopeOpenedAt,
+  scopeTaskNames,
   deliverables,
   boardData,
   tasks,
   unfiled,
+  boardLoading = false,
   workstreams,
   liveWorkstreamIds,
+  flowWorkstreamIds,
+  amberWorkstreamIds,
+  dotLive = false,
+  pulseNeeds = false,
+  liveStages,
+  liveBarKeys,
+  hairlineLive = false,
   now,
   cos,
   expanded,
@@ -652,8 +687,6 @@ function ProjectCard({
   inTwoPane = false,
   phone,
   busy,
-  ownerName,
-  openCard,
   onToggleExpand,
   onToggleNeeds,
   onCollapse,
@@ -668,14 +701,22 @@ function ProjectCard({
   lanes?: readonly Lane[];
   roster?: Roster | Agents;
   needs?: NeedsYou;
-  scopes: ScopeChild[];
-  onScope?: (key: string) => void;
+  scopeOpenedAt?: ReadonlyMap<string, number>;
+  scopeTaskNames?: ReadonlyMap<string, string>;
   deliverables?: Deliverables;
   boardData?: Board;
   tasks?: BoardTask[];
   unfiled?: BoardAttachments;
+  boardLoading?: boolean;
   workstreams: readonly Workstream[];
   liveWorkstreamIds?: ReadonlySet<string>;
+  flowWorkstreamIds?: ReadonlySet<string>;
+  amberWorkstreamIds?: ReadonlySet<string>;
+  dotLive?: boolean;
+  pulseNeeds?: boolean;
+  liveStages?: ReadonlySet<WorkstreamStage>;
+  liveBarKeys?: ReadonlySet<string>;
+  hairlineLive?: boolean;
   now: number;
   cos: string;
   expanded: boolean;
@@ -684,8 +725,6 @@ function ProjectCard({
   inTwoPane?: boolean;
   phone: boolean;
   busy: boolean;
-  ownerName: string;
-  openCard: OpenCard;
   onToggleExpand: (slug: string) => void;
   onToggleNeeds: (slug: string) => void;
   onCollapse: (slug: string) => void;
@@ -697,6 +736,9 @@ function ProjectCard({
   const nav = useBbNavigate();
   const identity = useIdentity();
   const [pinning, setPinning] = useState(false);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const expandFoldRef = useRef<HTMLDivElement>(null);
+  const expandFold = useFoldPresence(expanded, expandFoldRef, { phone });
   useEffect(() => {
     if (!expanded) setPinning(false);
   }, [expanded]);
@@ -715,6 +757,23 @@ function ProjectCard({
   const actionFirst = remainingItems[0]?.kind === "action" && (remainingItems[0].action.action?.kind === "command" || remainingItems[0].action.action?.kind === "interactive");
   const stageCounts = useMemo(() => summarizeStages(workstreams), [workstreams]);
   const builderLine = projectBuilderLine(project);
+  const projectDeliverables = useMemo(
+    () => (deliverables ?? []).filter((d) => d.project === project.slug && d.state !== "withdrawn"),
+    [deliverables, project.slug],
+  );
+  const settle = useProjectSettle(
+    {
+      slug: project.slug,
+      pill: pill?.label ?? null,
+      pr: pr ? { url: pr.url, state: pr.state } : null,
+      prs: project.prs ?? [],
+      deliverables: projectDeliverables,
+      steps: project.status?.steps ?? [],
+      workstreams,
+    },
+    cardRef,
+    { phone },
+  );
 
   const onCardClick = (e: ReactMouseEvent<HTMLDivElement>) => {
     const t = e.target as HTMLElement;
@@ -733,17 +792,20 @@ function ProjectCard({
 
   return (
     <Card
+      ref={cardRef}
       className="p-card gap-2 shadow-none"
       data-project-item={project.slug}
       data-move-row={project.slug}
       data-expanded={expanded ? "true" : undefined}
       data-selected={selected ? "true" : undefined}
       data-owner-row={items.length > 0 ? project.slug : undefined}
+      data-settle={settle.card ? "row" : undefined}
       onClick={onCardClick}
       onKeyDown={onCardKeyDown}
     >
+      <HairlineLoader tone="build" loop live={hairlineLive} />
       <div className="p-head">
-        <ProjectAvatar slug={project.slug} face={face} color={color} dotTone={dotTone} />
+        <ProjectAvatar slug={project.slug} face={face} color={color} dotTone={dotTone} live={dotLive} />
         <div className="p-title-wrap">
           <Button
             type="button"
@@ -754,7 +816,12 @@ function ProjectCard({
             data-expand-toggle={project.slug}
             onClick={() => onToggleExpand(project.slug)}
           >
-            {expanded ? <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
+            <ChevronRight
+              className="size-3.5 shrink-0 text-muted-foreground"
+              data-fold-chevron=""
+              data-open={expanded ? "true" : "false"}
+              aria-hidden
+            />
             <span>{projectDisplayName(project, identity.projectNames)}</span>
           </Button>
           {personaLabel ? (
@@ -772,6 +839,7 @@ function ProjectCard({
               size="xs"
               className="p-needs-pill"
               data-project-needs-pill={project.slug}
+              data-pulse={pulseNeeds ? "amber" : undefined}
               aria-expanded={inTwoPane ? undefined : expanded && needsFirst}
               onClick={() => onToggleNeeds(project.slug)}
             >
@@ -779,13 +847,29 @@ function ProjectCard({
               <span>
                 {items.length} {items.length === 1 ? "needs" : "need"} you
               </span>
-              <ChevronDown className="p-needs-chev size-3.5 shrink-0" aria-hidden />
+              <ChevronDown className="p-needs-chev size-3.5 shrink-0" data-fold-chevron="down" data-open={expanded && needsFirst ? "true" : "false"} aria-hidden />
             </Button>
           ) : null}
-          {pill ? (
-            <StatusBadge status={statusForHeaderPill(pill.label, pill.tone)} className="p-pill" data-tone={pill.tone}>
-              {pill.label}
+          {project.mode === "scoping" ? (
+            <StatusBadge status="scoping" className="p-pill" data-project-scoping={project.slug}>
+              Scoping
             </StatusBadge>
+          ) : null}
+          {pill && !(project.mode === "scoping" && pill.label.toLowerCase() === "scoping") ? (
+            (() => {
+              const pillStatus = statusForHeaderPill(pill.label, pill.tone);
+              return (
+                <StatusBadge
+                  status={pillStatus}
+                  className="p-pill"
+                  data-tone={pill.tone}
+                  data-pulse={pulseNeeds && pulseForState(pillStatus) === "amber" ? "amber" : undefined}
+                  data-settle={settle.pill ? "badge" : undefined}
+                >
+                  {pill.label}
+                </StatusBadge>
+              );
+            })()
           ) : null}
           {expanded ? (
             <ProjectMoreMenu project={project} busy={busy} refetchAll={after} now={now} narrow={phone} onPin={() => setPinning(true)} />
@@ -793,24 +877,25 @@ function ProjectCard({
         </div>
       </div>
 
-      {!expanded ? <div className="p-status">{projectStatusLine(project)}</div> : null}
+      {!expandFold.mounted ? <div className="p-status">{projectStatusLine(project)}</div> : null}
 
-      <StageTrack counts={stageCounts} />
+      <StageTrack counts={stageCounts} liveStages={liveStages} settledStages={settle.stages} />
 
-      {!expanded ? (
+      {!expandFold.mounted ? (
         <WorkstreamRowList
           slug={project.slug}
           workstreams={workstreams}
           limit={3}
           liveIds={liveWorkstreamIds}
+          flowIds={flowWorkstreamIds}
+          amberIds={amberWorkstreamIds}
+          liveBarKeys={liveBarKeys}
           phone={phone}
           onInspectItem={onInspectItem}
-          onScope={onScope}
-          scopes={scopes}
         />
       ) : null}
 
-      {!expanded && callout ? (
+      {!expandFold.mounted && callout ? (
         <Button
           type="button"
           variant="ghost"
@@ -831,7 +916,7 @@ function ProjectCard({
         </Button>
       ) : null}
 
-      {!expanded ? (
+      {!expandFold.mounted ? (
         <div className="p-foot">
           {pr ? (
             <Button
@@ -839,6 +924,7 @@ function ProjectCard({
               variant="ghost"
               size="xs"
               className="p-flink"
+              data-settle={settle.pr ? "badge" : undefined}
               onClick={() => openInBb(nav, { url: pr.url })}
             >
               <GitPullRequest className="size-3.5 shrink-0" aria-hidden />
@@ -858,19 +944,6 @@ function ProjectCard({
               Proof ready
             </Button>
           ) : null}
-          {scopes.map(({ entry }) => (
-            <Button
-              key={entry.key}
-              type="button"
-              variant="ghost"
-              size="xs"
-              className="p-flink"
-              onClick={() => onScope?.(entry.key)}
-            >
-              <Crosshair className="size-3.5 shrink-0" aria-hidden />
-              Open Scope{entry.task ? ` · ${entry.task.name}` : ""}
-            </Button>
-          ))}
           {stepsText ? (
             <span className="p-fitem">
               <Clock className="size-3 shrink-0" aria-hidden />
@@ -893,49 +966,41 @@ function ProjectCard({
           </Button>
         </div>
       ) : (
-        <>
-          <FlatBlocks.Provider value={true}>
-            <ProjectBook
-              project={project}
-              lanes={lanes as Lane[] | undefined}
-              now={now}
-              cards={needs?.cards ?? []}
-              cos={cos}
-              ownerName={ownerName}
-              openCard={openCard}
-              askStatus={null}
-              pinning={pinning}
-              setPinning={setPinning}
-              busy={busy}
-              refetchAll={after}
-              skip={["blocked", "now", "waits", "prs", "handed", "record"]}
-            />
-          </FlatBlocks.Provider>
-          <ProjectExpandBody
-            project={project}
-            items={items}
-            lanes={lanes}
-            roster={roster}
-            needs={needs}
-            deliverables={deliverables}
-            boardData={boardData}
-            boardTasks={tasks}
-            unfiled={unfiled}
-            workstreams={workstreams}
-            scopes={scopes}
-            onScope={onScope}
-            liveWorkstreamIds={liveWorkstreamIds}
-            now={now}
-            cos={cos}
-            phone={phone}
-            inlineAsks
-            needsFirst={needsFirst}
-            onTalk={onTalk}
-            onInspectItem={onInspectItem}
-            after={after}
-          />
-          <PathwaysPart slug={project.slug} narrow={phone} bar />
-        </>
+        <div ref={expandFoldRef} className="orch-fold-grid" data-fold-state={expandFold.phase}>
+          <div className="orch-fold-inner">
+            <div className="p-expand-stack">
+              <ProjectPins slug={project.slug} now={now} busy={busy} pinning={pinning} setPinning={setPinning} />
+              <ProjectExpandBody
+                project={project}
+                items={items}
+                lanes={lanes}
+                roster={roster}
+                needs={needs}
+                deliverables={deliverables}
+                boardData={boardData}
+                boardTasks={tasks}
+                unfiled={unfiled}
+                boardLoading={boardLoading}
+                workstreams={workstreams}
+                scopeOpenedAt={scopeOpenedAt}
+                scopeTaskNames={scopeTaskNames}
+                liveWorkstreamIds={liveWorkstreamIds}
+                flowWorkstreamIds={flowWorkstreamIds}
+                amberWorkstreamIds={amberWorkstreamIds}
+                liveBarKeys={liveBarKeys}
+                now={now}
+                cos={cos}
+                phone={phone}
+                inlineAsks
+                needsFirst={needsFirst}
+                onTalk={onTalk}
+                onInspectItem={onInspectItem}
+                after={after}
+              />
+              <PathwaysPart slug={project.slug} narrow={phone} bar />
+            </div>
+          </div>
+        </div>
       )}
     </Card>
   );
@@ -1015,11 +1080,23 @@ function filterVisibleProps(live: DesktopProjectsProps): DesktopProjectsProps {
   const needs = live.needs?.actions
     ? { ...live.needs, actions: live.needs.actions.filter((a) => !gone.has(`${a.id}@${a.rev}`)) }
     : live.needs;
-  return { ...live, queue, reviews, needs };
+  const scope = live.scope
+    ? {
+        ...live.scope,
+        projects: live.scope.projects.map((p) => ({
+          ...p,
+          cards: p.cards.filter((c) => {
+            const h = gone.get(`${c.id}@${c.rev}`);
+            return !h || (h !== "both" && h !== "cards");
+          }),
+        })),
+      }
+    : live.scope;
+  const deliverables = live.deliverables
+    ? live.deliverables.filter((d) => !(d.scope && d.state === "review" && gone.has(`${d.id}@${d.rev}`)))
+    : live.deliverables;
+  return { ...live, queue, reviews, needs, scope, deliverables };
 }
-
-// one function, so a page with no card opener doesn't redraw every card on each render
-const noOpenCard: OpenCard = () => {};
 
 export function DesktopProjects(live: DesktopProjectsProps) {
   useGate();
@@ -1042,9 +1119,6 @@ export function DesktopProjects(live: DesktopProjectsProps) {
   });
 
   const nav = useBbNavigate();
-  const { ownerName } = useIdentity();
-  const owner = ownerOnScreen(ownerName).name;
-  const openCardFn: OpenCard = props.openCard ?? noOpenCard;
   const touch = useCoarsePhone();
   const phone = live.phone ?? touch;
   const inTwoPane = !!live.twoPane;
@@ -1181,40 +1255,60 @@ export function DesktopProjects(live: DesktopProjectsProps) {
         ...n.interactions.map((i) => `${ixKey(i)}@0`),
         ...(n.actions ?? []).filter((a) => a.state !== "done" && a.state !== "withdrawn").map((a) => `${a.id}@${a.rev}`),
         ...live.reviews.map((r) => `${r.proof.id}@${r.proof.rev}`),
+        ...(live.scope?.projects ?? []).flatMap((p) => p.cards.map((c) => `${c.id}@${c.rev}`)),
+        ...scopeReviews(live.deliverables).map((r) => `${r.proof.id}@${r.proof.rev}`),
       ]),
       new Set(n.deferred.map((c) => `${c.id}@${c.rev}`)),
     );
-  }, [frozen, live.needs, live.reviews]);
+  }, [frozen, live.needs, live.reviews, live.scope, live.deliverables]);
 
   const busy = gate.lock !== null;
   const cardsBusy = useDeferredValue(busy);
   // a write's lock and a press redraw this page against the same props (drawn above): the lists and the cards built from
   // them are kept, so those redraws skip every project card
-  const { itemsByAge, itemsByProject, active, scoping, offClock } = useMemo(() => {
+  const { itemsByAge, scopeItems, scopeCardIds, scopeTaskNames, scopeOpenedAtByProject, projectItemsByProject, active, offClock } = useMemo(() => {
     const delegated: OwnerAsk[] = (props.needs?.actions ?? [])
       .filter((a) => a.state === "agent")
       .map((action) => ({ kind: "action", action, project: action.project, at: action.updated, title: action.title, id: action.id }));
     const itemsByAge: OwnerItem[] = [...props.queue, ...props.reviews, ...delegated].sort((a, b) => a.at - b.at);
-    const itemsByProject = new Map<string, OwnerItem[]>();
-    for (const item of itemsByAge) {
-      if (!item.project) continue;
-      const list = itemsByProject.get(item.project) ?? [];
-      list.push(item);
-      itemsByProject.set(item.project, list);
+    const sc = scopeCardItems(props.scope);
+    const scRevs = scopeReviews(props.deliverables);
+    const scopeItems: OwnerItem[] = [...sc.all, ...scRevs];
+    const scopeOpenedAtByProject = new Map<string, Map<string, number>>();
+    for (const sp of props.scope?.projects ?? []) {
+      const m = new Map<string, number>();
+      for (const t of sp.tasks ?? []) {
+        if (t.openedAt != null) m.set(t.id, t.openedAt);
+      }
+      if (m.size > 0) scopeOpenedAtByProject.set(sp.slug, m);
     }
-    return { itemsByAge, itemsByProject, ...partitionProjects(props.projects, itemsByProject) };
-  }, [props.needs, props.queue, props.reviews, props.projects]);
+    const projectItemsByProject = new Map<string, OwnerItem[]>();
+    const pushItem = (item: OwnerItem) => {
+      if (!item.project) return;
+      const list = projectItemsByProject.get(item.project) ?? [];
+      list.push(item);
+      projectItemsByProject.set(item.project, list);
+    };
+    for (const item of itemsByAge) pushItem(item);
+    for (const item of scopeItems) pushItem(item);
+    return {
+      itemsByAge,
+      scopeItems,
+      scopeCardIds: sc.cardIds,
+      scopeTaskNames: sc.taskNames,
+      scopeOpenedAtByProject,
+      projectItemsByProject,
+      ...partitionProjects(props.projects, projectItemsByProject),
+    };
+  }, [props.needs, props.queue, props.reviews, props.projects, props.scope, props.deliverables]);
+  const scopingCount = active.filter((p) => p.mode === "scoping").length;
+  const activeCount = active.length - scopingCount;
   const activeSlugs = useMemo(() => active.map((p) => p.slug), [active]);
   useFlipOrder(cardsListRef, "data-project-item", activeSlugs, { phone });
-  const totalNeeds = liveFiltered.queue.length + liveFiltered.reviews.length;
+  const totalNeeds = liveFiltered.queue.length + liveFiltered.reviews.length + scopeItems.length;
   const workstreamsByProject = useMemo(() => {
     const workstreamsByProject = new Map<string, Workstream[]>();
     for (const p of props.projects) {
-      const scopeOpenedAt = new Map(
-        (props.scopeChildren?.get(p.slug) ?? [])
-          .filter((s) => s.entry.task?.openedAt != null)
-          .map((s) => [s.entry.task!.id, s.entry.task!.openedAt!] as const),
-      );
       workstreamsByProject.set(
         p.slug,
         deriveWorkstreams({
@@ -1222,18 +1316,18 @@ export function DesktopProjects(live: DesktopProjectsProps) {
           lanes: props.lanes?.get(p.slug),
           boardTasks: props.boardTasksByProject?.get(p.slug),
           unfiled: props.unfiledByProject?.get(p.slug),
-          items: itemsByProject.get(p.slug) ?? [],
-          scopeOpenedAt,
+          items: projectItemsByProject.get(p.slug) ?? [],
+          scopeOpenedAt: scopeOpenedAtByProject.get(p.slug),
           now: props.now,
         }),
       );
     }
     return workstreamsByProject;
-  }, [props.projects, props.scopeChildren, props.lanes, props.boardTasksByProject, props.unfiledByProject, itemsByProject, props.now]);
+  }, [props.projects, scopeOpenedAtByProject, props.lanes, props.boardTasksByProject, props.unfiledByProject, projectItemsByProject, props.now]);
   const totalLiveWorkstreams = active.reduce((sum, p) => sum + (workstreamsByProject.get(p.slug)?.length ?? 0), 0);
   const motion = useMemo(
-    () => deriveAlsoInMotion({ scoping, scopeChildren: props.scopeChildren, watchers: props.boardData?.watchers }),
-    [scoping, props.scopeChildren, props.boardData?.watchers],
+    () => deriveAlsoInMotion({ watchers: props.boardData?.watchers }),
+    [props.boardData?.watchers],
   );
   const today = useMemo(
     () => deriveToday({ boardData: props.boardData, deliverables: props.deliverables, now: props.now }),
@@ -1245,16 +1339,87 @@ export function DesktopProjects(live: DesktopProjectsProps) {
   const [expandedSlug, setExpandedSlug] = useState<string | null>(() => props.expandOnOpen ?? null);
   const [expandedNeedsFirst, setExpandedNeedsFirst] = useState(false);
 
-  const liveWorkstreamIds = useMemo(() => {
-    const visibleWorkstreamGroups: (readonly Workstream[])[] = active.map((p) => {
+  const visibleWorkstreamGroups = useMemo(() => {
+    const groups: (readonly Workstream[])[] = active.map((p) => {
       const list = workstreamsByProject.get(p.slug) ?? [];
       return expandedSlug === p.slug ? list : list.slice(0, 3);
     });
     if (expandedSlug && !active.some((p) => p.slug === expandedSlug)) {
-      visibleWorkstreamGroups.push(workstreamsByProject.get(expandedSlug) ?? []);
+      groups.push(workstreamsByProject.get(expandedSlug) ?? []);
     }
-    return pickLiveWorkstreamIds(visibleWorkstreamGroups, phone);
-  }, [active, workstreamsByProject, expandedSlug, phone]);
+    return groups;
+  }, [active, workstreamsByProject, expandedSlug]);
+
+  const liveWorkstreamIds = useMemo(
+    () => pickLiveWorkstreamIds(visibleWorkstreamGroups, phone),
+    [visibleWorkstreamGroups, phone],
+  );
+  const flowWorkstreamIds = useMemo(
+    () => pickFlowWorkstreamIds(visibleWorkstreamGroups, phone),
+    [visibleWorkstreamGroups, phone],
+  );
+  const amberWorkstreamIds = useMemo(
+    () => pickAmberWorkstreamIds(visibleWorkstreamGroups, phone),
+    [visibleWorkstreamGroups, phone],
+  );
+  const liveProjectDotSlugs = useMemo(
+    () => pickLiveProjectDotSlugs(active, props.roster, phone),
+    [active, props.roster, phone],
+  );
+  const amberNeedsPillSlugs = useMemo(
+    () =>
+      pickAmberBadgeIds(
+        active
+          .filter((p) => (projectItemsByProject.get(p.slug)?.length ?? 0) > 0)
+          .map((p) => {
+            const list = projectItemsByProject.get(p.slug) ?? [];
+            const newest = list.reduce((m, it) => Math.max(m, it.at), 0);
+            return { id: p.slug, status: "needs you", priority: list.length, at: newest };
+          }),
+        phone,
+      ),
+    [active, projectItemsByProject, phone],
+  );
+
+  const { liveHairlineSlugs, liveBarKeys, liveStagesByProject } = useMemo(() => {
+    const shownProjects = [...active];
+    if (!inTwoPane && expandedSlug && !active.some((p) => p.slug === expandedSlug)) {
+      const extra = props.projects.find((p) => p.slug === expandedSlug);
+      if (extra) shownProjects.push(extra);
+    }
+    const runningSlugs: string[] = [];
+    const barCandidates: string[] = [];
+    for (const p of shownProjects) {
+      const ws = workstreamsByProject.get(p.slug) ?? [];
+      const running = isProjectRunning(p, ws);
+      if (running) runningSlugs.push(p.slug);
+      if (!inTwoPane && expandedSlug === p.slug && running) {
+        barCandidates.push(`now:${p.slug}`);
+      }
+      const activeStages = new Set<WorkstreamStage>();
+      for (const w of ws) {
+        if (w.running || w.condition === "checks running") activeStages.add(w.stage);
+      }
+      for (const { stage } of STAGE_TRACK_STAGES) {
+        if (activeStages.has(stage)) barCandidates.push(`stage:${p.slug}:${stage}`);
+      }
+      const visibleWs = !inTwoPane && expandedSlug === p.slug ? ws : ws.slice(0, 3);
+      for (const w of visibleWs) {
+        if (w.running || w.condition === "checks running") barCandidates.push(`ws:${p.slug}:${w.id}`);
+      }
+    }
+    const liveHairlineSlugs = pickLiveHairlineKeys(runningSlugs, phone);
+    const liveBarKeys = pickLiveProgressKeys(barCandidates, phone);
+    const liveStagesByProject = new Map<string, Set<WorkstreamStage>>();
+    for (const p of shownProjects) {
+      const s = new Set<WorkstreamStage>();
+      for (const { stage } of STAGE_TRACK_STAGES) {
+        if (liveBarKeys.has(`stage:${p.slug}:${stage}`)) s.add(stage);
+      }
+      liveStagesByProject.set(p.slug, s);
+    }
+    return { liveHairlineSlugs, liveBarKeys, liveStagesByProject };
+  }, [active, inTwoPane, expandedSlug, props.projects, workstreamsByProject, phone]);
 
   const lastInitial = useRef<string | null | undefined>(props.expandOnOpen);
   useEffect(() => {
@@ -1385,6 +1550,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     const id = raw?.replace(/^card:/, "");
     if (!id || id === "all") return null;
     if (itemsByAge.some((i) => i.id === id)) return { kind: "item", id };
+    if (scopeItems.some((i) => i.id === id)) return { kind: "item", id };
     if (props.deliverables?.some((d) => d.id === id && d.state !== "withdrawn")) return { kind: "item", id, deliverable: true };
     if (props.needs?.deferred?.some((c) => c.id === id)) return { kind: "extra", tab: "deferred" };
     if (props.needs?.triaging?.some((c) => c.id === id)) return { kind: "extra", tab: "triaging" };
@@ -1415,7 +1581,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     if (!next) return;
     appliedTarget.current = props.target;
     setSheet(next);
-  }, [inTwoPane, props.target, itemsByAge, props.needs, props.deliverables]);
+  }, [inTwoPane, props.target, itemsByAge, scopeItems, props.needs, props.deliverables]);
 
   const appliedPicked = useRef<string | null>(!inTwoPane && sheet?.kind === "talk" ? props.picked : null);
   const prevPicked = useRef<string | null>(props.picked);
@@ -1457,10 +1623,10 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     if (props.onSelectAsk) return props.onSelectAsk(id);
     if (!sheet) captureNeedsScroll();
     if (phone) appliedTarget.current = id;
-    const inItems = itemsByAge.some((i) => i.id === id);
+    const inItems = itemsByAge.some((i) => i.id === id) || scopeItems.some((i) => i.id === id);
     setSheet({ kind: "item", id, ...(inItems ? {} : { deliverable: true }) });
     if (phone) props.onTarget?.(id, "replace");
-  }, [props.onSelectAsk, props.onTarget, phone, sheet, captureNeedsScroll, itemsByAge]);
+  }, [props.onSelectAsk, props.onTarget, phone, sheet, captureNeedsScroll, itemsByAge, scopeItems]);
 
   const closeSheet = useCallback(() => {
     appliedPicked.current = null;
@@ -1492,7 +1658,9 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     [phone, inTwoPane, props],
   );
 
-  const shown = liveSheet(sheet, itemsByAge, props.projects, props.needs, props.deliverables);
+  const shown = liveSheet(sheet, itemsByAge, props.projects, props.needs, props.deliverables, scopeItems);
+  const shownKey = shown ? (shown.kind === "talk" ? `talk:${shown.slug}` : shown.kind === "item" ? `item:${shown.id}` : `extra:${shown.tab}`) : null;
+  const drawer = useDrawerPresence(shown, shownKey, root);
   const lastAsk = useRef<{ id: string; at: number } | null>(null);
   const wasShown = useRef<DockSheet>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -1531,7 +1699,11 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     const back = target === "opener" ? opener.current : null;
     opener.current = null;
     // the focused element may still be on its way out of the page
-    const free = () => document.activeElement === null || document.activeElement === document.body || !document.activeElement.isConnected;
+    const free = () =>
+      document.activeElement === null ||
+      document.activeElement === document.body ||
+      !document.activeElement.isConnected ||
+      Boolean(document.activeElement.closest('[data-drawer-state="closing"]'));
     let tries = 0;
     // the rail's buttons transition visibility, so for a frame after the rail stops being inert they refuse focus
     const attempt = () => {
@@ -1575,24 +1747,33 @@ export function DesktopProjects(live: DesktopProjectsProps) {
           const expanded = !inTwoPane && expandedSlug === p.slug;
           const ws = workstreamsByProject.get(p.slug) ?? [];
           const foldedIds = new Set(ws.map((w) => w.itemId).filter((id): id is string => !!id));
-          const remaining = (itemsByProject.get(p.slug) ?? []).filter((i) => !foldedIds.has(i.id));
+          const pItems = projectItemsByProject.get(p.slug) ?? [];
+          const remaining = pItems.filter((i) => !foldedIds.has(i.id));
           return (
             <ProjectCard
               key={p.slug}
               project={p}
-              items={itemsByProject.get(p.slug) ?? []}
+              items={pItems}
               lead={lead}
               lanes={props.lanes?.get(p.slug)}
               roster={props.roster}
               needs={props.needs}
-              scopes={props.scopeChildren?.get(p.slug) ?? []}
-              onScope={props.onScope}
+              scopeOpenedAt={scopeOpenedAtByProject.get(p.slug)}
+              scopeTaskNames={scopeTaskNames}
               deliverables={props.deliverables}
               boardData={props.boardData}
               tasks={props.boardTasksByProject?.get(p.slug)}
               unfiled={props.unfiledByProject?.get(p.slug)}
+              boardLoading={props.boardLoading}
               workstreams={ws}
               liveWorkstreamIds={liveWorkstreamIds}
+              flowWorkstreamIds={flowWorkstreamIds}
+              amberWorkstreamIds={amberWorkstreamIds}
+              dotLive={liveProjectDotSlugs.has(p.slug)}
+              pulseNeeds={amberNeedsPillSlugs.has(p.slug)}
+              liveStages={liveStagesByProject.get(p.slug)}
+              liveBarKeys={liveBarKeys}
+              hairlineLive={liveHairlineSlugs.has(p.slug)}
               now={props.now}
               cos={props.cos}
               expanded={expanded}
@@ -1601,8 +1782,6 @@ export function DesktopProjects(live: DesktopProjectsProps) {
               inTwoPane={inTwoPane}
               phone={phone}
               busy={cardsBusy}
-              ownerName={owner}
-              openCard={openCardFn}
               onToggleExpand={toggleExpand}
               onToggleNeeds={toggleNeedsExpand}
               onCollapse={collapseExpand}
@@ -1629,27 +1808,33 @@ export function DesktopProjects(live: DesktopProjectsProps) {
                 <ProjectCard
                   key={extra.slug}
                   project={extra}
-                  items={itemsByProject.get(extra.slug) ?? []}
+                  items={projectItemsByProject.get(extra.slug) ?? []}
                   lead={lead}
                   lanes={props.lanes?.get(extra.slug)}
                   roster={props.roster}
                   needs={props.needs}
-                  scopes={props.scopeChildren?.get(extra.slug) ?? []}
-                  onScope={props.onScope}
+                  scopeOpenedAt={scopeOpenedAtByProject.get(extra.slug)}
+                  scopeTaskNames={scopeTaskNames}
                   deliverables={props.deliverables}
                   boardData={props.boardData}
                   tasks={props.boardTasksByProject?.get(extra.slug)}
                   unfiled={props.unfiledByProject?.get(extra.slug)}
+                  boardLoading={props.boardLoading}
                   workstreams={workstreamsByProject.get(extra.slug) ?? []}
                   liveWorkstreamIds={liveWorkstreamIds}
+                  flowWorkstreamIds={flowWorkstreamIds}
+                  amberWorkstreamIds={amberWorkstreamIds}
+                  dotLive={isProjectLive(extra, lead)}
+                  pulseNeeds={(projectItemsByProject.get(extra.slug)?.length ?? 0) > 0}
+                  liveStages={liveStagesByProject.get(extra.slug)}
+                  liveBarKeys={liveBarKeys}
+                  hairlineLive={liveHairlineSlugs.has(extra.slug)}
                   now={props.now}
                   cos={props.cos}
                   expanded
                   needsFirst={expandedNeedsFirst}
                   phone={phone}
                   busy={cardsBusy}
-                  ownerName={owner}
-                  openCard={openCardFn}
                   onToggleExpand={toggleExpand}
                   onToggleNeeds={toggleNeedsExpand}
                   onCollapse={collapseExpand}
@@ -1666,17 +1851,17 @@ export function DesktopProjects(live: DesktopProjectsProps) {
           : null}
       </>
     ),
-    [active, inTwoPane, expandedSlug, expandedNeedsFirst, workstreamsByProject, liveWorkstreamIds, itemsByProject, props.roster, props.lanes, props.needs, props.scopeChildren, props.onScope, props.deliverables, props.boardData, props.boardTasksByProject, props.unfiledByProject, props.now, props.cos, props.selected, props.after, props.onSelectProject, props.projects, phone, cardsBusy, owner, openCardFn, toggleExpand, toggleNeedsExpand, collapseExpand, openTalk, inspectItem, openInline],
+    [active, inTwoPane, expandedSlug, expandedNeedsFirst, workstreamsByProject, liveWorkstreamIds, flowWorkstreamIds, amberWorkstreamIds, liveProjectDotSlugs, amberNeedsPillSlugs, liveHairlineSlugs, liveBarKeys, liveStagesByProject, projectItemsByProject, scopeOpenedAtByProject, scopeTaskNames, props.roster, props.lanes, props.needs, props.deliverables, props.boardData, props.boardTasksByProject, props.unfiledByProject, props.boardLoading, props.now, props.cos, props.selected, props.after, props.onSelectProject, props.projects, phone, cardsBusy, toggleExpand, toggleNeedsExpand, collapseExpand, openTalk, inspectItem, openInline],
   );
 
   const activityNode = useMemo(
     () => (
       <div className="p-rail-pad">
-        <AlsoInMotionSection items={motion} onScope={props.onScope} />
-        <TodaySection items={today} />
+        <AlsoInMotionSection items={motion} loading={props.boardData === undefined} />
+        <TodaySection items={today} loading={props.boardData === undefined} />
       </div>
     ),
-    [motion, today, props.onScope],
+    [motion, today, props.boardData],
   );
 
   const effectiveMax = projectsRailMax(measuredWidth);
@@ -1689,6 +1874,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     <NeedsWordSection
       items={itemsByAge}
       needs={props.needs}
+      loading={props.needs === undefined}
       leadByProject={leadByProject}
       nameByProject={nameByProject}
       arming={arming}
@@ -1698,6 +1884,8 @@ export function DesktopProjects(live: DesktopProjectsProps) {
       collapsible={!wide}
       railExpand={wide ? { widened: railWidened, onToggle: toggleRailWide } : undefined}
       initialFilter={props.initialFilter}
+      projectFilter={props.needsProject}
+      onProjectFilter={props.onNeedsProject}
       initialOpenGroups={props.initialOpenGroups}
       onInspect={inspectItem}
       onOpenExtra={(tab) => {
@@ -1714,8 +1902,8 @@ export function DesktopProjects(live: DesktopProjectsProps) {
         <h1>Projects</h1>
         <div className="flex flex-wrap items-center gap-2">
           <span className="p-top-sub">
-            {active.length} active
-            {scoping.length > 0 ? ` · ${scoping.length} scoping` : ""}
+            {activeCount} active
+            {scopingCount > 0 ? ` · ${scopingCount} scoping` : ""}
             {` · ${totalNeeds} ${totalNeeds === 1 ? "item needs" : "items need"} you · ${totalLiveWorkstreams} live ${totalLiveWorkstreams === 1 ? "workstream" : "workstreams"}`}
           </span>
           <ProjectReorderButton phone={phone} onClick={() => setReorderOpen(true)} />
@@ -1747,6 +1935,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
       <div
         className={wide || inTwoPane ? "p-layout" : "p-layout orch-pane__scroll p-scroll"}
         data-keys-off={(!wide && shown !== null) || undefined}
+        data-skeleton-reveal={props.reveal ? "" : undefined}
       >
         <div className="p-col-main" data-keys-off={(wide && shown !== null) || undefined}>
           <div className={wide ? "orch-pane__scroll p-scroll" : "p-main-flow"}>{mainContent}</div>
@@ -1786,12 +1975,16 @@ export function DesktopProjects(live: DesktopProjectsProps) {
           />
         ) : null}
       </div>
-      {shown ? (
+      {drawer.mounted && drawer.value ? (
         <DockedSheet
-          sheet={shown}
+          sheet={drawer.value}
+          motionPhase={drawer.phase}
           projects={props.projects}
           roster={props.roster}
           itemsByAge={itemsByAge}
+          scopeItems={scopeItems}
+          scopeCardIds={scopeCardIds}
+          scopeTaskNames={scopeTaskNames}
           needs={props.needs}
           deliverables={props.deliverables}
           boardTasksByProject={props.boardTasksByProject}
@@ -1805,11 +1998,13 @@ export function DesktopProjects(live: DesktopProjectsProps) {
               face={lead ? sidebarFace(lead) : null}
               color={sectionColor(project.slug, lead?.monType ?? project.monType)}
               dotTone={dotTone}
+              live={isProjectLive(project, lead)}
             />
           )}
           onOpenProject={openProjectFromSheet}
           onTalk={openTalk}
           onClose={closeSheet}
+          projectFilter={props.needsProject ?? null}
         />
       ) : null}
       <TellLeadDialog
@@ -1825,7 +2020,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
         open={reorderOpen}
         onOpenChange={setReorderOpen}
         projects={props.projects}
-        itemsByProject={itemsByProject}
+        itemsByProject={projectItemsByProject}
         phone={phone}
         after={props.after}
       />

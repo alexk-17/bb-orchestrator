@@ -3,6 +3,7 @@
 // window is, and whether something happened since the owner last looked.
 import type { CSSProperties } from "react";
 import type { Agents } from "../contract.ts";
+import { clampProgressRatio, useSettleState } from "./motion.ts";
 import { KIND_TONES, ROLE_TONES, css, prKind, roleOf } from "./palette.ts";
 import { Kind } from "./ui.tsx";
 
@@ -16,6 +17,7 @@ export function ContextMeter({ a }: { a: Agent }) {
   const win = a.contextWindow && a.contextWindow > 0 ? a.contextWindow : null;
   const ratio = win ? Math.min(1, Math.max(0, a.usedTokens / win)) : null;
   const role = roleOf(a.address);
+  const active = a.status === "active";
   return (
     <span className="inline-flex items-center gap-1.5 whitespace-nowrap" data-tokens={ratio === null ? "" : ratio.toFixed(2)} title="Context window used">
       {ratio !== null ? (
@@ -25,10 +27,16 @@ export function ContextMeter({ a }: { a: Agent }) {
           aria-valuemin={0}
           aria-valuemax={win ?? 0}
           aria-valuenow={a.usedTokens}
-          className="inline-block h-1.5 w-10 overflow-hidden rounded-full"
+          data-progress-bar=""
+          data-bar-live={active ? "" : undefined}
+          className="relative inline-block h-1.5 w-10 overflow-hidden rounded-full"
           style={{ background: "var(--orch-line)" }}
         >
-          <span className="block h-full rounded-full" style={{ width: `${ratio * 100}%`, background: role ? css(ROLE_TONES[role]) : "var(--orch-muted)" } as CSSProperties} />
+          <span
+            className="relative block h-full w-full overflow-hidden rounded-full"
+            data-progress-fill=""
+            style={{ transform: `scale(${clampProgressRatio(ratio)}, 1)`, background: role ? css(ROLE_TONES[role]) : "var(--orch-muted)" } as CSSProperties}
+          />
         </span>
       ) : null}
       <span className="orch-muted text-xs tabular-nums">
@@ -41,13 +49,19 @@ export function ContextMeter({ a }: { a: Agent }) {
 
 /** Level and the XP bar to the next one: tokens processed by this agent's turns (mons.ts levelFor). */
 export function Level({ a }: { a: Agent }) {
-  const pct = Math.max(0, Math.min(100, ((a.xp - a.xpThis) / Math.max(1, a.xpNext - a.xpThis)) * 100));
+  const ratio = clampProgressRatio((a.xp - a.xpThis) / Math.max(1, a.xpNext - a.xpThis));
+  const active = a.status === "active";
   const fmt = (n: number) => (n >= 1e9 ? `${(n / 1e9).toFixed(1)}B` : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : `${Math.round(n / 1e3)}k`);
   return (
     <span data-level={a.level} className="inline-flex items-center gap-1 whitespace-nowrap text-xs" title={`${fmt(a.xp)} tokens · next level at ${fmt(a.xpNext)}`}>
       <span className="font-semibold">Lv {a.level}</span>
-      <span className="inline-block h-1.5 w-8 overflow-hidden rounded-full" style={{ background: "var(--orch-line)" }}>
-        <span className="block h-full rounded-full" style={{ width: `${pct}%`, background: "var(--primary)" }} />
+      <span
+        data-progress-bar=""
+        data-bar-live={active ? "" : undefined}
+        className="relative inline-block h-1.5 w-8 overflow-hidden rounded-full"
+        style={{ background: "var(--orch-line)" }}
+      >
+        <span className="relative block h-full w-full overflow-hidden rounded-full" data-progress-fill="" style={{ transform: `scale(${ratio}, 1)`, background: "var(--primary)" }} />
       </span>
     </span>
   );
@@ -60,11 +74,12 @@ export function UnreadDot() {
 
 /** The PR: number, state, what it waits on and its checks, coloured by prKind; a link when bb knows the url. */
 export function PrChip({ pr }: { pr: Omit<NonNullable<Agent["pr"]>, "review"> }) {
+  const settling = useSettleState(pr.url ?? (pr.number ? `pr:${pr.number}` : null), pr.state === "merged" ? "merged" : (pr.attention ?? pr.state));
   const words = [`PR${pr.number ? ` #${pr.number}` : ""}`, pr.state, pr.attention && pr.attention !== "none" && pr.attention !== pr.state ? pr.attention.replace(/_/g, " ") : null, pr.checks ? `checks ${pr.checks}` : null]
     .filter(Boolean)
     .join(" · ");
   const chip = (
-    <Kind of="pr" group={prKind(pr)} data-pr={pr.state ?? ""}>
+    <Kind of="pr" group={prKind(pr)} data-pr={pr.state ?? ""} data-settle={settling ? "badge-glow" : undefined}>
       {words}
     </Kind>
   );

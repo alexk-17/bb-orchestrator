@@ -1,12 +1,4 @@
-// Scoping mode (1.11.0). A new project can start in scoping, where the owner works out its scope with its lead
-// directly in the Scope tab. Why each rule matters:
-// - its lead's cards go only to the Scope pane: if one also reached the CoS's triage or Needs you, the owner would get
-//   the same question twice, or the CoS would answer for them in a conversation that is theirs;
-// - no standing rule settles one: a rule written for active work would close a scoping question the owner never saw;
-// - the CoS gets exactly one read-only copy, so it knows the project is scoping and stays out of it;
-// - the lead's "Scoping done?" yes is the only way out besides the CoS's tool, and leaving releases what still waits,
-//   so a card is never stranded in neither place;
-// - an active project's cards route exactly as before.
+// Scoping mode: a project's lead works out scope with the owner on the project's card in Projects.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
@@ -50,7 +42,7 @@ const items = (s: S, recipient: string, kind?: string) =>
 const done = { summary: "Goal: export invoices nightly. Constraints: no prod writes. First plan: 2 threads (adapter, QA).", projectMd: "/projects/kite/PROJECT.md" };
 const answer = (s: S, d: Decision, option: string | null, text: string | null = null) => s.e.personAnswer(d.id, s.e.decision(d.id)!.rev, option, text, "desktop");
 
-test("a scoping project's question never reaches CoS triage or Needs you: it waits in the Scope pane, and the CoS gets one read-only copy", () => {
+test("a scoping project's question never reaches CoS triage or Needs you: it waits on the project's card in Projects, and the CoS gets one read-only copy", () => {
   const s = setup();
   const d = s.e.ask(s.lead, q);
   assert.equal(d.state, "asked", "straight to the owner, not open for triage");
@@ -60,7 +52,7 @@ test("a scoping project's question never reaches CoS triage or Needs you: it wai
   assert.equal(copies.length, 1, "exactly one copy");
   assert.equal(copies[0]!.ref, d.id);
   assert.equal(copies[0]!.needs_ack, 0, "read-only: no ack");
-  assert.match(copies[0]!.body, /scoping.*Scope pane.*Read-only: don't triage, settle, merge or moot it/);
+  assert.match(copies[0]!.body, /scoping.*project's card in Projects.*Read-only: don't triage, settle, merge or moot it/);
   assert.deepEqual(s.e.needsYou().cards.map((c) => c.id), [], "not on Needs you");
   assert.deepEqual(s.up, [], "no Needs you push");
   // the triage clock never takes it to Needs you either
@@ -70,12 +62,12 @@ test("a scoping project's question never reaches CoS triage or Needs you: it wai
   assert.equal(s.e.decision(d.id)!.orchestrator.triage.escalated_at, null);
   const pane = s.e.scopeView();
   assert.deepEqual(pane.map((p) => p.slug), ["kite"]);
-  assert.deepEqual(pane[0]!.cards.map((c) => c.id), [d.id], "it is in the Scope pane, answerable there");
+  assert.deepEqual(pane[0]!.cards.map((c) => c.id), [d.id], "it is on the project's card in Projects, answerable there");
   // the CoS's copy is read-only: it can't triage, moot or merge into it
   assert.throws(() => s.e.triageSettle(s.cos, d.id, "r-x", "1", null), /isn't waiting for triage/);
-  assert.throws(() => s.e.moot(s.cos, d.id, "done"), /Scope pane/);
+  assert.throws(() => s.e.moot(s.cos, d.id, "done"), /project's card in Projects/);
   const other = s.e.ask(s.active, { ...q, title: "Which format, otter?" });
-  assert.throws(() => s.e.triageMerge(s.cos, other.id, d.id), /Scope pane/);
+  assert.throws(() => s.e.triageMerge(s.cos, other.id, d.id), /project's card in Projects/);
   // the owner answers it in the pane; the answer goes to the lead and the CoS gets the usual copy
   answer(s, d, "1");
   assert.equal(items(s, "lead:kite", "decision.answer").length, 1);
@@ -94,7 +86,7 @@ test("the same question from an active project routes exactly as before: to the 
   s.e.triageAskPerson(s.cos, d.id, { question: q.question, options: q.options, allowText: true });
   assert.deepEqual(s.e.needsYou().cards.map((c) => c.id), [d.id]);
   assert.deepEqual(s.up, [d.id]);
-  assert.equal(s.e.scopeView().find((p) => p.slug === "otter"), undefined, "an active project has no Scope pane");
+  assert.equal(s.e.scopeView().find((p) => p.slug === "otter"), undefined, "an active project has no scoping entry");
 });
 
 test("a standing rule that settles a card does not settle it while the project is scoping", () => {
@@ -177,7 +169,7 @@ test("\"Scoping done?\" from an active project is refused, and so is one from a 
   assert.equal(s.db.prepare(`SELECT COUNT(*) AS n FROM decisions WHERE json_extract(json, '$.orchestrator.scoping_done') IS NOT NULL`).get()!.n, 0, "nothing filed");
 });
 
-test("a scoping project's threads still ask their lead; a card the lead forwards goes to the Scope pane", () => {
+test("a scoping project's threads still ask their lead; a card the lead forwards goes to the project's card in Projects", () => {
   const s = setup();
   const t = s.e.register("T-k1", "thread", "kite", "T-lk");
   const d = s.e.ask(t, q);
