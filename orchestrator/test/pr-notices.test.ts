@@ -313,24 +313,24 @@ test("a PR with no linked environment remains a candidate for the dedicated conf
 test("a PR block names the target, and cached terminal snapshots never withdraw a fresh card", () => {
   const s = setup("https://github.com/o/other");
   const lead = s.e.agentByAddress("lead:alpha")!;
-  const merged = reading({ mergeable: null, merge: "unknown", review: "none", attention: "merged", state: "merged" });
-  s.e.prSeen(s.w, "env1", merged);
+  const closed = reading({ mergeable: null, merge: "unknown", review: "none", attention: "closed", state: "closed" });
+  s.e.prSeen(s.w, "env1", closed);
   const input = { title: "Merge o/r #7?", question: "Merge o/r #7?", action: "merge" as const,
     options: [{ label: "Merge" }, { label: "Wait" }], blocks: [{ kind: "pr" as const, url: URL7 }] };
   const d = s.e.ask(lead, input);
   const wrongRepo = s.e.ask(lead, { ...input, title: "Merge o/api #7?", question: "Merge PR #7?" });
   const unknownRepo = s.e.ask(lead, { ...input, title: "Merge #7?", question: "Merge PR #7?" });
   assert.deepEqual(s.e.pendingPrCardUrls(), [URL7]);
-  s.e.prSeen(s.w, "env1", merged);
+  s.e.prSeen(s.w, "env1", closed);
   assert.equal(s.e.decision(d.id)!.state, "open");
-  s.e.waitPrSeen(merged, { requestedUrl: URL7, startedAt: Date.parse(d.created_at) - 1 });
+  s.e.waitPrSeen(closed, { requestedUrl: URL7, startedAt: Date.parse(d.created_at) - 1 });
   assert.equal(s.e.decision(d.id)!.state, "open");
   s.e.waitPrSeen(conflicting, { requestedUrl: URL7, startedAt: Date.parse(d.created_at) + 2 });
   assert.equal(s.e.decision(d.id)!.state, "open");
-  s.e.waitPrSeen(merged, { requestedUrl: URL7, startedAt: Date.parse(d.created_at) + 1 });
+  s.e.waitPrSeen(closed, { requestedUrl: URL7, startedAt: Date.parse(d.created_at) + 1 });
   assert.equal(s.e.decision(d.id)!.state, "open");
   for (const card of [wrongRepo, unknownRepo]) assert.equal(s.e.decision(card.id)!.state, "open");
-  s.e.waitPrSeen(merged, { requestedUrl: URL7, startedAt: Date.parse(d.created_at) + 3 });
+  s.e.waitPrSeen(closed, { requestedUrl: URL7, startedAt: Date.parse(d.created_at) + 3 });
   assert.equal(s.e.decision(d.id)!.withdrawn?.moot, true);
   for (const card of [wrongRepo, unknownRepo]) assert.equal(s.e.decision(card.id)!.state, "open");
 });

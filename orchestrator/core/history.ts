@@ -277,16 +277,23 @@ export function buildHistory(x: HistoryInput): ProjectHistory {
     for (const id of own) for (const i of byThread.get(id) ?? []) mine.add(i);
     const evs = [...mine].sort((a, b) => a - b).map((i) => x.events[i]!);
     const marks: HistoryRow["marks"] = [];
-    const prState = new Map<string, { number: number | null; state: string }>();
+    const prState = new Map<string, { url: string; number: number | null; state: string }>();
+    const prNorm = (u: string) => u.trim().replace(/\/+$/, "");
     for (const e of evs) {
       if (e.kind === "pr" && e.ref && e.value) {
-        const prev = prState.get(e.ref);
+        const url = prNorm(e.ref);
+        const key = url.toLowerCase();
+        const prev = prState.get(key);
         const number = e.note ? Number(e.note) || null : (prev?.number ?? null);
-        prState.set(e.ref, { number, state: e.value });
+        if (prev?.state === "merged") {
+          if (prev.number === null && number !== null) prState.set(key, { ...prev, number });
+          continue;
+        }
+        prState.set(key, { url, number, state: e.value });
         if (prev?.state === e.value) continue;
         const kind = (`pr-${e.value}` as MarkKind);
         if (!["pr-open", "pr-draft", "pr-merged", "pr-closed"].includes(kind)) continue;
-        marks.push({ at: e.at, kind, label: `#${number ?? "?"} ${e.value}`, url: e.ref });
+        marks.push({ at: e.at, kind, label: `#${number ?? "?"} ${e.value}`, url });
       } else if (e.kind === "handoff") {
         marks.push({ at: e.at, kind: "handoff", label: `→ ${providerWord(e.value)}`, url: null });
       } else if (e.kind === "resolve") {
@@ -304,7 +311,14 @@ export function buildHistory(x: HistoryInput): ProjectHistory {
     // the current PR rows of its holders (a reading older than the log, or a draft that never changed)
     for (const p of x.prs) {
       if (!own.has(p.thread_id) || !p.url || !p.state) continue;
-      prState.set(p.url, { number: p.number ?? prState.get(p.url)?.number ?? null, state: p.state });
+      const url = prNorm(p.url);
+      const key = url.toLowerCase();
+      const prev = prState.get(key);
+      if (prev?.state === "merged" && p.state !== "merged") {
+        if (prev.number === null && p.number !== null) prState.set(key, { ...prev, number: p.number });
+        continue;
+      }
+      prState.set(key, { url, number: p.number ?? prev?.number ?? null, state: p.state });
     }
     marks.sort((a, b) => a.at - b.at);
     const asks = (asksOf.get(address) ?? [])
@@ -325,7 +339,7 @@ export function buildHistory(x: HistoryInput): ProjectHistory {
       })),
       marks,
       asks,
-      prs: [...prState].map(([url, p]) => ({ url, number: p.number, state: p.state })),
+      prs: [...prState.values()],
     });
   }
   rows.sort((a, b) => rank(a.address) - rank(b.address) || a.address.localeCompare(b.address));

@@ -20,7 +20,7 @@ after(() => {
 
 type Tool = { name: string; parameters: { parse(v: unknown): unknown }; execute(p: unknown, ctx: { threadId: string }): Promise<{ content: { text: string }[]; isError?: boolean }> };
 type Route = (c: unknown) => Promise<Response>;
-type BbThread = { id: string; projectId: string; environmentId: string | null; status: string; archivedAt: number | null; parentThreadId: string | null; parentNotifications: string; visibility: string; title: string; providerId: string; metadata: Record<string, unknown> };
+type BbThread = { id: string; projectId: string; environmentId: string | null; status: string; archivedAt: number | null; parentThreadId: string | null; parentNotifications: string; visibility: string; title: string; providerId: string; metadata: Record<string, unknown>; pinnedAt?: number | null };
 
 const HOUR = 3_600_000;
 
@@ -54,6 +54,19 @@ async function server({ batchInbox = true, pluginHooks = true, keyed = false, se
   add({ id: "T-old", environmentId: "env-wt2", parentThreadId: "T-lead", archivedAt: 1 });
 
   const calls: { op: string; threadId: string; args?: unknown }[] = [];
+  /** bb's Pinned section, top first. Like bb: a pin goes to the top, and a hidden thread is left out of the order. */
+  const pinned: string[] = [];
+  const pinOrder = () => pinned.filter((id) => threads.get(id)!.visibility === "visible");
+  const pinAs = (ids: string[]) => {
+    pinned.splice(0, pinned.length, ...ids);
+    for (const id of ids) threads.get(id)!.pinnedAt = 1;
+  };
+  /** "pin:<id>", "unpin:<id>" or "reorder:<id>": that call fails. */
+  const failPin = new Set<string>();
+  const pinCall = (op: string, threadId: string, args?: unknown) => {
+    calls.push({ op, threadId, args });
+    if (failPin.has(`${op}:${threadId}`)) throw new Error("bb is busy");
+  };
   const spawns: Record<string, any>[] = [];
   const sends: { threadId: string; text: string }[] = [];
   const failUpdate = new Set<string>();
@@ -194,6 +207,28 @@ async function server({ batchInbox = true, pluginHooks = true, keyed = false, se
         threads.get(threadId)!.status = "idle";
         return {};
       },
+      pin: async ({ threadId }: { threadId: string }) => {
+        pinCall("pin", threadId);
+        if (!pinned.includes(threadId)) pinned.unshift(threadId);
+        threads.get(threadId)!.pinnedAt = Date.now();
+        return { ...threads.get(threadId)! };
+      },
+      unpin: async ({ threadId }: { threadId: string }) => {
+        pinCall("unpin", threadId);
+        if (pinned.includes(threadId)) pinned.splice(pinned.indexOf(threadId), 1);
+        threads.get(threadId)!.pinnedAt = null;
+        return { ...threads.get(threadId)! };
+      },
+      reorderPinned: async ({ threadId, previousThreadId, nextThreadId }: { threadId: string; previousThreadId: string | null; nextThreadId: string | null }) => {
+        pinCall("reorder", threadId, { previousThreadId, nextThreadId });
+        const order = pinOrder();
+        if (!order.includes(threadId)) throw new Error("Thread is not pinned");
+        for (const n of [previousThreadId, nextThreadId]) if (n !== null && (n === threadId || !order.includes(n))) throw new Error("Pinned thread order changed");
+        pinned.splice(pinned.indexOf(threadId), 1);
+        // bb's key between the two neighbours: with one left out it can land at that end, past the pins beyond the other
+        pinned.splice(!previousThreadId ? 0 : nextThreadId ? pinned.indexOf(nextThreadId) : pinned.length, 0, threadId);
+        return pinOrder().map((id) => ({ id }));
+      },
       archive: async ({ threadId }: { threadId: string }) => {
         calls.push({ op: "archive", threadId });
         return {};
@@ -275,7 +310,7 @@ async function server({ batchInbox = true, pluginHooks = true, keyed = false, se
   };
   /** bb asks the plugin before it starts a turn on `threadId`. */
   const dispatches = (threadId: string) => dispatch.handler!({ thread: { id: threadId } }).action;
-  return { available, usage, modelErrors, pool, logs, root, lead, cosFolder, repo, db, engine, threads, envs, calls, spawns, sends, failUpdate, failStop, failDelete, queued, dispatch, dispatches, warns, ran, hooks, unqueued, services, handlers, rpc, post, move, call, handoff, event, events, turnRequested, running };
+  return { available, usage, modelErrors, pool, logs, root, lead, cosFolder, repo, db, engine, threads, envs, calls, add, pinned, pinOrder, pinAs, failPin, spawns, sends, failUpdate, failStop, failDelete, queued, dispatch, dispatches, warns, ran, hooks, unqueued, services, handlers, rpc, post, move, call, handoff, event, events, turnRequested, running };
 }
 
 const touched = (calls: { op: string; threadId: string }[], op: string) => calls.filter((c) => c.op === op).map((c) => c.threadId);
@@ -776,6 +811,94 @@ test("the CoS moves a lead with orch_move_fresh; nobody else can", async () => {
   const r = await s.call("orch_move_fresh", { who: "lead:demo" }, "T-cos");
   assert.ok(r.ok, r.text);
   assert.match(r.text, /^lead:demo is now T-new1, told to read .*handoff-2026-12-01\.md first\. 2 of 2 thread\(s\) now report under it in bb\. T-lead is stopped and hidden, never archived\.$/);
+});
+
+test("a pinned lead's successor takes its place in Pinned, wherever it sat, and the old thread is unpinned", async () => {
+  for (const order of [["T-cos", "T-lead", "T-side"], ["T-lead", "T-cos", "T-side"], ["T-cos", "T-side", "T-lead"], ["T-lead"]]) {
+    const s = await server();
+    s.add({ id: "T-side" });
+    s.pinAs(order);
+    s.handoff(s.lead);
+    const r = await s.call("orch_move_fresh", { who: "lead:demo" }, "T-cos");
+    assert.ok(r.ok, r.text);
+    assert.match(r.text, / T-new1 is pinned in its place\.$/, `${order}`);
+    assert.deepEqual(s.pinOrder(), order.map((id) => (id === "T-lead" ? "T-new1" : id)), `${order}: the successor sits where the old lead sat`);
+    assert.deepEqual(s.pinned, s.pinOrder(), `${order}: the old lead, now hidden, holds no pin`);
+    assert.equal(s.threads.get("T-lead")!.pinnedAt, null, `${order}`);
+    assert.deepEqual(touched(s.calls, "pin"), ["T-new1"], `${order}: pinned once`);
+    assert.deepEqual(touched(s.calls, "unpin"), ["T-lead"], `${order}`);
+    assert.deepEqual(s.calls.filter((c) => c.op === "reorder").at(-1)!.args, { previousThreadId: "T-lead", nextThreadId: order[order.indexOf("T-lead") + 1] ?? null }, `${order}: keyed between both real neighbours`);
+    assert.equal(s.engine.agentByAddress("lead:demo")!.threadId, "T-new1");
+  }
+});
+
+test("a lead that wasn't pinned leaves no pin: bb's pins aren't touched", async () => {
+  const s = await server();
+  s.pinAs(["T-cos"]);
+  s.handoff(s.lead);
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal("pin" in r.result, false);
+  assert.deepEqual(s.pinned, ["T-cos"]);
+  assert.deepEqual(s.calls.filter((c) => ["pin", "unpin", "reorder"].includes(c.op)), []);
+});
+
+test("a pin bb refuses never fails the move: the result says why, and a retry carries the pin", async () => {
+  const s = await server();
+  s.add({ id: "T-side" });
+  s.pinAs(["T-cos", "T-lead", "T-side"]);
+  s.handoff(s.lead);
+  s.failPin.add("pin:T-new1");
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(r.result.pin, "T-new1 is not pinned: bb is busy; T-lead keeps its pin.");
+  assert.deepEqual([r.result.failed, r.result.stop, r.result.hidden], [[], "stopped", true], "the rest of the move finished");
+  assert.deepEqual(s.engine.unfinishedMoves(), []);
+  assert.equal(s.engine.agentByAddress("lead:demo")!.threadId, "T-new1");
+  assert.equal(typeof s.threads.get("T-lead")!.pinnedAt, "number", "the old pin stays for a retry");
+  assert.deepEqual(touched(s.calls, "unpin"), []);
+  s.failPin.clear();
+  const again = await s.move("T-lead");
+  assert.ok(again.ok && again.result.already, JSON.stringify(again));
+  assert.equal(again.result.pin, "T-new1 is pinned, but not in T-lead's place: Pinned thread order changed.", "the hidden old thread is out of bb's order");
+  assert.deepEqual(s.pinOrder(), ["T-new1", "T-cos", "T-side"]);
+  assert.equal(s.threads.get("T-lead")!.pinnedAt, null);
+});
+
+test("a reorder or unpin bb refuses leaves the successor pinned, and the move finished", async () => {
+  for (const [fail, pin, order] of [
+    ["reorder:T-new1", "T-new1 is pinned, but not in T-lead's place: bb is busy.", ["T-new1", "T-cos", "T-side"]],
+    ["unpin:T-lead", "T-new1 is pinned in its place; T-lead is still pinned: bb is busy.", ["T-cos", "T-new1", "T-side"]],
+  ] as const) {
+    const s = await server();
+    s.add({ id: "T-side" });
+    s.pinAs(["T-cos", "T-lead", "T-side"]);
+    s.handoff(s.lead);
+    s.failPin.add(fail);
+    const r = await s.move("T-lead");
+    assert.ok(r.ok, JSON.stringify(r));
+    assert.equal(r.result.pin, pin);
+    assert.deepEqual(r.result.failed, [], fail);
+    assert.deepEqual(s.pinOrder(), order, fail);
+  }
+});
+
+test("a retry of a move that carried the pin pins nothing twice", async () => {
+  const s = await server();
+  s.add({ id: "T-side" });
+  s.pinAs(["T-cos", "T-lead", "T-side"]);
+  s.handoff(s.lead);
+  s.failUpdate.add("T-kid2");
+  const first = await s.move("T-lead");
+  assert.equal(first.result.pin, "T-new1 is pinned in its place.");
+  assert.equal(first.result.failed.length, 1);
+  s.failUpdate.clear();
+  const pinCalls = s.calls.filter((c) => ["pin", "unpin", "reorder"].includes(c.op)).length;
+  const again = await s.move("T-lead");
+  assert.ok(again.ok && again.result.already && again.result.failed.length === 0, JSON.stringify(again));
+  assert.equal("pin" in again.result, false, "the old thread holds no pin any more");
+  assert.equal(s.calls.filter((c) => ["pin", "unpin", "reorder"].includes(c.op)).length, pinCalls, "no second pin");
+  assert.deepEqual(s.pinOrder(), ["T-cos", "T-new1", "T-side"]);
 });
 
 test("the CoS moves itself mid-turn: the old CoS is stopped only when that turn ends", async () => {

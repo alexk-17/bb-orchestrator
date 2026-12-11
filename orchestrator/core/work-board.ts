@@ -95,9 +95,11 @@ function hash53(s: string): string {
 
 export type PrState = Pr;
 export const prStateKey = (url: string): string => prKey(url).toLowerCase();
+// A merge is final; otherwise newer wins (ties go to a).
+const outranks = (a: { state: string | null; at: number }, b: { state: string | null; at: number }) => ((a.state === "merged") !== (b.state === "merged") ? a.state === "merged" : a.at >= b.at);
 
 /**
- * Each PR's state, per URL: the newest of bb's readings (prs), a PR wait's gh reading (pr_readings) and the PR log (events).
+ * Each PR's state across bb (prs), gh (pr_readings) and the PR log (events); a merge is final.
  * `thread` is who bb or the log last saw hold it, by `addressOf` (thread id to address).
  * Returned map is keyed by lowercase trimmed URL (`prStateKey`).
  */
@@ -117,16 +119,16 @@ export function prStates(db: Db, addressOf: ReadonlyMap<string, string>, urls?: 
     if (want && !want.has(k)) return;
     const cur = prs.get(k);
     if (!cur) return void prs.set(k, p);
-    const newer = p.at >= cur.at ? p : cur;
-    const older = newer === p ? cur : p;
-    const sameState = newer.state === older.state;
+    const won = outranks(p, cur) ? p : cur;
+    const lost = won === p ? cur : p;
+    const sameState = won.state === lost.state;
     prs.set(k, {
-      ...newer,
-      number: newer.number ?? older.number,
-      thread: newer.thread ?? older.thread,
-      checks: sameState ? (newer.checks ?? older.checks) : newer.checks,
-      review: sameState ? (newer.review ?? older.review) : newer.review,
-      attention: sameState ? (newer.attention ?? older.attention) : newer.attention,
+      ...won,
+      number: won.number ?? lost.number,
+      thread: won.thread ?? lost.thread,
+      checks: sameState ? (won.checks ?? lost.checks) : won.checks,
+      review: sameState ? (won.review ?? lost.review) : won.review,
+      attention: sameState ? (won.attention ?? lost.attention) : won.attention,
     });
   };
   const prsRows = (
@@ -160,26 +162,31 @@ export function prStates(db: Db, addressOf: ReadonlyMap<string, string>, urls?: 
   }[];
   for (const r of ghRows)
     take({ url: prKey(r.url), number: r.number, state: r.state, checks: r.checks, review: reviewOf(r.sig), attention: r.attention, wait: null, at: r.seen_at, thread: null, source: "orchestrator" });
-  // the log's last state per URL (SQLite takes the bare columns from the MAX(at) row)
+  // latest merge and latest other entry per ref, collapsed per PR key (merge is final)
+  type LogRow = { url: string; state: string | null; note: string | null; address: string | null; at: number };
   const evRows = (
     cand
-      ? db.prepare(`SELECT ref AS url, value AS state, note, address, MAX(at) AS at FROM events WHERE kind = 'pr' AND ref IS NOT NULL AND lower(rtrim(trim(ref), '/')) IN (${ph}) GROUP BY ref`).all(...cand)
-      : db.prepare(`SELECT ref AS url, value AS state, note, address, MAX(at) AS at FROM events WHERE kind = 'pr' AND ref IS NOT NULL GROUP BY ref`).all()
-  ) as {
-    url: string;
-    state: string | null;
-    note: string | null;
-    address: string | null;
-    at: number;
-  }[];
+      ? db.prepare(`SELECT ref AS url, value AS state, note, address, MAX(at) AS at FROM events WHERE kind = 'pr' AND ref IS NOT NULL AND lower(rtrim(trim(ref), '/')) IN (${ph}) GROUP BY ref, value = 'merged'`).all(...cand)
+      : db.prepare(`SELECT ref AS url, value AS state, note, address, MAX(at) AS at FROM events WHERE kind = 'pr' AND ref IS NOT NULL GROUP BY ref, value = 'merged'`).all()
+  ) as LogRow[];
+  const logged = new Map<string, LogRow>();
   for (const r of evRows) {
-    const url = prKey(r.url);
-    const k = prStateKey(url);
+    const k = prStateKey(r.url);
+    const cur = logged.get(k);
+    if (!cur) {
+      logged.set(k, r);
+      continue;
+    }
+    const won = outranks(r, cur) ? r : cur;
+    const lost = won === r ? cur : r;
+    logged.set(k, { ...won, note: won.note ?? lost.note, address: won.address ?? lost.address });
+  }
+  for (const [k, r] of logged) {
     if (want && !want.has(k)) continue;
     const cur = prs.get(k);
     // the log has states only; a newer bb or gh reading (checks, review) of the same state wins
-    if (cur && (cur.at >= r.at || cur.state === r.state)) continue;
-    take({ url, number: r.note ? Number(r.note) || null : null, state: r.state, checks: null, review: null, attention: null, wait: null, at: r.at, thread: r.address, source: "orchestrator" });
+    if (cur && (cur.state === r.state || outranks(cur, r))) continue;
+    take({ url: prKey(r.url), number: r.note ? Number(r.note) || null : null, state: r.state, checks: null, review: null, attention: null, wait: null, at: r.at, thread: r.address, source: "orchestrator" });
   }
   return prs;
 }

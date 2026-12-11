@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve as resolvePath, 
 import { execFile } from "node:child_process";
 import { runGroup } from "./core/run-group.ts";
 import { randomUUID } from "node:crypto";
-import { cliRun, setupSidebar } from "./core/sidebar.ts";
+import { type PinApi, carryPin, cliRun, setupSidebar } from "./core/sidebar.ts";
 import { chmodSync, closeSync, cpSync, createReadStream, openSync, readdirSync, readSync, rmSync, statSync } from "node:fs";
 import { Readable } from "node:stream";
 import { approveBody, type DeliverableFolders, type DeliverableRows, GUIDE_IMAGE, PROOF_ROUTE, type ProjectOrder, type ProjectOrderPref, type ProjectOrderPreviews, projectOrderSetBody, requestChangesBody, secretBody, type Pathways, type PathwaysErrorKind } from "./contract.ts";
@@ -1140,7 +1140,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
   });
 
-  type ThreadInfo = { id: string; projectId: string; environmentId: string | null; title: string | null; lastReadAt: number | null; latestAttentionAt: number | null; status: string };
+  type ThreadInfo = { id: string; projectId: string; environmentId: string | null; title: string | null; lastReadAt: number | null; latestAttentionAt: number | null; status: string; pinnedAt?: number | null };
   const threadInfo = async (threadId: string) => (await bb.sdk.threads.get({ threadId })) as unknown as ThreadInfo;
 
   async function prFetch(envIds: string[]): Promise<Record<string, PrResult>> {
@@ -4860,7 +4860,7 @@ export default async function plugin(bb: BbPluginApi) {
     return { threadId: a.threadId, address: a.address, mon: a.mon };
   });
 
-  type MoveResult = { address: string; threadId: string; from: string; handoff: string | null; already: boolean; children: { threadId: string; ok: boolean; why: string | null }[]; stop: "stopped" | "at turn end" | "failed"; hidden: boolean; failed: string[] };
+  type MoveResult = { address: string; threadId: string; from: string; handoff: string | null; already: boolean; children: { threadId: string; ok: boolean; why: string | null }[]; stop: "stopped" | "at turn end" | "failed"; hidden: boolean; failed: string[]; pin?: string };
 
   /** A retry finishes what a failed run left undone and never starts a second successor. */
   async function moveFresh(fromThreadId: string, caller: string | null): Promise<MoveResult> {
@@ -4868,7 +4868,13 @@ export default async function plugin(bb: BbPluginApi) {
     if (!was) throw new EngineError("not_found", `${fromThreadId} is not the thread of a live CoS or lead`);
     if (was.role !== "cos" && was.role !== "lead") throw new EngineError("forbidden", `only the CoS or a lead moves to a fresh thread, not ${was.address}`);
     const done = engine.successorOf(fromThreadId);
-    if (done) return finishMove(fromThreadId, done, true, caller === fromThreadId);
+    if (done) {
+      const pinnedAt = await threadInfo(fromThreadId).then(
+        (t) => t.pinnedAt,
+        (e: unknown) => bb.log.warn(`move: ${fromThreadId}'s pin unread: ${errText(e)}`),
+      );
+      return finishMove(fromThreadId, done, true, caller === fromThreadId, pinnedAt);
+    }
     const old = engine.agentByThread(fromThreadId);
     if (!old) throw new EngineError("not_found", `${fromThreadId} is not the thread of a live CoS or lead`);
     if (!engine.settings.batchInbox) throw new EngineError("bad_state", "turn on batchInbox to move: a per-message send in flight can't be handed over");
@@ -4964,7 +4970,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (self) selfMoves.add(old.threadId);
     seedFreshCompactCursor(newId);
     engine.setEnvironment(newId, spawned?.environmentId ?? (await threadInfo(newId)).environmentId ?? null);
-    return finishMove(old.threadId, succ, false, self, handoff);
+    return finishMove(old.threadId, succ, false, self, th.pinnedAt, handoff);
   }
 
   const lastSeq = async (threadId: string) => Number((await bb.sdk.threads.events.list({ threadId, order: "desc", limit: "1" }))[0]?.seq ?? 0);
@@ -5172,7 +5178,7 @@ export default async function plugin(bb: BbPluginApi) {
     bb.log.warn(`${unhooked}: ${errText(e)}`);
   }
 
-  async function finishMove(oldThreadId: string, succ: Agent, already: boolean, self: boolean, handoff: string | null = null): Promise<MoveResult> {
+  async function finishMove(oldThreadId: string, succ: Agent, already: boolean, self: boolean, oldPinnedAt: unknown, handoff: string | null = null): Promise<MoveResult> {
     const rec = engine.moveOf(oldThreadId);
     const taken = new Set(rec?.failures.map((f) => f.id));
     const failed: string[] = [];
@@ -5205,6 +5211,8 @@ export default async function plugin(bb: BbPluginApi) {
       if (why) failed.push(`${kid} not under the new thread: ${why}`);
     }
     failed.push(...swept(await forwardHeld(oldThreadId, succ.threadId).catch(unreadHeld(oldThreadId))));
+    // before the hide: bb's pinned order leaves out hidden threads, and the successor is placed next to the old one
+    const pin = await carryPin(pinApi, oldThreadId, oldPinnedAt, succ.threadId).catch((e: unknown) => `${succ.threadId} is not pinned: ${errText(e)}.`);
     let stop: MoveResult["stop"] = "at turn end";
     if (!self) stop = await bb.sdk.threads.stop({ threadId: oldThreadId }).then(() => "stopped" as const, (e: unknown) => (bb.log.warn(`move: stop ${oldThreadId}: ${errText(e)}`), "failed" as const));
     if (stop === "failed") failed.push(`${oldThreadId} not stopped`);
@@ -5219,8 +5227,15 @@ export default async function plugin(bb: BbPluginApi) {
     failed.splice(0, failed.length, ...(engine.moveOf(oldThreadId)?.failed ?? []));
     if (failed.length) engine.boardAdd("notice", "orchestrator", succ.project, `${succ.address}: the move to a fresh thread didn't finish`, `${failed.join("; ")}. Retry it on the Projects page.`, succ.threadId);
     void placeSections();
-    return { address: succ.address, threadId: succ.threadId, from: oldThreadId, handoff, already, children, stop, hidden, failed };
+    return { address: succ.address, threadId: succ.threadId, from: oldThreadId, handoff, already, children, stop, hidden, failed, ...(pin ? { pin } : {}) };
   }
+
+  const pinApi: PinApi = {
+    pinnedAt: async (threadId) => (await threadInfo(threadId)).pinnedAt,
+    pin: async (threadId) => bb.sdk.threads.pin({ threadId }),
+    unpin: async (threadId) => bb.sdk.threads.unpin({ threadId }),
+    reorderPinned: async (threadId, previousThreadId, nextThreadId) => bb.sdk.threads.reorderPinned({ threadId, previousThreadId, nextThreadId }),
+  };
 
   async function stopMovedPredecessor(threadId: string): Promise<void> {
     if (!engine.moveOf(threadId)?.to) return;
@@ -5241,7 +5256,7 @@ export default async function plugin(bb: BbPluginApi) {
     const kids = r.children.length ? ` ${r.children.filter((c) => c.ok).length} of ${r.children.length} thread(s) now report under it in bb.` : "";
     const old = `${r.from} is ${r.stop === "stopped" ? "stopped" : r.stop === "at turn end" ? "stopped when this turn ends" : "not stopped"}${r.hidden ? " and hidden" : ""}, never archived.`;
     const left = r.failed.length ? ` Not finished: ${r.failed.join("; ")}. Run the same move again to retry.` : "";
-    return `${r.already ? "Already moved: " : ""}${r.address} is now ${r.threadId}${r.handoff ? `, told to read ${r.handoff} first` : ""}.${kids} ${old}${left}`;
+    return `${r.already ? "Already moved: " : ""}${r.address} is now ${r.threadId}${r.handoff ? `, told to read ${r.handoff} first` : ""}.${kids} ${old}${r.pin ? ` ${r.pin}` : ""}${left}`;
   };
 
   startRoute(WRITES.moveFresh, moveFreshBody, async ({ threadId }) => moveFresh(threadId, null));

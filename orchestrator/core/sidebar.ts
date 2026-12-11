@@ -51,3 +51,50 @@ export async function setupSidebar(run: BbRun, pinThreads: { label: string; thre
   }
   return lines;
 }
+
+/** bb's pin calls as a move uses them. `reorderPinned` answers bb's pinned list in sidebar order. */
+export type PinApi = {
+  pinnedAt(threadId: string): Promise<unknown>;
+  pin(threadId: string): Promise<unknown>;
+  unpin(threadId: string): Promise<unknown>;
+  reorderPinned(threadId: string, previousThreadId: string | null, nextThreadId: string | null): Promise<{ id: string }[]>;
+};
+
+const why = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/**
+ * Pins `to` where `from` sits in the sidebar's Pinned section, then unpins `from`; `fromPinnedAt` is `from`'s pin as read
+ * before the move. Null when `from` wasn't pinned. Never rejects: what it couldn't do is in the sentence it returns.
+ */
+export async function carryPin(api: PinApi, from: string, fromPinnedAt: unknown, to: string): Promise<string | null> {
+  if (typeof fromPinnedAt !== "number") return null;
+  try {
+    const already = await api.pinnedAt(to).catch(() => null);
+    let where = "";
+    if (typeof already !== "number") {
+      await api.pin(to);
+      where = await pinAfter(api, from, to).then(
+        () => " in its place",
+        (e: unknown) => `, but not in ${from}'s place: ${why(e)}`,
+      );
+    }
+    const left = await api.unpin(from).then(
+      () => "",
+      (e: unknown) => `; ${from} is still pinned: ${why(e)}`,
+    );
+    return `${to} is pinned${where}${left}.`;
+  } catch (e) {
+    return `${to} is not pinned: ${why(e)}; ${from} keeps its pin.`;
+  }
+}
+
+/**
+ * bb keys a reorder between the two neighbours it is given, and with one left out the key can land past, or equal, the pin
+ * beyond the other. Placing `to` before `from` first makes bb answer the order with `from`'s real next neighbour after it.
+ */
+async function pinAfter(api: PinApi, from: string, to: string): Promise<void> {
+  const list = await api.reorderPinned(to, null, from);
+  const i = list.findIndex((t) => t.id === from);
+  if (i < 0) throw new Error(`${from} is not in bb's pinned order`);
+  await api.reorderPinned(to, from, list[i + 1]?.id ?? null);
+}

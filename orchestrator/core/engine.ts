@@ -2994,7 +2994,7 @@ export class Engine {
   private checkWaits(url: string): string[] {
     const pr = this.waitPr(url);
     if (!pr) return [];
-    const rows = this.db.prepare(`SELECT * FROM waits WHERE closed_at IS NULL AND pr_url = ?`).all(pr.url ?? url) as WaitRow[];
+    const rows = this.db.prepare(`SELECT * FROM waits WHERE closed_at IS NULL AND pr_url = ? COLLATE NOCASE`).all((pr.url ?? url).replace(/\/+$/, "")) as WaitRow[];
     const done: string[] = [];
     for (const w of rows) {
       const met = this.waitMet(pr, w.cond as WaitWhen);
@@ -3039,14 +3039,9 @@ export class Engine {
     }
   }
 
-  /**
-   * The reading a wait on `url` goes by: the PR wait's own gh reading when there is one (kept only while no live
-   * environment's bb reading covers the PR: prSeen drops it), else bb's latest reading of it, else null.
-   */
+  /** Merged PR state for a wait across bb, gh, and the PR log. */
   waitPr(url: string): PrRow | null {
-    const bare = url.replace(/\/+$/, "");
-    const r = this.db.prepare(`SELECT * FROM pr_readings WHERE url = ? COLLATE NOCASE ORDER BY read_at DESC LIMIT 1`).get(bare) as PrReadingRow | undefined;
-    return r ? { environmentId: "", threadId: "", url: r.url, number: r.number, state: r.state, attention: r.attention, checks: r.checks, review: r.sig.split("|")[4] || null, seenAt: r.seen_at } : this.prByUrl(bare);
+    return this.prByUrl(url);
   }
 
   openWaitUrls(): string[] {
@@ -3110,6 +3105,7 @@ export class Engine {
     const pr = res.pullRequest;
     const url = pr.url.replace(/\/+$/, "");
     if (fresh && fresh.requestedUrl.replace(/\/+$/, "").toLowerCase() !== url.toLowerCase()) return [];
+    if (pr.state !== "merged" && this.isPrMerged(url)) return [];
     this.stampMergeSizes(url, res, fresh?.startedAt ?? this.now());
     if (fresh && pr.state === "closed" && (fresh.openedDuringRead ||
       this.db.prepare(`SELECT 1 FROM prs WHERE url = ? COLLATE NOCASE AND seen_at >= ?
@@ -3130,7 +3126,7 @@ export class Engine {
              sig = excluded.sig, seen_at = excluded.seen_at, read_at = excluded.read_at`,
         )
         .run(url, pr.number ?? null, pr.state, f.shown, f.checks, f.sig, old && old.sig === f.sig ? old.seen_at : t, fresh?.startedAt ?? t);
-      this.logSettledPr(url, pr.state, pr.number ?? null);
+      this.logGhPrState(url, pr.state, pr.number ?? null);
       if (fresh) this.mootPrCards(url, pr.state, fresh.startedAt);
       const done = this.checkWaits(url);
       if (!done.length && (!old || old.sig !== f.sig)) this.ports.changed();
@@ -3200,17 +3196,30 @@ export class Engine {
     if (wrote) this.ports.changed(["decisions"]);
   }
 
-  /**
-   * A merge or close a PR wait's own reading saw goes in the PR log too, under the PR's holder (its bb reading's thread,
-   * else whoever the log last named), as prSeen logs a live thread's: pruneWaitReadings drops the reading once the wait
-   * is met, and the work board (core/work-board.ts) must still know a retired thread's PR merged. Once per state.
-   */
-  private logSettledPr(url: string, state: string, number: number | null): void {
-    if (state !== "merged" && state !== "closed") return;
-    const last = this.db.prepare(`SELECT value, address, project, thread_id FROM events WHERE kind = 'pr' AND ref = ? COLLATE NOCASE ORDER BY at DESC, seq DESC LIMIT 1`).get(url) as
-      | { value: string | null; address: string | null; project: string | null; thread_id: string | null }
+  private hasMergedPrEvent(url: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM events WHERE kind = 'pr' AND ref = ? COLLATE NOCASE AND value = 'merged' LIMIT 1`).get(url);
+  }
+
+  private isPrMerged(url: string): boolean {
+    return (
+      this.hasMergedPrEvent(url) ||
+      !!this.db.prepare(`SELECT 1 FROM pr_readings WHERE url = ? COLLATE NOCASE AND state = 'merged' LIMIT 1`).get(url) ||
+      !!this.db.prepare(`SELECT 1 FROM prs WHERE lower(rtrim(trim(url), '/')) = ? AND state = 'merged' LIMIT 1`).get(url.toLowerCase())
+    );
+  }
+
+  private lastPrEvent(url: string) {
+    return this.db.prepare(`SELECT value, at, address, project, thread_id FROM events WHERE kind = 'pr' AND ref = ? COLLATE NOCASE ORDER BY at DESC, seq DESC LIMIT 1`).get(url) as
+      | { value: string | null; at: number; address: string | null; project: string | null; thread_id: string | null }
       | undefined;
-    if (last?.value === state) return;
+  }
+
+  /** Log gh-read merges, closes, and post-close reopens once per state so state survives reading pruning; merges are final. */
+  private logGhPrState(url: string, state: string, number: number | null): void {
+    const last = this.lastPrEvent(url);
+    if (last?.value === state || last?.value === "merged") return;
+    if (state !== "merged" && state !== "closed" && last?.value !== "closed") return;
+    if (this.hasMergedPrEvent(url)) return;
     const held = this.db.prepare(`SELECT a.address, a.project, a.thread_id FROM prs p JOIN agents a ON a.thread_id = p.thread_id WHERE p.url = ? COLLATE NOCASE ORDER BY p.seen_at DESC LIMIT 1`).get(url) as
       | { address: string; project: string | null; thread_id: string }
       | undefined;
@@ -3335,18 +3344,17 @@ export class Engine {
    * waits' PRs, so an unknown state resolves itself; a final one is not read again.
    */
   linkedPrsToRead(): string[] {
-    return (
+    const urls = (
       this.db
-        .prepare(
-          `WITH s AS (
-             SELECT rtrim(trim(url), '/') AS u, state, seen_at AS at FROM prs
-             UNION ALL SELECT url, state, seen_at FROM pr_readings
-             UNION ALL SELECT rtrim(trim(ref), '/'), value, at FROM events WHERE kind = 'pr' AND ref IS NOT NULL
-           ), latest AS (SELECT u, state, MAX(at) FROM s GROUP BY u)
-           SELECT DISTINCT t.url FROM (SELECT url FROM task_prs UNION SELECT url FROM pr_read_requests) t LEFT JOIN latest l ON l.u = t.url WHERE l.state IS NULL OR l.state NOT IN ('merged', 'closed') ORDER BY t.url`,
-        )
+        .prepare(`SELECT DISTINCT url FROM (SELECT url FROM task_prs UNION SELECT url FROM pr_read_requests) ORDER BY url`)
         .all() as { url: string }[]
     ).map((r) => r.url);
+    if (!urls.length) return [];
+    const states = prStates(this.db, new Map(), urls);
+    return urls.filter((url) => {
+      const state = states.get(prStateKey(url))?.state;
+      return state !== "merged" && state !== "closed";
+    });
   }
 
   // The owner (from the Board) and the CoS (orch_watch) may list, add, retarget, move or drop any open PR wait, for any
@@ -6132,9 +6140,28 @@ export class Engine {
     ).filter((i) => ours(i.sender) || ours(i.recipient));
     const items = this.attachReplyState(rawItems);
     const waits = (this.db.prepare(`SELECT id, owner, pr_url, cond, created_at FROM waits WHERE closed_at IS NULL`).all() as HistoryInput["waits"]).filter((w) => ours(w.owner));
-    const prs = this.db.prepare(`SELECT thread_id, url, number, state, checks, sig, attention FROM prs`).all() as HistoryInput["prs"];
     const ids = new Set([...agents.map((a) => a.thread_id), ...events.map((e) => e.thread_id)]);
-    return buildHistory({ slug, now: this.now(), logSince: logSince(this.db), heldAt: p.heldAt, agents, events, decisions, waits, items, prs: prs.filter((x) => ids.has(x.thread_id)), providers });
+    const prs = this.withPrStates((this.db.prepare(`SELECT thread_id, url, number, state, checks, sig, attention, seen_at FROM prs`).all() as SummaryInput["prs"]).filter((x) => ids.has(x.thread_id)));
+    return buildHistory({ slug, now: this.now(), logSince: logSince(this.db), heldAt: p.heldAt, agents, events, decisions, waits, items, prs, providers });
+  }
+
+  /** Overlay bb's prs rows with merged state across bb, gh, and the PR log. */
+  private withPrStates(rows: SummaryInput["prs"], states?: ReadonlyMap<string, PrState>): SummaryInput["prs"] {
+    const merged = states ?? prStates(this.db, new Map(), rows.flatMap((r) => (r.url ? [r.url] : [])));
+    return rows.map((x) => {
+      const s = x.url ? merged.get(prStateKey(x.url)) : undefined;
+      if (!s) return x;
+      return {
+        ...x,
+        url: s.url,
+        number: s.number ?? x.number,
+        state: s.state,
+        checks: s.checks,
+        attention: s.attention,
+        sig: `v2|${s.url}|${s.state ?? ""}|${s.checks ?? ""}|${s.review ?? ""}|`,
+        seen_at: s.at,
+      };
+    });
   }
 
   /**
@@ -6175,21 +6202,7 @@ export class Engine {
     const items = this.attachReplyState(rawSummaryItems);
     const waits = this.db.prepare(`SELECT id, owner, pr_url, cond, created_at FROM waits WHERE closed_at IS NULL`).all() as HistoryInput["waits"];
     const mergedStates = states ?? prStates(this.db, new Map());
-    const rawPrs = this.db.prepare(`SELECT thread_id, url, number, state, checks, sig, attention, seen_at FROM prs`).all() as SummaryInput["prs"];
-    const prs: SummaryInput["prs"] = rawPrs.map((x) => {
-      const s = x.url ? mergedStates.get(prStateKey(x.url)) : undefined;
-      if (!s) return x;
-      return {
-        ...x,
-        url: s.url,
-        number: s.number ?? x.number,
-        state: s.state,
-        checks: s.checks,
-        attention: s.attention,
-        sig: `v2|${s.url}|${s.state ?? ""}|${s.checks ?? ""}|${s.review ?? ""}|`,
-        seen_at: s.at,
-      };
-    });
+    const prs = this.withPrStates(this.db.prepare(`SELECT thread_id, url, number, state, checks, sig, attention, seen_at FROM prs`).all() as SummaryInput["prs"], mergedStates);
     const deliverables = this.db.prepare(`SELECT id, project, title, state, updated_at FROM deliverables WHERE state = 'review' OR (state = 'approved' AND updated_at >= ?)`).all(since) as { id: string; project: string | null; title: string; state: string; updated_at: number }[];
     const merged = this.db.prepare(`SELECT project, at, ref, note FROM events WHERE kind = 'pr' AND value = 'merged' AND at >= ? AND project IS NOT NULL ORDER BY project, at, rowid`).all(since) as { project: string; at: number; ref: string | null; note: string | null }[];
     const reports = this.db.prepare(`SELECT project, title, at FROM board WHERE kind IN ('report','pr') AND at >= ? AND project IS NOT NULL AND from_address LIKE 'thread:%' ORDER BY rowid`).all(since) as { project: string; title: string; at: number }[];
@@ -6661,21 +6674,35 @@ export class Engine {
     this.db.prepare(`UPDATE prs SET thread_id = ? WHERE environment_id = ? AND thread_id <> ?`).run(a.threadId, environmentId, a.threadId);
     if (res.outcome !== "available") return false;
     const pr = res.pullRequest;
+    const bare = pr.url.replace(/\/+$/, "");
+    if (pr.state !== "merged" && this.isPrMerged(bare)) return false;
     if (!injected && (pr.state === "open" || pr.state === "draft")) {
-      const reads = this.prReadsInFlight.get(pr.url.replace(/\/+$/, "").toLowerCase());
+      const reads = this.prReadsInFlight.get(bare.toLowerCase());
       if (reads) for (const read of reads) read.openedDuringRead = true;
     }
     // the PR belongs to its holder's task for good (on every reading, so a thread filed later links on its next one)
     linkPr(this.db, pr.url, addressTask(this.db, a.address), "bb", a.address, this.now());
     // bb reads this PR now: a PR wait's own gh reading of it is older news (bb's reading is kept when it has one)
-    this.db.prepare(`DELETE FROM pr_readings WHERE url = ? COLLATE NOCASE`).run(pr.url.replace(/\/+$/, ""));
-    const old = this.db.prepare(`SELECT url, state, checks, attention, sig FROM prs WHERE environment_id = ? AND url = ?`).get(environmentId, pr.url) as
-      | { url: string | null; state: string | null; checks: string | null; attention: string | null; sig: string }
+    this.db.prepare(`DELETE FROM pr_readings WHERE url = ? COLLATE NOCASE`).run(bare);
+    const old = this.db.prepare(`SELECT url, state, checks, attention, sig, seen_at FROM prs WHERE environment_id = ? AND url = ?`).get(environmentId, pr.url) as
+      | { url: string | null; state: string | null; checks: string | null; attention: string | null; sig: string; seen_at: number }
       | undefined;
     const legacy = old !== undefined && !old.sig.startsWith("v2|"); // older signature: url|state|attention|checks
     const prev = !old || old.url !== pr.url ? null : legacy ? { merge: old.attention === "conflicts" ? "conflicts" : null } : { merge: old.sig.split("|")[5] || null };
     const { checks, review, merge, queued, sig, ready, shown } = prFacts(pr, prev ? prev.merge : undefined);
-    if (old?.sig === sig) return false;
+    if (old?.sig === sig) {
+      if (pr.state === "open" || pr.state === "draft") {
+        const last = this.lastPrEvent(bare);
+        if (last?.value === "closed" && last.at > old.seen_at) {
+          tx(this.db, () => {
+            this.db.prepare(`UPDATE prs SET seen_at = ? WHERE environment_id = ? AND url = ?`).run(this.now(), environmentId, pr.url);
+            this.event({ kind: "pr", project: a.project, address: a.address, threadId: a.threadId, value: pr.state, ref: bare, note: pr.number != null ? String(pr.number) : null });
+          });
+          this.ports.changed();
+        }
+      }
+      return false;
+    }
     // a changed signature format, or an old merge word for the same state, is no news: the first reading only rewrites it
     const was = old && !legacy ? old.sig.split("|") : null;
     const reworded = !!was && [...was.slice(0, 5), approvalWord(was[2] ?? null, was[4] || null, was[5] || null) ?? "", ...was.slice(6)].join("|") === sig;
@@ -6696,9 +6723,15 @@ export class Engine {
         this.db.prepare(`UPDATE agents SET stage = NULL, stage_at = NULL WHERE thread_id = ?`).run(a.threadId);
         this.clearStepPlanning(a.project, addressTask(this.db, a.address));
       }
+      const reopened =
+        !linked &&
+        old !== undefined &&
+        old.state === pr.state &&
+        (pr.state === "open" || pr.state === "draft") &&
+        this.lastPrEvent(bare)?.value === "closed";
       // the log keeps the PR's state changes (opened, merged, closed), not its checks or review
-      if (!linked && (!old || old.url !== pr.url || old.state !== pr.state))
-        this.event({ kind: "pr", project: a.project, address: a.address, threadId: a.threadId, value: pr.state, ref: pr.url, note: pr.number != null ? String(pr.number) : null });
+      if (!linked && (!old || old.url !== pr.url || old.state !== pr.state || reopened))
+        this.event({ kind: "pr", project: a.project, address: a.address, threadId: a.threadId, value: pr.state, ref: bare, note: pr.number != null ? String(pr.number) : null });
       this.checkWaits(pr.url);
       if (quiet) return false;
       const settled = pr.state === "merged" || pr.state === "closed";

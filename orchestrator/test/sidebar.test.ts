@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type BbRun, SECTION_ORDER, cliRun, setupSidebar } from "../core/sidebar.ts";
+import { type BbRun, type PinApi, SECTION_ORDER, carryPin, cliRun, setupSidebar } from "../core/sidebar.ts";
 
 // A fake bb holding the sidebar state; set/pin calls mutate it, so a second run sees the first run's result.
 function fakeBb() {
@@ -74,4 +74,23 @@ test("setup sidebar's bb calls go to the bb the plugin runs in, whatever the plu
 
 test("a failed bb call is an error naming the call, not a result", async () => {
   await assert.rejects(cliRun("/nonexistent/bb", "http://127.0.0.1:39561", {})(["settings", "show"]), /bb settings show: /);
+});
+
+test("carrying a pin makes no bb call when the old thread wasn't pinned, and never rejects when bb's pin calls throw", async () => {
+  const calls: string[] = [];
+  const throwing: PinApi = {
+    pinnedAt: (id) => (calls.push(`read ${id}`), Promise.resolve(null)),
+    pin: () => {
+      throw new TypeError("pin is not a function");
+    },
+    unpin: () => {
+      throw new TypeError("unpin is not a function");
+    },
+    reorderPinned: () => {
+      throw new TypeError("reorderPinned is not a function");
+    },
+  };
+  for (const unpinned of [null, undefined, "x"]) assert.equal(await carryPin(throwing, "thr_old", unpinned, "thr_new"), null);
+  assert.deepEqual(calls, []);
+  assert.equal(await carryPin(throwing, "thr_old", 1, "thr_new"), "thr_new is not pinned: pin is not a function; thr_old keeps its pin.");
 });

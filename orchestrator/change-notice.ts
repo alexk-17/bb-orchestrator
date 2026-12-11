@@ -39,7 +39,7 @@ export const READS = {
   deliverableFolders: ["deliverables", FOLDER_FILES],
   directHistory: ["events", "projects", ...ITEMS],
   projectBook: null,
-  projectHistory: ["agents", STATUS, "decisions", "events", "inbox_entries", "projects", "prs", "waits", ...ITEMS],
+  projectHistory: ["agents", STATUS, "decisions", "events", "inbox_entries", "pr_readings", "projects", "prs", "waits", ...ITEMS],
   feed: ["cos_followups", "agents", LIVE, "board", "decisions", "deliverables", "events", "lead_status", OWNER_MAIL, "projects", "scoping_tasks", "direct_images", "cursors", BB],
   feedThread: ["cos_followups", "agents", LIVE, "decisions", "deliverables", OWNER_MAIL, "projects", "scoping_tasks", "direct_images", "cursors"],
   cosLine: ["cos_followups", "agents", LIVE, "board", "decisions", "deliverables", "events", OWNER_MAIL, "projects", "scoping_tasks", "direct_images", "cursors"],
