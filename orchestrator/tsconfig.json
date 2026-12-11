@@ -6,10 +6,10 @@
     "moduleResolution": "bundler",
     "allowImportingTsExtensions": true,
     "jsx": "react-jsx",
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"],
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["server.ts", "host.ts", "app.tsx", "core", "app", "test/*.ts", "cloud", "gameboy", "multiplayer"]
+  "include": ["server.ts", "host.ts", "app.tsx", "core", "app", "test/*.ts", "layout-check.ts", "cloud", "gameboy", "multiplayer"]
 }

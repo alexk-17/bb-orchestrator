@@ -24,6 +24,7 @@ export const SECTIONS: readonly SectionDef[] = [
     title: "Memory and dreams",
     keys: ["memoryConfig", "memoryConfigEnv", "memorySearch", "dreamsEnabled", "dreamDailyAt", "dreamZone", "memoryUnits", "memoryTimers"],
   },
+  { title: "Focus", keys: ["showFocus", "focusStages"] },
   { title: "Cloud", keys: ["cloudConfigPath", "gcpLoginConfig"] },
   {
     title: "Game Boy",

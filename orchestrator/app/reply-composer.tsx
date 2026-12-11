@@ -18,13 +18,15 @@ import { cn } from "./ui/utils.ts";
  * The field's look (2026-11-21, the owner's compact bars): shadcn's Textarea as it is, bordered and rounded, its dark
  * fill and focus ring kept; one 36 px line when empty (h-9: a 22 px line, 6 px above and below, the border), growing with
  * the text (field-sizing) to about eight lines, then scrolling. 16 px on a phone (no zoom on focus), 15 px from md.
+ * The owner, 2026-12-11: on a foldable phone the empty line is 44 px (10 px padding each side of its 22 px line),
+ * so its text stays centred and the adjacent actions stay aligned. A mouse keeps the 36 px line.
  * min-w-0: in a grid or flex cell it never widens its column past a phone's width.
  * Empty, it stays one line whatever the placeholder (the field sizes to its placeholder too, and a long one, "Reply to
  * Lead · project…" beside a phone's buttons, made the empty box two or three lines tall): the placeholder keeps to one
  * line, cut at the edge. Typing ends :placeholder-shown, one style change on this element only.
  */
 export const BOXED_FIELD =
-  "min-h-9 max-h-44 min-w-0 resize-none py-1.5 leading-[22px] md:text-[15px] placeholder-shown:h-9 placeholder-shown:overflow-hidden placeholder-shown:text-ellipsis placeholder-shown:whitespace-nowrap";
+  "min-h-9 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:placeholder-shown:h-11 [@media(pointer:coarse)]:py-2.5 max-h-44 min-w-0 resize-none py-1.5 leading-[22px] md:text-[15px] placeholder-shown:h-9 placeholder-shown:overflow-hidden placeholder-shown:text-ellipsis placeholder-shown:whitespace-nowrap";
 
 /**
  * The text area of a message box (shadcn's Textarea, bordered); every other prop, ref included, goes to it.

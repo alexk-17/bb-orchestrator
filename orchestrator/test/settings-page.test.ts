@@ -22,15 +22,17 @@ test("addonRows lists Team boards, CodeRabbit queue, Cloud and Game Boy with rea
     ["coderabbit", "Not set up", "Set up", "how-it-works", ["set-up-coderabbit"]],
     ["cloud", "Off", "Set up", "how-it-works", ["set-up-cloud"]],
     ["gameboy", "Off", "Set up", "how-it-works", ["set-up-game-boy"]],
+    ["focus", "Off", "Set up", "how-it-works", ["set-up-focus"]],
   ]);
   assert.match(off[1]!.description, /Dry run is on\./);
 
-  const on = addonRows(new Set(["multiplayer", "coderabbit", "cloud", "gameboy"]), false);
+  const on = addonRows(new Set(["multiplayer", "coderabbit", "cloud", "gameboy", "focus"]), false);
   assert.deepEqual(on.map((r) => [r.id, r.status, r.actionLabel, r.route.view]), [
     ["multiplayer", "On", "Open", "multiplayer"],
     ["coderabbit", "On", "Open", "coderabbit"],
     ["cloud", "On", "Open", "cloud"],
     ["gameboy", "On", "Open", "gameboy"],
+    ["focus", "On", "Open", "focus"],
   ]);
   assert.doesNotMatch(on[1]!.description, /Dry run is on\./);
   assert.equal(PLUGIN_SETTINGS_HREF, "/settings/plugins/orchestrator");

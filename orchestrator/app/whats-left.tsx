@@ -45,6 +45,12 @@ const css = /* css */ `
 .wl-sec-h { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; padding: 0 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted-foreground); }
 .wl-row { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 6px; background: var(--card); color: var(--card-foreground); border: 1px solid var(--border); min-width: 0; overflow-wrap: anywhere; }
 .wl-row .t { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; font-size: 14px; line-height: 20px; min-width: 0; }
+/* The owner, 2026-12-11: a long task held 549 px in a 434 px pane, with either pointer. */
+:where(.wl-row .wl-task) { max-width: 100%; overflow-wrap: anywhere; }
+@media (pointer: coarse) {
+  :where(.wl-row a, .wl-merged a) { position: relative; }
+  :where(.wl-row a, .wl-merged a)::after { content: ""; position: absolute; top: 0; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translateX(-50%); }
+}
 .wl-row .wl-task { height: auto; min-height: 0; padding: 0 4px; margin: 0 -4px; font-size: 14px; line-height: 20px; font-weight: 600; white-space: normal; text-align: left; min-width: 0; }
 .wl-row .w { font-size: 12px; line-height: 16px; color: var(--muted-foreground); }
 .wl-proj[data-tone] { background: var(--wb-tone); color: var(--background); font-weight: 600; }

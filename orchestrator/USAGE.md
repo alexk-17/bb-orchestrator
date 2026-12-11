@@ -121,6 +121,14 @@ Cloud is an optional add-on (off by default) for switching AWS and gcloud profil
 2. Point `cloudConfigPath` at your cloud switch config JSON on the machine (see `cloud/config.example.json`).
 3. Once turned on, **Cloud** appears under **Add-ons** in the sidebar and shows **On** in **Settings → Add-ons**.
 
+## Set up Focus
+
+Turn on **Focus: Deep Focus** (`showFocus`) in Orchestrator plugin settings. Deep Focus appears immediately in the tab row and Add-ons. Projects also gains a small **Deep Focus** button that opens the Deep Focus tab.
+
+This demo uses made-up tickets only. Answer a card to see the next, send a custom **Something else** answer, pause or end the demo, or change projects from its picker. Drag waiting queue chips to reorder; tap a waiting chip to move it first (also works by keyboard). The current ticket stays first. Answers last only while the pane is mounted. Snooze moves a ticket to the end of its demo queue.
+
+`focusStages` is a comma-separated pipeline list (default Scope, Build, Review, Ship); the server keeps at most 12 stages of 40 characters. **Merge · demo** only displays a notice. Copy copies illustrative SQL; nothing executes it. No live cards, project work, database rows, or GitHub state are changed. What's left's existing Focus project filter is separate from Deep Focus.
+
 ## Set up Game Boy
 
 Game Boy is an optional add-on (off by default) that runs your own ROM inside a pane.

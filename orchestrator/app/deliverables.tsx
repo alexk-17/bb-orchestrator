@@ -47,6 +47,12 @@ import { useCardRead, useDeliverableIndex } from "./deliverable-prefetch.tsx";
 import { isWide } from "./source.ts";
 import { expand, isPartial } from "./deliverable-data.ts";
 
+// The owner, 2026-12-11: a foldable phone wraps long lead addresses in review, past and docked proofs alike.
+function DeliverableLead({ address }: { address: string }) {
+  const touch = useCoarsePointer();
+  return <Who address={address} nowrap={!touch} />;
+}
+
 type Deliverable = Deliverables[number];
 type Proof = Deliverable["revisions"][number]["proof"][number];
 type Output = Outputs[number];
@@ -574,7 +580,7 @@ function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false, onOpe
       <CardContent className="px-5">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <AgentFace face={{ mon: d.leadMon, persona: d.leadPersona }} address={d.lead} size={28} />
-          <Who address={d.lead} nowrap />
+          <DeliverableLead address={d.lead} />
           {d.leadPersona ? <span data-lead-persona="">{personaName(d.leadPersona)}</span> : null}
           <span>{when(d.updatedAt)}</span>
         </div>
@@ -664,7 +670,7 @@ function PastWhole({ d, files, folders, refetchAll, outputsAfter }: { d: Deliver
       <CardContent className="grid gap-3 px-5">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <AgentFace face={{ mon: d.leadMon, persona: d.leadPersona }} address={d.lead} size={28} />
-          <Who address={d.lead} nowrap />
+          <DeliverableLead address={d.lead} />
           {d.leadPersona ? <span data-lead-persona="">{personaName(d.leadPersona)}</span> : null}
           <span>{when(d.updatedAt)}</span>
         </div>
@@ -763,7 +769,7 @@ function ShortCard({ d, rev, layout, media, files, refetchAll, outputs, outputsA
       <CardContent className="px-5">
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
           <AgentFace face={{ mon: d.leadMon, persona: d.leadPersona }} address={d.lead} size={28} />
-          <Who address={d.lead} nowrap />
+          <DeliverableLead address={d.lead} />
           {d.leadPersona ? <span data-lead-persona="">{personaName(d.leadPersona)}</span> : null}
           <span>{when(d.updatedAt)}</span>
         </div>

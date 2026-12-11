@@ -13,9 +13,10 @@ const VIEWS = [
   { id: "coderabbit", label: "CodeRabbit" },
   { id: "cloud", label: "Cloud" },
   { id: "gameboy", label: "Game Boy" },
+  { id: "focus", label: "Deep Focus" },
   { id: "board", label: "Activity" },
 ];
-const FRESH = { boards: 0, queueSetUp: queueSetUp(initialState(), true), gameboy: false, cloud: false };
+const FRESH = { boards: 0, queueSetUp: queueSetUp(initialState(), true), gameboy: false, cloud: false, focus: false };
 const ids = (on: string[], onPanes: string[] = ["feed"], hidden: string[] = []) => shownTabs(VIEWS, new Set(hidden), 0, new Set(onPanes), new Set(on)).map((v) => v.id);
 
 test("a default install shows none of the four", () => {
@@ -23,7 +24,7 @@ test("a default install shows none of the four", () => {
   assert.deepEqual(ids(shownUntilUsed(FRESH)), ["feed", "projects", "board"]);
   assert.match(server, /showGameBoy: \{ type: "boolean", label: "Tools: Game Boy", default: false \}/);
   assert.match(server, /showCloud: \{ type: "boolean", label: "Tools: Cloud", default: false \}/);
-  assert.match(server, /shown: shownUntilUsed\(\{ boards: multiplayer\.store\.boards\(\)\.length, queueSetUp: queueSetUp\(reviewQueue\.store\.get\(\), cfg\.reviewQueueDryRun !== false\), gameboy: cfg\.showGameBoy === true, cloud: cfg\.showCloud === true \}\)/);
+  assert.match(server, /shown: shownUntilUsed\(\{ boards: multiplayer\.store\.boards\(\)\.length, queueSetUp: queueSetUp\(reviewQueue\.store\.get\(\), cfg\.reviewQueueDryRun !== false\), gameboy: cfg\.showGameBoy === true, cloud: cfg\.showCloud === true, focus: cfg\.showFocus === true \}\)/);
 });
 
 test("each shows once used, in its place", () => {

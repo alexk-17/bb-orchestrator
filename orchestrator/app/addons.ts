@@ -2,7 +2,7 @@ import { HOW_IT_WORKS } from "./guide.ts";
 import { rootOf, type Route } from "./route.ts";
 
 export type AddonRow = {
-  id: "multiplayer" | "coderabbit" | "cloud" | "gameboy";
+  id: "multiplayer" | "coderabbit" | "cloud" | "gameboy" | "focus";
   title: string;
   description: string;
   on: boolean;
@@ -58,5 +58,6 @@ export function addonRows(inUse: ReadonlySet<string>, reviewQueueDryRun = true):
       actionLabel: gb ? "Open" : "Set up",
       route: gb ? rootOf("gameboy") : guide("set-up-game-boy"),
     },
+    { id: "focus", title: "Deep Focus", description: "One ticket at a time. Made-up demo.", on: inUse.has("focus"), status: inUse.has("focus") ? "On" : "Off", actionLabel: inUse.has("focus") ? "Open" : "Set up", route: inUse.has("focus") ? rootOf("focus") : guide("set-up-focus") },
   ];
 }

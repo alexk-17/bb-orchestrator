@@ -132,7 +132,7 @@ export function HowItWorks({ section, onOpenRoute }: { section?: string; onOpenR
               </Button>
             </div>
           ) : null}
-          {id === "set-up-cloud" || id === "set-up-game-boy" ? (
+          {id === "set-up-focus" || id === "set-up-cloud" || id === "set-up-game-boy" ? (
             <div className="mt-3 flex flex-wrap gap-2">
               <Button
                 asChild

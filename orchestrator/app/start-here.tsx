@@ -1,3 +1,4 @@
+import { FocusSwitch } from "./focus-entry.tsx";
 import { Check, MessageCircle, Play } from "lucide-react";
 import { WRITES, type Board, type Projects } from "../contract.ts";
 import { HOW_IT_WORKS, type GuideSection } from "./guide.ts";
@@ -41,7 +42,7 @@ export function StartHere({ agents, projects, phone, onChat, onProjects, onGuide
   return (
     <Empty className="mx-auto max-w-xl border-0 px-4 py-6 md:px-8 md:py-10" data-start-here="">
       <EmptyHeader className="max-w-none items-start self-stretch text-left">
-        <EmptyTitle>Start here</EmptyTitle>
+        <div className="flex flex-wrap items-center gap-2"><EmptyTitle>Start here</EmptyTitle><FocusSwitch /></div>
         <EmptyDescription>Set up your agents and start your first project.</EmptyDescription>
       </EmptyHeader>
       <EmptyContent className="max-w-none items-stretch gap-3 text-left">

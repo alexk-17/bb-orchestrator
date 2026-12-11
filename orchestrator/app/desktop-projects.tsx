@@ -1,3 +1,4 @@
+import { FocusSwitch } from "./focus-entry.tsx";
 import { useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FocusEvent as ReactFocusEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import type { z } from "zod";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
@@ -395,8 +396,9 @@ export const desktopCss = TONE_VARS + `
 [data-desktop-projects] .p-dot[data-tone="ok"] { background: var(--sb-running); }
 [data-desktop-projects] .p-dot[data-tone="warn"] { background: var(--sb-needs-you); }
 [data-desktop-projects] .p-dot[data-tone="bad"] { background: var(--sb-blocked); }
+/* The owner, 2026-12-11: a narrow pane squeezed a title to 156 px; let the pills wrap instead, for either pointer. */
+:where([data-desktop-projects] .p-title-wrap) { min-width: min(100%, 160px); }
 [data-desktop-projects] .p-title-wrap {
-  min-width: 0;
   flex: 1 1 180px;
   display: flex;
   align-items: center;
@@ -1711,7 +1713,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
   const mainContent = (
     <div className="p-main-pad">
       <div className="p-top-bar">
-        <h1>Projects</h1>
+        <h1>Projects</h1><FocusSwitch />
         <div className="flex flex-wrap items-center gap-2">
           <span className="p-top-sub">
             {active.length} active

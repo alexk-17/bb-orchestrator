@@ -21,7 +21,7 @@ export const WATCH: readonly NavLink[] = [
   { id: "open-prs", label: "Reviews" },
   { id: "board", label: "Activity" },
 ];
-export const ADDONS: readonly string[] = ["cloud", "gameboy"];
+export const ADDONS: readonly string[] = ["cloud", "gameboy", "focus"];
 export const SUBS: Readonly<Record<string, readonly string[]>> = {};
 export const SECTIONS: Readonly<Record<string, string>> = { multiplayer: "open-prs", coderabbit: "open-prs" };
 

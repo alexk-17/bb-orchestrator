@@ -1,3 +1,6 @@
+import { FocusView } from "./app/focus.tsx";
+import { FocusEntry } from "./app/focus-entry.tsx";
+import { isFocusEntryRoute } from "./app/focus-model.ts";
 import { useDetailQuery } from "./app/detail-query.ts";
 import { actions } from "./app/action-cache.ts";
 import { useActionQuery } from "./app/action-query.ts";
@@ -84,6 +87,7 @@ const VIEWS = [
   { id: "coderabbit", subPath: "coderabbit", label: "CodeRabbit" },
   // without a cloud config it says what to set up
   { id: "cloud", subPath: "cloud", label: "Cloud" },
+  { id: "focus", subPath: "focus", label: "Deep Focus" },
   { id: "gameboy", subPath: "gameboy", label: "Game Boy" },
   { id: "settings", subPath: "settings", label: "Settings" },
   { id: "board", subPath: "board", label: "Activity" },
@@ -758,7 +762,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     setTimeout(find, 0);
   };
 
-  const render = ({ id, route, width, height = 0, editing = false }: { id: string; route: Route; width: number; height?: number; editing?: boolean }) => {
+  const renderBase = ({ id, route, width, height = 0, editing = false }: { id: string; route: Route; width: number; height?: number; editing?: boolean }) => {
     const to = (r: Route, how: "push" | "replace" = "push") => (how === "push" && besideNext.current && Date.now() - besideNext.current < 1000 ? ((besideNext.current = 0), openInBeside(id, r)) : act(id, r, how));
     const twoPane = isTwoPane(touch, width, height, { wasOn: twoPaneLatch.current.get(id) ?? false, editing });
     twoPaneLatch.current.set(id, twoPane);
@@ -793,6 +797,8 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
             onOpenProject={(slug) => to({ view: "projects", path: [slug], params: {} })}
           />
         );
+      case "focus":
+        return <FocusView stages={config.data?.focusStages} />;
       case "chat":
         return <CosChat cos={chatNav.data?.cos} width={width} agents={board.data?.agents} refetchAll={refetchAll} />;
       case "projects":
@@ -885,6 +891,13 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
         return null;
     }
   };
+
+  // 2026-12-11: the root header opens the canonical route, so Back/reload keep the same stream.
+  const render = (args: Parameters<typeof renderBase>[0]) => (
+    <FocusEntry.Provider value={inUse.has("focus") && isFocusEntryRoute(args.route) ? () => act(args.id, rootOf("focus"), "push") : null}>
+      {renderBase(args)}
+    </FocusEntry.Provider>
+  );
 
   return (
     <IdentityContext.Provider value={config.data ?? DEFAULT_IDENTITY}>

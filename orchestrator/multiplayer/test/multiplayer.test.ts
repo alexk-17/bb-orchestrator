@@ -474,7 +474,7 @@ test("the tab is Multiplayer, right after Open PRs, shown once a board exists, a
   assert.match(app, /\{ id: "open-prs", subPath: "open-prs", label: "Open PRs" \},\n(?:\s+\/\/[^\n]*\n)?\s+\{ id: "multiplayer", subPath: "multiplayer", label: "Multiplayer" \},/);
   const { shownTabs, shownUntilUsed } = await import("../../app/hidden-tabs.ts");
   const views = [{ id: "open-prs", label: "Open PRs" }, { id: "multiplayer", label: "Multiplayer" }, { id: "board", label: "Activity" }];
-  const boards = (n: number) => new Set(shownUntilUsed({ boards: n, queueSetUp: false, gameboy: false, cloud: false }));
+  const boards = (n: number) => new Set(shownUntilUsed({ boards: n, queueSetUp: false, gameboy: false, cloud: false, focus: false }));
   assert.deepEqual(shownTabs(views, new Set(), 0, new Set(), boards(0)).map((v) => v.id), ["open-prs", "board"], "no board yet: hidden");
   assert.deepEqual(shownTabs(views, new Set(), 0, new Set(), boards(1)).map((v) => v.id), ["open-prs", "multiplayer", "board"], "a board: shown");
   assert.deepEqual(shownTabs(views, new Set(["multiplayer"]), 0, new Set(), boards(1)).map((v) => v.id), ["open-prs", "board"]);

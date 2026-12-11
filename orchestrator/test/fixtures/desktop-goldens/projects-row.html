@@ -1,4 +1,4 @@
-<style data-precedence="default" data-href="desktop-projects-isyhga">
+<style data-precedence="default" data-href="desktop-projects-1dhxk9x">
 [data-orch],
 [data-move-projects],
 [data-project-screen] {
@@ -508,8 +508,9 @@
 [data-desktop-projects] .p-dot[data-tone="ok"] { background: var(--sb-running); }
 [data-desktop-projects] .p-dot[data-tone="warn"] { background: var(--sb-needs-you); }
 [data-desktop-projects] .p-dot[data-tone="bad"] { background: var(--sb-blocked); }
+/* The owner, 2026-12-11: a narrow pane squeezed a title to 156 px; let the pills wrap instead, for either pointer. */
+:where([data-desktop-projects] .p-title-wrap) { min-width: min(100%, 160px); }
 [data-desktop-projects] .p-title-wrap {
-  min-width: 0;
   flex: 1 1 180px;
   display: flex;
   align-items: center;

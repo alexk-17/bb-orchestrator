@@ -135,6 +135,7 @@ import { FILE_KINDS, TIDY_ACTIONS } from "./core/board-tidy.ts";
 import { OPEN_PRS_COPIED, OPEN_PRS_POST, openPrsCopiedBody, openPrsPostBody } from "./open-prs/contract.ts";
 import { registerReviewQueue } from "./review-queue/server.ts";
 import { queueSetUp } from "./core/review-queue.ts";
+import { focusStages } from "./core/focus.ts";
 import { shownUntilUsed } from "./app/hidden-tabs.ts";
 import { registerSlackWatch } from "./slack-watch/server.ts";
 import { registerMultiplayer } from "./multiplayer/server.ts";
@@ -245,6 +246,9 @@ export default async function plugin(bb: BbPluginApi) {
     hiddenTabs: { type: "string", label: "Pages to hide, comma-separated (ids or labels, e.g. gameboy, rules, activity). Multiplayer and CodeRabbit hide their section in Reviews. Projects, Delivered, Chat, Alerts, Reviews and How it works stay available", default: "" },
     pageBackground: { type: "string", label: "Page background", description: "What fills the Orchestrator page behind its cards. Empty (the default): see-through, so bb's Ambient background shows behind it. theme: bb's own background colour. Anything else: one CSS colour, such as #1f2937, slategray, oklch(0.95 0.02 250) or a color-mix() of colours. Anything that is not one colour is ignored, and so are inherit, initial, unset, revert and var(), env() or attr().", default: "" },
     contentWidth: { type: "string", label: "Content width", description: "How wide the page's centred columns may grow (Projects, Scope and Deliverables in a narrow pane, and the chat column). Empty (the default): each keeps its own cap (Projects 1000 px, Scope 800 px, Deliverables 768 px, chat 760 px). full (or 100%): the whole pane. A percentage from 10% to 100%, such as 80%: that share of the pane. A width in px from 320 to 10000, such as 1400 or 1400px: at most that wide. Anything else is ignored. A phone keeps the default.", default: "" },
+    // 2026-12-11: opt-in fixture stream; bounded stages keep the phone header readable.
+    showFocus: { type: "boolean", label: "Focus: Deep Focus", description: "Show a one-ticket stream with made-up demo cards. No live actions.", default: false },
+    focusStages: { type: "string", label: "Focus: Pipeline stages (comma separated)", default: "Scope,Build,Review,Ship" },
     showGameBoy: { type: "boolean", label: "Tools: Game Boy", default: false },
     showCloud: { type: "boolean", label: "Tools: Cloud", default: false },
     pokemon: { type: "boolean", label: "Pokémon", description: "Give each agent a Pokémon that evolves as it levels: sprites in the app and the sidebar, its name in its brief, evolutions on the board. Each project gets a Pokémon type: its lead and threads share it, and its colour is the project's accent. Sprites load from PokeAPI's public sprite repo at runtime. Pokémon is a trademark of Nintendo, Creatures and GAME FREAK; this plugin is not affiliated with them.", default: false },
@@ -3237,10 +3241,11 @@ export default async function plugin(bb: BbPluginApi) {
         linearWorkspace: cfg.linearWorkspace.trim(),
         linearTeams: cfg.linearTeams.split(",").map((t) => t.trim()).filter(Boolean),
         showBoard: cfg.showBoard,
+        focusStages: focusStages(cfg.focusStages),
         hiddenTabs: cfg.hiddenTabs.split(",").map((t) => t.trim().toLowerCase()).filter(Boolean),
         pageBackground: pageBackground(cfg.pageBackground),
         contentWidth: contentWidth(cfg.contentWidth),
-        shown: shownUntilUsed({ boards: multiplayer.store.boards().length, queueSetUp: queueSetUp(reviewQueue.store.get(), cfg.reviewQueueDryRun !== false), gameboy: cfg.showGameBoy === true, cloud: cfg.showCloud === true }),
+        shown: shownUntilUsed({ boards: multiplayer.store.boards().length, queueSetUp: queueSetUp(reviewQueue.store.get(), cfg.reviewQueueDryRun !== false), gameboy: cfg.showGameBoy === true, cloud: cfg.showCloud === true, focus: cfg.showFocus === true }),
         reviewQueueDryRun: cfg.reviewQueueDryRun !== false,
         projectNames,
       };

@@ -1,6 +1,7 @@
 import type { CSSProperties, MouseEvent, PointerEvent, ReactNode } from "react";
 import {
   Activity,
+  Target,
   Bell,
   BookOpen,
   ChevronRight,
@@ -52,6 +53,7 @@ export const ICONS: Record<string, ReactNode> = {
   board: <Activity />,
   cloud: <Cloud />,
   gameboy: <Gamepad2 />,
+  focus: <Target />,
   settings: <SlidersHorizontal />,
   "how-it-works": <BookOpen />,
   more: <Ellipsis />,

@@ -1,3 +1,4 @@
+import { FocusSwitch } from "./focus-entry.tsx";
 import { MoveProjects, MoveSkeleton } from "./move-projects.tsx";
 import type { OwnerAsk, ProjectReview } from "./owner-queue.ts";
 import { styleHref } from "./style-href.ts";
@@ -820,14 +821,14 @@ export function ProjectsView({
   const searchShown = !phone || searching || query !== "";
   const top = phone ? (
     <div className="top" data-top-row="">
-      {switcher}
+      {switcher}<FocusSwitch />
       <ScrollRow className="flex-1">{filters}</ScrollRow>
       {searchShown ? null : <Btn tone="ghost" className="size-11 shrink-0" icon={<Search aria-hidden />} aria-label="Search the projects" title="Search" data-search-open="" onClick={() => setSearching(true)} />}
       {searchShown ? <SearchBox value={query} onChange={setQuery} autoFocus={searching} /> : null}
     </div>
   ) : (
     <div className="top">
-      {switcher}
+      {switcher}<FocusSwitch />
       {filters}
       <SearchBox value={query} onChange={setQuery} />
     </div>
