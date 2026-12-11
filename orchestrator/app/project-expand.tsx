@@ -2,7 +2,7 @@ import { memo, useCallback, useMemo, useRef } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useDetailQuery } from "./detail-query.ts";
 import { Activity, CircleAlert, Clock, GitFork, GitMerge, GitPullRequest, Hand, MessageSquare, PackageCheck, Terminal } from "lucide-react";
-import { rpcContract, type Agents, type Board, type BoardAttachments, type BoardTask, type Deliverables, type NeedsYou, type Projects, type Roster } from "../contract.ts";
+import { rpcContract, type Agents, type Board, type BoardAttachments, type BoardTask, type Deliverables, type NeedsYou, type Projects, type Roster, type StaleReplyWait, type SummaryWait } from "../contract.ts";
 import { deriveWorkstreams, type Workstream } from "../core/workstreams.ts";
 import { touches } from "../change-notice.ts";
 import { stripMarkdown } from "../core/owner.ts";
@@ -12,13 +12,13 @@ import { FoldedStaleWaits, StaleWaitRule } from "./cc-lines.tsx";
 import { blockersOf, waitLine, waitWhoName } from "./command-center.ts";
 import { isPartial } from "./deliverable-data.ts";
 import { FoldSection } from "./fold-section.tsx";
-import { prRows, type ScopeChild } from "./kit.ts";
+import { prRows, type PrRow, type ScopeChild } from "./kit.ts";
 import { age, buildLanes, type Lane } from "./lanes.ts";
 import { openInBb } from "./open-proof.ts";
 import type { OwnerItem } from "./owner-queue.ts";
 import { KIND_TONES, css } from "./palette.ts";
 import { shownRevLabel, shownRevision } from "./past.ts";
-import { isLeadLive, itemRecommendation } from "./projects-model.ts";
+import { isLeadLive, isPlanCard, itemRecommendation } from "./projects-model.ts";
 import { compareUrgency } from "./needs-you-groups.ts";
 import { useArming } from "./needs-you.tsx";
 import { RailAskRow } from "./projects-rail.tsx";
@@ -37,10 +37,9 @@ export const projectExpandCss = statusBadgeCss + `
 [data-project-expand] {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 8px;
   min-width: 0;
-  padding-top: 12px;
-  border-top: 1px solid var(--border);
+  padding-top: 2px;
   --pe-done: ${css(KIND_TONES.done)};
   --pe-asked: ${css(KIND_TONES.asked)};
   --pe-merge: ${css(KIND_TONES.merge)};
@@ -52,9 +51,8 @@ export const projectExpandCss = statusBadgeCss + `
   gap: 8px;
   min-width: 0;
 }
-[data-project-expand] .pe-sec + .pe-sec {
-  padding-top: 12px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+[data-project-expand] .pe-talk {
+  padding-top: 4px;
 }
 [data-project-expand] .pe-sec[data-quiet="true"] .pe-fold-btn {
   opacity: 0.72;
@@ -69,13 +67,6 @@ export const projectExpandCss = statusBadgeCss + `
   border: 0;
   border-radius: 6px;
   padding: 10px 10px;
-}
-[data-project-expand] .pe-sec + .pe-now {
-  padding-top: 10px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
-}
-[data-project-expand] .pe-sec + .pe-now-flat {
-  border-top: 0;
 }
 [data-project-expand] .pe-progress-track {
   width: 100%;
@@ -223,7 +214,6 @@ export const projectExpandCss = statusBadgeCss + `
   color: var(--pe-merge);
 }
 [data-project-expand] .pe-asks {
-  border-top: 1px solid var(--border);
   min-width: 0;
 }
 [data-project-expand] .pe-asks > [data-expand-need]:last-child .p-rail-ask {
@@ -238,6 +228,212 @@ export const projectExpandCss = statusBadgeCss + `
   }
 }
 `;
+
+const WAIT_BUCKET_ORDER = [
+  "you",
+  "pr",
+  "ci",
+  "lead",
+  "cos",
+  "reply",
+  "thread",
+  "colleague",
+  "qa",
+  "deploy",
+  "quota",
+  "dead",
+  "external",
+  "other",
+] as const;
+
+type WaitBucket = (typeof WAIT_BUCKET_ORDER)[number];
+
+function waitBucket(kind: string): WaitBucket {
+  switch (kind) {
+    case "owner":
+    case "card":
+    case "held":
+    case "deferred":
+    case "deliverable":
+      return "you";
+    case "pr":
+    case "pr-bound":
+    case "review":
+    case "merge":
+    case "pr-blocked":
+      return "pr";
+    case "ci":
+      return "ci";
+    case "lead":
+      return "lead";
+    case "cos-card":
+      return "cos";
+    case "reply":
+      return "reply";
+    case "thread":
+      return "thread";
+    case "colleague":
+      return "colleague";
+    case "qa":
+      return "qa";
+    case "deploy":
+      return "deploy";
+    case "quota":
+      return "quota";
+    case "dead":
+      return "dead";
+    case "external":
+      return "external";
+    default:
+      return "other";
+  }
+}
+
+function waitBucketLabel(bucket: WaitBucket, count: number): string {
+  switch (bucket) {
+    case "you":
+      return `${count} on you`;
+    case "pr":
+      return `${count} ${count === 1 ? "PR" : "PRs"}`;
+    case "ci":
+      return `${count} CI`;
+    case "lead":
+      return `${count} ${count === 1 ? "lead" : "leads"}`;
+    case "cos":
+      return `${count} CoS`;
+    case "reply":
+      return `${count} ${count === 1 ? "reply" : "replies"}`;
+    case "thread":
+      return `${count} ${count === 1 ? "thread" : "threads"}`;
+    case "colleague":
+      return `${count} ${count === 1 ? "colleague" : "colleagues"}`;
+    case "qa":
+      return `${count} QA`;
+    case "deploy":
+      return `${count} ${count === 1 ? "deploy" : "deploys"}`;
+    case "quota":
+      return `${count} quota`;
+    case "dead":
+      return `${count} undelivered`;
+    case "external":
+      return `${count} external`;
+    case "other":
+      return `${count} other`;
+  }
+}
+
+export function formatWaitsMetrics(waits: readonly SummaryWait[], staleWaits: readonly StaleReplyWait[]): string {
+  const counts = new Map<WaitBucket, number>();
+  for (const w of waits) {
+    const b = waitBucket(w.kind);
+    counts.set(b, (counts.get(b) ?? 0) + 1);
+  }
+  const parts: string[] = [];
+  for (const b of WAIT_BUCKET_ORDER) {
+    const n = counts.get(b) ?? 0;
+    if (n > 0) parts.push(waitBucketLabel(b, n));
+  }
+  if (staleWaits.length > 0) parts.push(`${staleWaits.length} folded`);
+  return parts.join(" · ");
+}
+
+const PR_METRIC_ORDER = [
+  "checks failing",
+  "conflicts",
+  "blocked",
+  "changes asked",
+  "ready to merge",
+  "approved",
+  "in review",
+  "checks running",
+  "draft",
+  "open",
+] as const;
+
+type PrMetricBucket = (typeof PR_METRIC_ORDER)[number];
+
+function openPrBucket(pr: PrRow["pr"]): PrMetricBucket {
+  const a = pr.attention ?? "";
+  const r = pr.review ?? "";
+  if (pr.checks === "failing" || a === "checks_failed") return "checks failing";
+  if (a === "conflicts") return "conflicts";
+  if (a === "blocked" && !(pr.state === "open" && (r === "review_required" || r === "review_requested"))) return "blocked";
+  if (r === "changes_requested") return "changes asked";
+  if (a === "ready_to_merge") return "ready to merge";
+  if (pr.state === "draft") return "draft";
+  if (r === "approved") return "approved";
+  if (r === "review_required" || r === "review_requested" || a === "review_requested") return "in review";
+  if (pr.checks === "pending") return "checks running";
+  return "open";
+}
+
+export function formatOpenPrsMetrics(openPrs: readonly Pick<PrRow, "pr">[], handedCount: number): string {
+  if (openPrs.length === 0 && handedCount === 0) return "none open";
+  const counts = new Map<PrMetricBucket, number>();
+  for (const row of openPrs) {
+    const b = openPrBucket(row.pr);
+    counts.set(b, (counts.get(b) ?? 0) + 1);
+  }
+  const parts: string[] = [];
+  for (const b of PR_METRIC_ORDER) {
+    const n = counts.get(b) ?? 0;
+    if (n > 0) parts.push(`${n} ${b}`);
+  }
+  if (handedCount > 0) parts.push(`${handedCount} handed off`);
+  return parts.join(" · ");
+}
+
+const DELIVERABLE_STATE_ORDER = ["review", "changes", "approved"] as const;
+
+const DELIVERABLE_METRIC_LABEL: Record<string, string> = {
+  review: "in review",
+  changes: "changes asked",
+  approved: "approved",
+};
+
+export function formatDeliverablesMetrics(deliverables: readonly Pick<Deliverables[number], "state">[]): string {
+  const counts = new Map<string, number>();
+  for (const d of deliverables) {
+    if (d.state === "withdrawn") continue;
+    counts.set(d.state, (counts.get(d.state) ?? 0) + 1);
+  }
+  const parts: string[] = [];
+  for (const s of DELIVERABLE_STATE_ORDER) {
+    const n = counts.get(s) ?? 0;
+    if (n > 0) parts.push(`${n} ${DELIVERABLE_METRIC_LABEL[s]}`);
+  }
+  for (const [s, n] of counts) {
+    if (n > 0 && !(s in DELIVERABLE_METRIC_LABEL)) parts.push(`${n} ${s}`);
+  }
+  return parts.join(" · ");
+}
+
+export function formatNeedsYouMetrics(items: readonly OwnerItem[], blockerCount: number): string {
+  let merges = 0;
+  let actions = 0;
+  let plans = 0;
+  let proofs = 0;
+  let questions = 0;
+  let prompts = 0;
+  for (const item of items) {
+    if (item.kind === "card") {
+      if (item.card.merge) merges += 1;
+      else if (isPlanCard(item.card)) plans += 1;
+      else questions += 1;
+    } else if (item.kind === "review") proofs += 1;
+    else if (item.kind === "action") actions += 1;
+    else if (item.kind === "interaction") prompts += 1;
+  }
+  const parts: string[] = [];
+  if (blockerCount > 0) parts.push(`${blockerCount} ${blockerCount === 1 ? "blocker" : "blockers"}`);
+  if (merges > 0) parts.push(`${merges} ${merges === 1 ? "merge" : "merges"}`);
+  if (actions > 0) parts.push(`${actions} ${actions === 1 ? "action" : "actions"}`);
+  if (plans > 0) parts.push(`${plans} ${plans === 1 ? "plan" : "plans"}`);
+  if (proofs > 0) parts.push(`${proofs} ${proofs === 1 ? "proof" : "proofs"}`);
+  if (questions > 0) parts.push(`${questions} ${questions === 1 ? "question" : "questions"}`);
+  if (prompts > 0) parts.push(`${prompts} ${prompts === 1 ? "prompt" : "prompts"}`);
+  return parts.join(" · ");
+}
 
 export interface ProjectExpandProps {
   project: Projects[number];
@@ -458,16 +654,12 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
   };
 
   const needsCount = rankedItems.length + blockers.length;
+  const needsSubtitle = formatNeedsYouMetrics(rankedItems, blockers.length);
   const waitsCount = waits.length + staleWaits.length;
-  const waitsSubtitle = [waits.length > 0 ? `${waits.length} live` : null, staleWaits.length > 0 ? `${staleWaits.length} folded` : null]
-    .filter(Boolean)
-    .join(" · ");
+  const waitsSubtitle = formatWaitsMetrics(waits, staleWaits);
   const prCount = openPrs.length + handed.length;
-  const prSubtitle = openPrs.length
-    ? `${openPrs.length} open${handed.length ? ` · ${handed.length} handed off` : ""}`
-    : handed.length
-      ? `${handed.length} handed off`
-      : "none open";
+  const prSubtitle = formatOpenPrsMetrics(openPrs, handed.length);
+  const deliverablesSubtitle = formatDeliverablesMetrics(projectDeliverables);
   const flowCount = Math.max(flow.threads.length, flow.lead?.outputs.length ?? 0, flow.resolvedCount);
 
   const needsSection =
@@ -479,8 +671,10 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         icon={<Hand className="size-3" aria-hidden />}
         iconStatus="needs you"
         count={needsCount}
+        subtitle={needsSubtitle}
         forceOpen={needsFirst}
         phone={phone}
+        bar
         data-expand-section="needs"
       >
         {() =>
@@ -601,6 +795,7 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         subtitle={`${flow.threads.length} live${flow.resolvedCount > 0 ? ` · ${flow.resolvedCount} resolved` : ""}`}
         quiet={flow.threads.length === 0 && flow.resolvedCount === 0}
         phone={phone}
+        bar
         data-expand-section="flow"
       >
         {() => <ThreadFlow model={flow} phone={phone} />}
@@ -617,6 +812,7 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
           subtitle={waitsSubtitle}
           defaultOpen={false}
           phone={phone}
+          bar
           data-expand-section="waits"
         >
           {() => (
@@ -661,6 +857,7 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         defaultOpen={false}
         quiet={prCount === 0}
         phone={phone}
+        bar
         data-expand-section="prs"
       >
         {() => (
@@ -747,8 +944,10 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
           icon={<PackageCheck className="size-3" aria-hidden />}
           iconStatus={projectDeliverables.some((d) => d.state === "review") ? "in review" : "shipped"}
           count={projectDeliverables.length}
+          subtitle={deliverablesSubtitle}
           defaultOpen={false}
           phone={phone}
+          bar
           data-expand-section="deliverable"
         >
           {() => (
@@ -766,12 +965,13 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                     variant="ghost"
                     className="pe-row items-start"
                     data-expand-deliverable={d.id}
-                    onClick={() =>
+                    onClick={() => {
+                      if (onInspectItem) return onInspectItem(d.id);
                       openInBb(
                         nav,
                         panel("deliverables", `[data-deliverable="${d.id}"], [data-tree-key="d:${d.id}"]`, d.id),
-                      )
-                    }
+                      );
+                    }}
                   >
                     <PackageCheck className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
                     <span className="flex min-w-0 flex-1 flex-col gap-1">
@@ -794,9 +994,8 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         </FoldSection>
       ) : null}
 
-      {/* 7. Talk to lead */}
       {canTalk && onTalk ? (
-        <section className="pe-sec" data-expand-section="talk" aria-label="Talk to lead">
+        <section className="pe-sec pe-talk" data-expand-section="talk" aria-label="Talk to lead">
           <div className="flex min-w-0 items-center justify-end">
             <Button
               type="button"

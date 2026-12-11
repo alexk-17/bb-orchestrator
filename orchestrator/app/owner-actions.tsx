@@ -12,6 +12,7 @@ import { canOpenOwnerActionTerminal, openOwnerActionTerminal } from "./owner-act
 import { PANEL_PATH } from "./open-proof.ts";
 import { focusQuietly } from "./panes.tsx";
 import { OwnerReply } from "./owner-reply.tsx";
+import { useProjectName } from "./identity.ts";
 import { ComposerDock } from "./composer-dock.tsx";
 
 const DONE_PREF = "orchestrator.myActions.doneOpen";
@@ -150,6 +151,7 @@ export function OwnerActionRow({ row, now, check, isArmed, refetch, moved, step 
   detail?: boolean;
 }) {
   useGate();
+  const projectName = useProjectName();
   const { terminals, hosts } = useSdk();
   const navigate = useBbNavigate();
   const [expanded, setExpanded] = useActionDraft(`owner-open:${row.id}@${row.rev}`, false);
@@ -414,11 +416,11 @@ export function OwnerActionRow({ row, now, check, isArmed, refetch, moved, step 
           <Chevron className="size-4 shrink-0 text-muted-foreground" aria-hidden />
           <span className="min-w-0">
             <span className={`block whitespace-normal wrap-anywhere @xs:truncate @xs:[@media(pointer:coarse)]:line-clamp-2 @xs:[@media(pointer:coarse)]:whitespace-normal ${done ? "text-muted-foreground" : ""}`} title={row.title}>{row.title}</span>
-            <span className="block truncate text-xs font-normal text-muted-foreground @md:hidden">{row.project || "No project"}</span>
+            <span className="block truncate text-xs font-normal text-muted-foreground @md:hidden">{projectName(row.project || null)}</span>
             {row.action_unavailable && <span className="block text-xs text-muted-foreground">Action details unavailable</span>}
           </span>
         </Btn>
-        <span className="hidden w-24 shrink-0 truncate text-xs text-muted-foreground @md:block" title={row.project || "No project"}>{row.project || "No project"}</span>
+        <span className="hidden w-24 shrink-0 truncate text-xs text-muted-foreground @md:block" title={projectName(row.project || null)}>{projectName(row.project || null)}</span>
         <time title={row.confirmed_at != null ? "Time since confirmation" : "Time since request"} dateTime={ageFrom?.toISOString()} className="w-8 shrink-0 text-right text-xs tabular-nums text-muted-foreground">{ageFrom ? ago(ageFrom.getTime(), now) : "—"}</time>
         <div className="flex w-24 shrink-0 justify-end">
           {requested && !row.action_unavailable && <Btn size="sm" disabled={disabled || (pendingCwd && terminalAvailable)} data-armed={armed} onClick={() => void run(true)}>I’ll do it</Btn>}

@@ -19,7 +19,7 @@ const ITEMS = ["items", "external_mail", "direct_images", "cursors"] as const;
 
 // null: the read also reads the disk, which no write names, so every notice refetches it.
 export const READS = {
-  config: ["multiplayer_boards", "review_queue_state"],
+  config: ["multiplayer_boards", "projects", "review_queue_state"],
   needsYou: ["owner_actions", "agents", STATUS, "decisions", "prs", BB],
   board: ["agents", STATUS, "board", "decisions", "events", "pr_readings", "prs", "projects", "role_moves", "rules", "waits", "xp", ...ITEMS],
   projects: ["agents", STATUS, "board", "decisions", "deliverables", "events", "handed_off_prs", "inbox_entries", "lead_status", "owner_actions", "project_order", "projects", "prs", "scoping_tasks", "spawns", "waits", "xp", ...ITEMS],

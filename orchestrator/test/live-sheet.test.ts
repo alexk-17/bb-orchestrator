@@ -14,6 +14,17 @@ test("an ask's sheet closes once the ask leaves the lists, answered here or else
   assert.equal(liveSheet({ kind: "item", id: "d-9" }, items, projects), null);
 });
 
+test("a deliverable opened from a project card stays open while not withdrawn and returns focus to its opener on close", () => {
+  const deliverables = [{ id: "v-1", state: "approved" }, { id: "v-2", state: "withdrawn" }];
+  assert.deepEqual(
+    liveSheet({ kind: "item", id: "v-1", deliverable: true }, items, projects, needs as never, deliverables),
+    { kind: "item", id: "v-1", deliverable: true },
+  );
+  assert.equal(liveSheet({ kind: "item", id: "v-2", deliverable: true }, items, projects, needs as never, deliverables), null);
+  assert.equal(liveSheet({ kind: "item", id: "v-1" }, items, projects, needs as never, deliverables), null);
+  assert.equal(railFocusAt({ kind: "item", id: "v-1", deliverable: true }, null, ["d-1", "d-2"], null), "opener");
+});
+
 test("Talk to lead's sheet closes once its project is gone", () => {
   assert.deepEqual(liveSheet({ kind: "talk", slug: "alpha" }, items, projects), { kind: "talk", slug: "alpha" });
   assert.equal(liveSheet({ kind: "talk", slug: "beta" }, items, projects), null);

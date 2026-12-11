@@ -27,7 +27,7 @@ import { ArchiveConfirm, MoreMenu, MoveConfirm, ProjectMoreMenu, askStatusFor } 
 export { ProjectMoreMenu };
 import { gate, useGate, write } from "./store.ts";
 import { Btn, EmptyState, PageError, ReadState, cx, when } from "./ui.tsx";
-import { useIdentity } from "./identity.ts";
+import { projectDisplayName, useIdentity } from "./identity.ts";
 import { buildLanes, type Lane } from "./lanes.ts";
 import { capped } from "../core/content-width.ts";
 import { ownerOnScreen, cosRef } from "../core/owner.ts";
@@ -96,6 +96,8 @@ function BackRow({ onBack, children }: { onBack: () => void; children?: ReactNod
 }
 
 function ArchivedRow({ project, busy, refetchAll, onOpen }: { project: Project; busy: boolean; refetchAll: () => void; onOpen: (slug: string) => void }) {
+  const { projectNames } = useIdentity();
+  const label = projectDisplayName(project, projectNames);
   const bringBack = () => {
     const body: z.input<typeof restoreProjectBody> = { slug: project.slug };
     void write(WRITES.restoreProject, body, { kind: "other", where: `lead:${project.slug}`, after: refetchAll });
@@ -106,9 +108,9 @@ function ArchivedRow({ project, busy, refetchAll, onOpen }: { project: Project; 
       <Face project={project} size={24} />
       <div className="body">
         <div className="ln title">
-          <span className="tx" title={`${project.slug}: archived ${when(project.archivedAt)}`}>
+          <span className="tx" title={`${label}: archived ${when(project.archivedAt)}`}>
             <Button variant="link" className={cn("name", INLINE_LINK, "no-underline hover:underline")} data-open-project={project.slug} onClick={() => onOpen(project.slug)}>
-              {project.slug}
+              {label}
             </Button>
             <span className="now">archived {when(project.archivedAt)}</span>
           </span>
@@ -418,6 +420,7 @@ function DetailPanel({ project, lanes, busy, refetchAll, openCard, onOpen, onPic
     void write(WRITES.startLead, body, { kind: "other", where: `lead:${project.slug}`, after: refetchAll });
   };
   const held = project.heldAt !== null;
+  const detailNames = useIdentity().projectNames;
   const headFit = useHeadFit<HTMLDivElement>();
   const canSend = !!project.lead && !["archived", "stopped"].includes(project.lead.status);
   const more = <MoreMenu project={project} busy={busy} refetchAll={refetchAll} narrow={narrow} onArchive={() => setConfirming(true)} askStatus={askStatus} askInMenu onPin={() => setPinning(true)} onMove={() => setMoving(true)} />;
@@ -429,7 +432,7 @@ function DetailPanel({ project, lanes, busy, refetchAll, openCard, onOpen, onPic
           {inPlace ? null : (
             <>
               <Face project={project} size={32} />
-              <span className="name">{project.slug}</span>
+              <span className="name">{projectDisplayName(project, detailNames)}</span>
               {head.shown ? <span className="k-mon">{head.name}</span> : null}
               {head.shown && head.type ? (
                 <span className="k-type" data-type={head.accent ?? ""} style={{ color: accentText(head.accent) }}>

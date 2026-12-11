@@ -1,4 +1,4 @@
-<style data-precedence="default" data-href="desktop-projects-lo2nav">
+<style data-precedence="default" data-href="desktop-projects-isyhga">
 [data-orch],
 [data-move-projects],
 [data-project-screen] {
@@ -703,17 +703,6 @@
   gap: 10px;
   min-width: 0;
 }
-[data-desktop-projects] [data-detail-view="pathways"] {
-  padding-top: 10px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
-}
-[data-desktop-projects] [data-detail-view="pathways"] [data-pathways-toggle] {
-  font-size: 12px;
-  line-height: 18px;
-  font-weight: 600;
-  color: var(--foreground);
-  padding-inline: 6px;
-}
 
 [data-ws-list] {
   container-type: inline-size;
@@ -850,7 +839,7 @@
   overflow-wrap: anywhere;
 }
 [data-ws-list][data-ws-grouped="true"] {
-  gap: 10px;
+  gap: 6px;
 }
 [data-ws-list] .ws-grp-box {
   display: flex;
@@ -862,17 +851,17 @@
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 4px 10px;
+  gap: 4px 8px;
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  min-height: 34px;
+  min-height: 28px;
   height: auto;
-  padding: 6px 10px;
-  border-radius: 7px;
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
-  background: color-mix(in srgb, var(--foreground) 4.5%, var(--background));
-  font-size: 12.5px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
   line-height: 18px;
   font-weight: 600;
   color: var(--foreground);
@@ -880,7 +869,7 @@
   white-space: normal;
 }
 [data-ws-list] .ws-grp:hover {
-  background: color-mix(in srgb, var(--foreground) 8%, var(--background));
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
   color: var(--foreground);
 }
 [data-ws-list] .ws-grp-left {
@@ -966,6 +955,63 @@
 [data-ws-list] .ws-grp-body[data-state="closed"] {
   display: none;
 }
+[data-ws-list] .ws-grp-body[data-ws-graph="true"] {
+  margin-left: 0;
+  padding-left: 0;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  gap: 0;
+  border-left: 0;
+  --ws-rail: color-mix(in srgb, var(--muted-foreground) 42%, transparent);
+}
+[data-ws-list] .ws-graph-item {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  --ws-node: var(--sb-idle);
+}
+[data-ws-list] .ws-graph-item[data-ws-graph-item="scoping"] { --ws-node: var(--sb-scoping); }
+[data-ws-list] .ws-graph-item[data-ws-graph-item="planning"] { --ws-node: var(--sb-planning); }
+[data-ws-list] .ws-graph-item[data-ws-graph-item="building"] { --ws-node: var(--sb-building); }
+[data-ws-list] .ws-graph-item[data-ws-graph-item="in review"] { --ws-node: var(--sb-in-review); }
+[data-ws-list] .ws-graph-item[data-ws-graph-item="shipping"] { --ws-node: var(--sb-shipping); }
+[data-ws-list] .ws-graph-rail {
+  position: relative;
+  flex: none;
+  width: 24px;
+}
+[data-ws-list] .ws-graph-svg {
+  display: block;
+  width: 24px;
+  height: 28px;
+  position: relative;
+  z-index: 1;
+}
+[data-ws-list] .ws-graph-line {
+  fill: none;
+  stroke: var(--ws-rail);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+[data-ws-list] .ws-graph-dot {
+  fill: var(--ws-node);
+  stroke: var(--background);
+  stroke-width: 1.5;
+}
+[data-ws-list] .ws-graph-tail {
+  position: absolute;
+  left: 11.25px;
+  top: 14px;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--ws-rail);
+}
+[data-ws-list] .ws-graph-item > .ws-row {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
 [data-ws-list] .ws-meta-inline {
   display: contents;
 }
@@ -1029,11 +1075,15 @@
     justify-self: start;
   }
   [data-ws-list] .ws-grp {
-    padding: 8px 8px;
+    padding: 6px 4px;
   }
   [data-ws-list] .ws-grp-body {
     margin-left: 8px;
     padding-left: 8px;
+  }
+  [data-ws-list] .ws-grp-body[data-ws-graph="true"] {
+    margin-left: 0;
+    padding-left: 0;
   }
   [data-ws-list] .ws-cond-pair {
     justify-content: flex-start;
@@ -1635,24 +1685,142 @@
 [data-orch] .orch-cc .k-composer__hint { min-width: 0; }
 [data-orch] .orch-cc .k-composer__hint .warn { color: var(--k-need); font-weight: 600; }
 
-[data-orch] .k-pins { display: flex; align-items: stretch; gap: 8px; min-width: 0; }
-[data-orch] .k-pins-h { display: inline-flex; align-items: center; gap: 4px; flex: none; width: 64px; font-size: 12px; line-height: 16px; font-weight: 600; color: var(--orch-muted); }
-[data-orch] .k-pin { display: grid; grid-template-columns: minmax(0, 1fr) 32px; align-items: center; flex: 0 1 232px; min-width: 0; height: 48px; padding: 0 4px 0 0; }
-[data-orch] .k-pin .k-pt { min-width: 0; display: flex; flex-direction: column; }
-[data-orch] .k-pin[data-missing="true"] .k-pt span { color: var(--warning-text); }
-[data-orch] .k-pins .k-rest { display: inline-flex; align-items: center; gap: 4px; flex: none; }
-[data-orch] .k-pins.all { flex-wrap: wrap; }
-[data-orch] .k-pins.all .k-pin { flex-basis: 232px; }
-/* under 1400 px the detail column is narrow (about 736 px at 1280): two cards per row, never four squeezed ones */
-@container orchcc (max-width: 1399.98px) {
-  [data-orch] .k-pins { display: grid; grid-template-columns: 64px minmax(0, 1fr) minmax(0, 1fr); align-items: stretch; }
-  [data-orch] .k-pins .k-pins-h { grid-column: 1; grid-row: 1; }
-  [data-orch] .k-pins div.k-pin:nth-of-type(odd) { grid-column: 2; }
-  [data-orch] .k-pins div.k-pin:nth-of-type(even) { grid-column: 3; }
-  [data-orch] .k-pins .k-rest { grid-column: 2 / -1; }
+[data-pins] {
+  container-type: inline-size;
+  container-name: pinstrip;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  --pin-doc: light-dark(#064e3b, #6ee7b7);
+  --pin-page: light-dark(#6b21a8, #d8b4fe);
+  --pin-deliverable: light-dark(#831843, #f9a8d4);
+  --pin-pr: light-dark(#3730a3, #a5b4fc);
+  --pin-link: light-dark(#1e3a8a, #93c5fd);
+  --pin-unknown: light-dark(#334155, #cbd5e1);
 }
-@container orchcc (max-width: 640px) {
-  [data-orch] .k-pins { grid-template-columns: minmax(0, 1fr); }
-  [data-orch] .k-pins .k-pins-h, [data-orch] .k-pins div.k-pin:nth-of-type(n), [data-orch] .k-pins .k-rest { grid-column: 1; grid-row: auto; }
+[data-pins] .k-pins-h {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  color: var(--muted-foreground);
+}
+[data-pins] .k-pin {
+  display: flex;
+  align-items: center;
+  flex: 1 1 280px;
+  max-width: 480px;
+  min-width: 0;
+  min-height: 52px;
+  padding: 2px 4px 2px 0;
+}
+[data-pins] .k-pin-open {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 10px;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 46px;
+  height: auto;
+  padding: 6px 6px 6px 10px;
+  text-align: left;
+  font-weight: 400;
+  white-space: normal;
+}
+[data-pins] .k-pin-more {
+  flex: none;
+}
+[data-pins] .k-pin-icon {
+  --pin-c: var(--pin-unknown);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  flex: none;
+  color: var(--pin-c);
+  background: color-mix(in srgb, var(--pin-c) 14%, transparent);
+  border: 1px solid color-mix(in srgb, var(--pin-c) 28%, transparent);
+}
+[data-pins] .k-pin-icon[data-pin-type="doc"] { --pin-c: var(--pin-doc); }
+[data-pins] .k-pin-icon[data-pin-type="page"] { --pin-c: var(--pin-page); }
+[data-pins] .k-pin-icon[data-pin-type="deliverable"] { --pin-c: var(--pin-deliverable); }
+[data-pins] .k-pin-icon[data-pin-type="pr"] { --pin-c: var(--pin-pr); }
+[data-pins] .k-pin-icon[data-pin-type="link"] { --pin-c: var(--pin-link); }
+[data-pins] .k-pin-icon[data-pin-type="unknown"] { --pin-c: var(--pin-unknown); }
+[data-pins] .k-pin .k-pt {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+[data-pins] .k-pin-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  min-width: 0;
+}
+[data-pins] .k-pin-title {
+  min-width: 0;
+  flex: 1 1 auto;
+  font-size: 13px;
+  line-height: 17px;
+  font-weight: 600;
+  color: var(--foreground);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+[data-pins] .k-pin-cue-icon {
+  margin-top: 2px;
+  color: var(--muted-foreground);
+  opacity: 0.78;
+}
+[data-pins] .k-pin-sub {
+  min-width: 0;
+  font-size: 11.5px;
+  line-height: 15px;
+  color: var(--muted-foreground);
+  overflow-wrap: anywhere;
+}
+[data-pins] .k-pin[data-missing="true"] .k-pin-sub {
+  color: var(--warning-text);
+}
+[data-pins] .k-rest {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+@container pinstrip (max-width: 440px) {
+  [data-pins] .k-pins-h {
+    flex-basis: 100%;
+  }
+  [data-pins] .k-pin {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
+}
+@media (pointer: coarse) {
+  [data-pins] .k-pin-open,
+  [data-pins] .k-pin-more,
+  [data-pins] .k-pin-add,
+  [data-pins] .k-pins-more {
+    min-height: 44px;
+  }
+  [data-pins] .k-pin-more,
+  [data-pins] .k-pin-add {
+    min-width: 44px;
+  }
 }
 </style><div class="min-w-0" style="--p-rail-w:348px" data-move-projects="" data-desktop-projects="" data-arm-root="" data-fits-pane="" data-wide="true"><div class="p-layout"><div class="p-col-main"><div class="orch-pane__scroll p-scroll"><div class="p-main-pad"><div class="p-top-bar"><h1>Projects</h1><div class="flex flex-wrap items-center gap-2"><span class="p-top-sub">1 active · 3 items need you · 0 live workstreams</span><button data-slot="button" data-variant="outline" data-size="sm" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:border-input [&amp;:is(.dark_*)]:bg-input/30 [&amp;:is(.dark_*)]:hover:bg-input/50 h-7 gap-1.5 px-2.5 text-xs [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3.5" type="button" data-reorder-open=""><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-arrow-up-down size-3.5 shrink-0" aria-hidden="true"><path d="m21 16-4 4-4-4"></path><path d="M17 20V4"></path><path d="m3 8 4-4 4 4"></path><path d="M7 4v16"></path></svg><span>Reorder</span></button></div></div><div class="p-cards-list"><div data-slot="card" class="flex flex-col rounded-xl border bg-card py-6 text-card-foreground p-card gap-2 shadow-none" data-project-item="kite" data-move-row="kite" data-owner-row="kite"><div class="p-head"><span class="move-face" data-face="" style="--orch-project-accent:light-dark(#0c5f76, #67e8f9)" aria-hidden="true">KI<span class="p-dot" data-tone="warn" aria-hidden="true"></span></span><div class="p-title-wrap"><button data-slot="button" data-variant="ghost" data-size="default" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-4 hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:hover:bg-accent/50 h-8 gap-1.5 px-3 text-[13px] p-slug-btn" type="button" aria-expanded="false" data-expand-toggle="kite"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right size-3.5 shrink-0 text-muted-foreground" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg><span>kite</span></button><span class="p-threads">lead + 2 threads</span></div><div class="p-head-pills"><button data-slot="button" data-variant="outline" data-size="xs" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:border-input [&amp;:is(.dark_*)]:bg-input/30 [&amp;:is(.dark_*)]:hover:bg-input/50 h-6 gap-1 px-2 text-xs [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3.5 p-needs-pill" type="button" data-project-needs-pill="kite" aria-expanded="false"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-hand size-3.5 shrink-0" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"></path><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"></path><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"></path><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path></svg><span>3 need you</span><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-down p-needs-chev size-3.5 shrink-0" aria-hidden="true"><path d="m6 9 6 6 6-6"></path></svg></button><span data-slot="badge" data-variant="outline" class="inline-flex min-h-5 min-w-5 w-fit max-w-full shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border px-1.5 py-0 text-[11px] leading-[18px] font-medium [overflow-wrap:break-word] transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;&gt;svg]:pointer-events-none [&amp;&gt;svg]:size-3 border-border text-foreground [a&amp;]:hover:bg-accent [a&amp;]:hover:text-accent-foreground sb-badge p-pill" data-status-badge="needs you" data-tone="warn"><span class="sb-dot" aria-hidden="true"></span>action needed</span></div></div><div class="p-status">Site slice merged</div><div class="st-track" data-stage-track="" role="group" aria-label="Stages: none active"><div class="st-col" data-stage-seg="scoping" data-lit="false"><span class="st-seg" aria-hidden="true"></span><span class="st-meta"><span class="st-lbl">Scope</span><span class="st-cnt" data-stage-count="scoping">0</span></span></div><div class="st-col" data-stage-seg="planning" data-lit="false"><span class="st-seg" aria-hidden="true"></span><span class="st-meta"><span class="st-lbl">Plan</span><span class="st-cnt" data-stage-count="planning">0</span></span></div><div class="st-col" data-stage-seg="building" data-lit="false"><span class="st-seg" aria-hidden="true"></span><span class="st-meta"><span class="st-lbl">Build</span><span class="st-cnt" data-stage-count="building">0</span></span></div><div class="st-col" data-stage-seg="in review" data-lit="false"><span class="st-seg" aria-hidden="true"></span><span class="st-meta"><span class="st-lbl">Review</span><span class="st-cnt" data-stage-count="in review">0</span></span></div><div class="st-col" data-stage-seg="shipping" data-lit="false"><span class="st-seg" aria-hidden="true"></span><span class="st-meta"><span class="st-lbl">Ship</span><span class="st-cnt" data-stage-count="shipping">0</span></span></div></div><button data-slot="button" data-variant="ghost" data-size="default" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-4 hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:hover:bg-accent/50 h-8 gap-1.5 px-3 text-[13px] p-callout" type="button" data-callout="kite" data-tone="warn"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-hand size-3.5 shrink-0" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"></path><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"></path><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"></path><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path></svg><span class="c-t">Needs you · Add a reviewed deploy step that creates a read-only login for the sample site?</span><span class="c-d">Rec: Yes, create it in code · +2 more</span></button><div class="p-foot"><button data-slot="button" data-variant="ghost" data-size="xs" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:hover:bg-accent/50 h-6 gap-1 px-2 text-xs [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3.5 p-flink" type="button"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-package-check size-3.5 shrink-0" aria-hidden="true"><path d="M12 22V12"></path><path d="m16 17 2 2 4-4"></path><path d="M21 11.127V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.729l7 4a2 2 0 0 0 2 .001l1.32-.753"></path><path d="M3.29 7 12 12l8.71-5"></path><path d="m7.5 4.27 8.997 5.148"></path></svg>Proof ready</button><span class="p-fitem"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-clock size-3 shrink-0" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><path d="M12 6v6l4 2"></path></svg>1/2 steps · 3h</span><button data-slot="button" data-variant="secondary" data-size="xs" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 bg-secondary text-secondary-foreground hover:bg-secondary/80 h-6 gap-1 px-2 text-xs [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3.5 p-talk" type="button" data-talk="kite"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-message-square size-3.5 shrink-0" aria-hidden="true"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"></path></svg>Talk to lead</button></div></div></div><div class="p-off-clock" data-off-clock=""><div class="p-off-head"><span>Off the clock (0 on hold · 0 archived)</span><button data-slot="button" data-variant="ghost" data-size="xs" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:hover:bg-accent/50 h-6 gap-1 px-2 text-xs [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3.5 p-flink" type="button">Press ⌘K to wake or message any lead</button></div></div></div></div></div><aside class="p-col-rail" aria-label="Needs you and activity"><div class="orch-pane__scroll p-scroll"><div class="p-stack-needs"><div class="p-rail-pad"><section class="p-rail-sec" data-rail-needs=""><div class="p-rail-head"><span class="p-rail-head-warn"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-hand size-3.5 shrink-0" aria-hidden="true"><path d="M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2"></path><path d="M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2"></path><path d="M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8"></path><path d="M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15"></path></svg>Needs a word</span><span class="p-rail-head-end"><span data-slot="badge" data-variant="outline" class="inline-flex min-h-5 min-w-5 w-fit max-w-full shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border px-1.5 py-0 text-[11px] leading-[18px] font-medium [overflow-wrap:break-word] transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;&gt;svg]:pointer-events-none [&amp;&gt;svg]:size-3 border-border text-foreground [a&amp;]:hover:bg-accent [a&amp;]:hover:text-accent-foreground p-rail-cnt">3</span><button data-slot="button" data-variant="ghost" data-size="icon-sm" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-accent [&amp;:is(.dark_*)]:hover:bg-accent/50 size-7 p-0 [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3.5 p-rail-expand text-muted-foreground hover:text-foreground" type="button" data-rail-expand="" aria-label="Widen" aria-pressed="false" title="Widen"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-maximize-2 size-3.5" aria-hidden="true"><path d="M15 3h6v6"></path><path d="m21 3-7 7"></path><path d="m3 21 7-7"></path><path d="M9 21H3v-6"></path></svg></button></span></div><div class="p-rail-sec-body"><div class="p-rail-chips" role="group" aria-label="Filter items"><button data-slot="button" data-variant="ghost" data-size="xs" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:hover:bg-accent/50 h-6 gap-1 px-2 text-xs [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3.5 p-chip" type="button" data-needs-filter="all" data-active="true" aria-pressed="true"><span>All</span><span class="p-chip-n">3</span></button><button data-slot="button" data-variant="ghost" data-size="xs" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:hover:bg-accent/50 h-6 gap-1 px-2 text-xs [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3.5 p-chip" type="button" data-needs-filter="merge" aria-pressed="false"><span>Merge</span><span class="p-chip-n">0</span></button><button data-slot="button" data-variant="ghost" data-size="xs" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:hover:bg-accent/50 h-6 gap-1 px-2 text-xs [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3.5 p-chip" type="button" data-needs-filter="review" aria-pressed="false"><span>Review</span><span class="p-chip-n">2</span></button></div><div class="p-grp-list" data-needs-groups=""><div data-state="open" data-slot="collapsible" class="p-grp" data-needs-group="kite" data-open="true"><button data-slot="collapsible-trigger" data-variant="ghost" data-size="default" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-4 hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:hover:bg-accent/50 h-8 gap-1.5 px-3 text-[13px] p-grp-head" type="button" data-needs-group-trigger="kite" aria-controls="radix-_R_d5i_" aria-expanded="true" data-state="open"><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-chevron-right p-grp-chev size-3.5 shrink-0" aria-hidden="true"><path d="m9 18 6-6-6-6"></path></svg><span class="p-grp-body"><span class="p-grp-top"><span class="p-grp-name" title="kite">kite</span><span data-slot="badge" data-variant="outline" class="inline-flex min-h-5 min-w-5 w-fit max-w-full shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border px-1.5 py-0 text-[11px] leading-[18px] font-medium [overflow-wrap:break-word] transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;&gt;svg]:pointer-events-none [&amp;&gt;svg]:size-3 border-border text-foreground [a&amp;]:hover:bg-accent [a&amp;]:hover:text-accent-foreground p-grp-urg" data-needs-urgency="due-soon" data-tone="warn">Due soon</span><span data-slot="badge" data-variant="outline" class="inline-flex min-h-5 min-w-5 w-fit max-w-full shrink-0 items-center justify-center gap-1 overflow-hidden rounded-full border px-1.5 py-0 text-[11px] leading-[18px] font-medium [overflow-wrap:break-word] transition-[color,box-shadow] focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;&gt;svg]:pointer-events-none [&amp;&gt;svg]:size-3 border-border text-foreground [a&amp;]:hover:bg-accent [a&amp;]:hover:text-accent-foreground p-grp-cnt">3</span></span><span class="p-grp-meta"><span class="p-grp-lead" title="lead:kite">lead:kite</span><span class="p-grp-age">· 23h</span></span></span></button><div data-state="open" id="radix-_R_d5i_" data-slot="collapsible-content" class="p-grp-items"><div class="p-rail-ask" data-ask-item="oa-test" data-owner-row="oa-test" data-card="oa-test" data-rev="1" data-state="open" data-key-row="oa-test" data-asker="lead:kite"><div class="p-rail-ask-body"><div class="p-rail-eyebrow"><span class="p-due-tag">Due in 1h</span><span class="k">· Action · 1h</span></div><button data-slot="button" data-variant="ghost" data-size="default" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-4 hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:hover:bg-accent/50 h-8 gap-1.5 px-3 text-[13px] p-rail-q" type="button">Renew the runner&#x27;s sample sign-in before the slot opens</button><div class="p-rail-rec" title="Waiting 1h">Waiting 1h</div></div><button data-slot="button" data-variant="outline" data-size="xs" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:border-input [&amp;:is(.dark_*)]:bg-input/30 [&amp;:is(.dark_*)]:hover:bg-input/50 h-6 gap-1 px-2 text-xs [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3.5 p-mini-btn" type="button" data-open-sheet="oa-test">Open</button></div><div class="p-rail-ask" data-ask-item="d-test-ask" data-owner-row="d-test-ask" data-card="d-test-ask" data-rev="3" data-state="open" data-key-row="d-test-ask" data-asker="lead:kite"><div class="p-rail-ask-body"><div class="p-rail-eyebrow"><span class="k">Plan · 23h</span></div><button data-slot="button" data-variant="ghost" data-size="default" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-4 hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:hover:bg-accent/50 h-8 gap-1.5 px-3 text-[13px] p-rail-q" type="button">Add a reviewed deploy step that creates a read-only login for the sample site?</button><div class="p-rail-rec" title="Rec: Yes, create it in code">Rec: Yes, create it in code</div></div><button data-slot="button" data-variant="outline" data-size="xs" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:border-input [&amp;:is(.dark_*)]:bg-input/30 [&amp;:is(.dark_*)]:hover:bg-input/50 h-6 gap-1 px-2 text-xs [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3.5 p-mini-btn" type="button" data-open-sheet="d-test-ask">Review</button></div><div class="p-grp-more"><button data-slot="button" data-variant="ghost" data-size="xs" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:hover:bg-accent/50 h-6 gap-1 px-2 text-xs [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3.5 p-flink" type="button" data-group-more="kite">Show 1 more</button></div></div></div></div></div></section><button data-slot="button" data-variant="outline" data-size="default" class="inline-flex shrink-0 items-center justify-center rounded-md font-medium whitespace-nowrap transition-all outline-none focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50 disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-destructive/20 [&amp;:is(.dark_*)]:aria-invalid:ring-destructive/40 [&amp;_svg]:pointer-events-none [&amp;_svg]:shrink-0 [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-4 border bg-background shadow-xs hover:bg-accent hover:text-accent-foreground [&amp;:is(.dark_*)]:border-input [&amp;:is(.dark_*)]:bg-input/30 [&amp;:is(.dark_*)]:hover:bg-input/50 h-8 gap-1.5 px-3 text-[13px] p-cmd-btn" type="button" aria-label="Tell a lead what to do" data-cmd-open=""><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-message-square size-3.5 shrink-0" aria-hidden="true"><path d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2z"></path></svg><span class="truncate">Tell a lead what to do…</span><kbd data-slot="kbd" class="pointer-events-none inline-flex h-5 w-fit min-w-5 items-center justify-center gap-1 rounded-sm bg-muted px-1 font-sans text-xs font-medium text-muted-foreground select-none [&amp;_svg:not([class*=&#x27;size-&#x27;])]:size-3 [[data-slot=tooltip-content]_&amp;]:bg-background/20 [[data-slot=tooltip-content]_&amp;]:text-background [&amp;:is(.dark_*)]:[[data-slot=tooltip-content]_&amp;]:bg-background/10 p-cmd-kbd">⌘K</kbd></button></div></div><div class="p-stack-activity"><div class="p-rail-pad"><section class="p-rail-sec" data-rail-motion=""><div class="p-rail-head"><span>Also in motion</span><svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="lucide lucide-activity size-3.5 shrink-0" aria-hidden="true"><path d="M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"></path></svg></div><div class="p-rail-list"><div class="py-2 text-xs text-muted-foreground">No scoping tasks, PR waits or active jobs.</div></div></section><section class="p-rail-sec" data-rail-today=""><div class="p-rail-head"><span>Today</span></div><div class="p-today-list"><div class="text-xs text-muted-foreground">No finished updates yet today.</div></div></section></div></div></div></aside><div class="p-rail-handle" data-rail-handle="" role="separator" tabindex="0" aria-orientation="vertical" aria-label="Resize side panel" aria-valuemin="280" aria-valuenow="348" title="Drag to resize, double-click to widen"></div></div><div data-slot="dialog-header" class="flex flex-col gap-2 text-center sm:text-left sr-only"><h2 id="radix-_R_4H1_" data-slot="dialog-title" class="text-lg leading-none font-semibold">Tell a lead what to do</h2><p id="radix-_R_4H2_" data-slot="dialog-description" class="text-sm text-muted-foreground">Send a tracked direct message or wake an off-the-clock project.</p></div></div>

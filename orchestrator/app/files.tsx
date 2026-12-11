@@ -14,6 +14,7 @@ import { openInBb } from "./open-proof.ts";
 import { ProofLink } from "./proof-link.tsx";
 import { ImagePopout } from "./image-popout.tsx";
 import { gate, write } from "./store.ts";
+import { useProjectName } from "./identity.ts";
 import { Fold } from "./answer-ui.tsx";
 import { Button } from "./ui/button.tsx";
 import { Item, ItemActions, ItemContent, ItemDescription, ItemMedia, ItemTitle, WITH_DESCRIPTION } from "./ui/item.tsx";
@@ -85,6 +86,7 @@ export function useRemoveOutput(after: () => void) {
 /** One output: its title opens it; then who recorded it, when, and the file or host; its note; Remove. */
 export function FileRow({ o, after, project }: { o: Output; after: () => void; project?: boolean }) {
   const navigate = useBbNavigate();
+  const projectName = useProjectName();
   const [unopened, setUnopened] = useState(false);
   const remove = useRemoveOutput(after);
   const busy = gate.lock !== null;
@@ -102,7 +104,7 @@ export function FileRow({ o, after, project }: { o: Output; after: () => void; p
           </Button>
         )}
         <div className={META_LINE}>
-          {project ? <span>{o.project ?? "No project"}</span> : null}
+          {project ? <span>{projectName(o.project)}</span> : null}
           <span>{o.author}</span>
           <span>{when(o.at)}</span>
           <span className="min-w-0 [overflow-wrap:anywhere]">{o.path ? base(o.path) : host(o.url)}</span>
@@ -173,6 +175,7 @@ function FileName({ f, host, onUnopened, className }: { f: FileItem; host: strin
  * the list names the project already (its folder, or the one project picked).
  */
 function Whence({ f, onDeliverable, noProject }: { f: FileItem; onDeliverable?: (id: string) => void; noProject?: boolean }) {
+  const projectName = useProjectName();
   return (
     <span className={META_LINE}>
       {f.d ? (
@@ -186,7 +189,7 @@ function Whence({ f, onDeliverable, noProject }: { f: FileItem; onDeliverable?: 
       ) : (
         <span>{f.output ? `Output by ${f.output.author}` : "No deliverable"}</span>
       )}
-      {noProject ? null : <span>{f.project ?? "No project"}</span>}
+      {noProject ? null : <span>{projectName(f.project)}</span>}
       <span>{when(f.at)}</span>
     </span>
   );

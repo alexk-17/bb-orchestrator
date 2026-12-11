@@ -888,16 +888,23 @@ export function groupWorkstreams(list: readonly Workstream[]): WorkstreamGroup[]
   const metaOf = (g: { isScope: boolean; items: Workstream[] }): string => {
     if (g.isScope) return g.items.length === 1 ? "scope" : `${g.items.length} scope`;
     let threads = 0;
-    let leads = 0;
+    let leadPrs = 0;
+    let leadPlans = 0;
+    let leadOther = 0;
     let other = 0;
     for (const i of g.items) {
-      if (i.actor === "lead" || (i.address?.startsWith("lead:") ?? false)) leads++;
-      else if (i.threadId !== null || (i.address?.startsWith("thread:") ?? false)) threads++;
+      if (i.actor === "lead" || (i.address?.startsWith("lead:") ?? false)) {
+        if (i.pr !== null) leadPrs++;
+        else if (i.stage === "planning") leadPlans++;
+        else leadOther++;
+      } else if (i.threadId !== null || (i.address?.startsWith("thread:") ?? false)) threads++;
       else other++;
     }
     const parts: string[] = [];
     if (threads > 0) parts.push(threads === 1 ? "1 thread" : `${threads} threads`);
-    if (leads > 0) parts.push(leads === 1 ? "lead" : `${leads} lead`);
+    if (leadPrs > 0) parts.push(leadPrs === 1 ? "1 lead PR" : `${leadPrs} lead PRs`);
+    if (leadPlans > 0) parts.push(leadPlans === 1 ? "1 lead plan" : `${leadPlans} lead plans`);
+    if (leadOther > 0) parts.push(leadOther === 1 ? "1 lead item" : `${leadOther} lead items`);
     if (other > 0) parts.push(other === 1 ? "1 item" : `${other} items`);
     return parts.join(" · ") || "0 items";
   };

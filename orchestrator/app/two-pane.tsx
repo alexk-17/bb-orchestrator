@@ -40,7 +40,7 @@ import { listPaneWidth, nextAskAfter, nextDeliverableAfter, orderedProjectItems,
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Btn, EmptyState, Kind, ReadState, ago, when } from "./ui.tsx";
-import { useIdentity } from "./identity.ts";
+import { projectDisplayName, useIdentity } from "./identity.ts";
 
 const twoPaneCss = /* css */ `
 [data-orch] .orch-pane__scroll[data-two-flush] > div { padding: 0; }
@@ -156,7 +156,7 @@ export function TwoPaneProjects({
   onScope: (key: string) => void;
 }) {
   useGate();
-  const { cosTitle, ownerName } = useIdentity();
+  const { cosTitle, ownerName, projectNames } = useIdentity();
   const owner = ownerOnScreen(ownerName).name;
   const now = useMinute();
   const workBoard = useDetailQuery({ contract: rpcContract, method: "workBoard", input: {} });
@@ -223,14 +223,19 @@ export function TwoPaneProjects({
     if (idx >= 0) lastIndexRef.current = idx;
   }
 
+  const targetDeliverable =
+    cleanTarget && !asks.some((a) => a.id === cleanTarget)
+      ? deliverables?.find((d) => d.id === cleanTarget && d.state !== "withdrawn")
+      : undefined;
+
   useEffect(() => {
     if (gate.lock !== null || (cleanTarget !== null && gate.error?.where === cleanTarget)) return;
     if (!q.data || !needs || !deliverables || !cleanTarget) return;
-    if (asks.some((a) => a.id === cleanTarget) || targetExtraTab !== null) return;
+    if (asks.some((a) => a.id === cleanTarget) || targetDeliverable || targetExtraTab !== null) return;
     const next = nextAskAfter(asks, cleanTarget, lastIndexRef.current);
     if (next) onSelectAsk(next.id, "replace");
     else onClearSelection();
-  }, [q.data, needs, deliverables, cleanTarget, asks, targetExtraTab, onSelectAsk, onClearSelection, gate.lock, gate.error]);
+  }, [q.data, needs, deliverables, cleanTarget, asks, targetDeliverable, targetExtraTab, onSelectAsk, onClearSelection, gate.lock, gate.error]);
 
   const handleSelectAsk = useCallback(
     (id: string) => {
@@ -370,7 +375,7 @@ export function TwoPaneProjects({
             />
             <div className="min-w-0 flex-1">
               <div className="p-sheet-title">
-                {talkProject.slug} · lead:{talkProject.slug}
+                {projectDisplayName(talkProject, projectNames)} · lead:{talkProject.slug}
               </div>
               <div className="p-sheet-sub">{sub}</div>
             </div>
@@ -414,6 +419,21 @@ export function TwoPaneProjects({
         inline
       />
     </div>
+  ) : targetDeliverable ? (
+    <PhoneStep
+      key={targetDeliverable.id}
+      item={{
+        kind: "review",
+        proof: targetDeliverable,
+        project: targetDeliverable.project,
+        at: targetDeliverable.updatedAt,
+        title: targetDeliverable.title,
+        id: targetDeliverable.id,
+      }}
+      presets={needs?.presets ?? []}
+      refetchAll={refetchAll}
+      onDone={onClearSelection}
+    />
   ) : selection?.kind === "ask" ? (
     <PhoneStep
       key={selection.item.id}
@@ -448,7 +468,7 @@ export function TwoPaneProjects({
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-foreground [overflow-wrap:anywhere]">{p.slug}</span>
+                    <span className="text-sm font-semibold text-foreground [overflow-wrap:anywhere]">{projectDisplayName(p, projectNames)}</span>
                     {pill ? (
                       <Badge variant="outline" className="p-pill" data-tone={pill.tone}>
                         {pill.label}

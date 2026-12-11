@@ -9,17 +9,18 @@ import { WRITES, type Card, type Deliverables, type Preset, type approveBody, ty
 import type { OwnerItem } from "./owner-queue.ts";
 import { Blocks, untickedText } from "./blocks.tsx";
 import { MoreBody, OtherBox, Options } from "./answer-ui.tsx";
-import { cardBlockOrder, lessText, sameText } from "./less-text.ts";
+import { cardBlockOrder, lessText, proofFiles, sameText } from "./less-text.ts";
 import { type Picks, picksFor, togglePick } from "./unticked.ts";
 import { cardActions, OwnerInteraction, useArming } from "./needs-you.tsx";
 import { OwnerActionRow } from "./owner-actions.tsx";
 import { ixKey } from "./question-card.tsx";
-import { ProofView, Settled, StateChip, History, useWhole } from "./deliverables.tsx";
+import { ProofFileList, ProofView, Settled, StateChip, History, useWhole } from "./deliverables.tsx";
 import { FlatBlocks, GALLERY, Points } from "./visual-blocks.tsx";
 import { CompactBar, ReplyField } from "./reply-composer.tsx";
 import { ComposerDock } from "./composer-dock.tsx";
 import { usePaneFits } from "./panes.tsx";
 import { changed, gate, gone, useGate, write, type Lock } from "./store.ts";
+import { useProjectName } from "./identity.ts";
 import { FoldRow } from "./fold-row.tsx";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "./ui/dropdown-menu.tsx";
 import { Skeleton } from "./ui/skeleton.tsx";
@@ -83,6 +84,7 @@ function AskNoteDock({ draftKey, noteRef, disabled, onSend }: { draftKey: string
 }
 
 export function AskStep({ card, presets, arming, refetchAll, done, onBack, header = true }: { card: Card; presets: Preset[]; arming: ReturnType<typeof useArming>; refetchAll: () => void; done: () => void; onBack?: () => void; header?: boolean }) {
+  const projectName = useProjectName();
   const act = cardActions(arming, refetchAll);
   const { lock, track, writing } = useLanded(done, card.id);
   const slot = `card:${card.id}@${card.rev}`;
@@ -107,7 +109,7 @@ export function AskStep({ card, presets, arming, refetchAll, done, onBack, heade
   if (matchesAction(gate.lock?.action, card.id, card.rev)) {
     return (
       <>
-        {header ? <StepHeader title={card.project ?? "No project"} onBack={onBack} /> : null}
+        {header ? <StepHeader title={projectName(card.project)} onBack={onBack} /> : null}
         <div className="px-4 pt-4">
           <Sent />
         </div>
@@ -117,7 +119,7 @@ export function AskStep({ card, presets, arming, refetchAll, done, onBack, heade
   return (
     <>
       {header ? (
-        <StepHeader title={card.project ?? "No project"} onBack={onBack}>
+        <StepHeader title={projectName(card.project)} onBack={onBack}>
           {presets.length > 0 && !card.deferred ? (
             <DropdownMenu modal={false}>
               <DropdownMenuTrigger asChild>
@@ -217,27 +219,20 @@ export function AskStep({ card, presets, arming, refetchAll, done, onBack, heade
 }
 
 const ProofBody = memo(function ProofBody({ d, proofId, showProject, extra }: { d: Proof; proofId: string; showProject: boolean; extra?: ReactNode }) {
+  const projectName = useProjectName();
   const latest = d.revisions.find((r) => r.rev === d.rev) ?? d.revisions[d.revisions.length - 1];
-  const files = latest?.proof ?? [];
-  const media = files.filter((p) => p.kind === "image" || p.kind === "video");
-  const rest = files.filter((p) => p.kind !== "image" && p.kind !== "video");
+  const proof = latest?.proof ?? [];
+  const media = proof.filter((p) => p.kind === "image" || p.kind === "video");
+  const files = proofFiles(proof);
   const short = latest ? lessText(latest) : null;
   const review = d.state === "review";
-  const restProof =
-    rest.length > 0 ? (
-      <div className="grid gap-3 px-4 pt-3">
-        {rest.map((p) => (
-          <ProofView key={p.id} p={p} />
-        ))}
-      </div>
-    ) : null;
   return (
     <div className="min-h-0 flex-1 overflow-y-auto pb-6">
       <div className="px-4 pt-3">
         <h1 className="m-0 text-base leading-6 font-semibold [overflow-wrap:anywhere]">{d.title}</h1>
         <Meta>
           <StateChip d={d} />
-          {showProject ? <span>{d.project ?? "No project"} ·</span> : null}
+          {showProject ? <span>{projectName(d.project)} ·</span> : null}
           <span>{when(d.updatedAt)}</span>
         </Meta>
         <div data-summary="" className="orch-md mt-2.5 min-w-0 [overflow-wrap:anywhere]">
@@ -251,6 +246,7 @@ const ProofBody = memo(function ProofBody({ d, proofId, showProject, extra }: { 
           ))}
         </div>
       ) : null}
+      <ProofFileList files={files} />
       {short && latest ? (
         <>
           <Blocks blocks={latest.blocks} prs={latest.prs} only={short.visual} />
@@ -258,15 +254,11 @@ const ProofBody = memo(function ProofBody({ d, proofId, showProject, extra }: { 
           {short.parts.includes("details") ? (
             <FoldRow label={short.detailsLabel} data-details="">
               <Blocks blocks={latest.blocks} prs={latest.prs} only={short.rest} />
-              {restProof}
             </FoldRow>
           ) : null}
         </>
       ) : (
-        <>
-          <Blocks blocks={latest?.blocks ?? []} prs={latest?.prs ?? []} />
-          {restProof}
-        </>
+        <Blocks blocks={latest?.blocks ?? []} prs={latest?.prs ?? []} />
       )}
       <History d={d} />
       {review ? null : (
@@ -284,6 +276,7 @@ const ProofBody = memo(function ProofBody({ d, proofId, showProject, extra }: { 
 });
 
 export function ProofStep({ proof, arming, refetchAll, done, onBack, extra, dock, header = true }: { proof: Proof; arming?: Pick<ReturnType<typeof useArming>, "check" | "isArmed">; refetchAll: () => void; done: () => void; onBack?: () => void; extra?: ReactNode; dock?: ReactNode; header?: boolean }) {
+  const projectName = useProjectName();
   const d = useWhole(proof);
   const { track } = useLanded(done, proof.id);
   const [asking, setAsking] = useActionDraft(`review:${proof.id}@${proof.rev}:asking`, false);
@@ -313,7 +306,7 @@ export function ProofStep({ proof, arming, refetchAll, done, onBack, extra, dock
   };
   const approve = () => send(WRITES.approve, { id: proof.id, rev: proof.rev, note: null, next: action || null } satisfies z.input<typeof approveBody>, "approve");
   const sendBack = () => send(WRITES.requestChanges, { id: proof.id, rev: proof.rev, text: text.trim() } satisfies z.input<typeof requestChangesBody>, "changes");
-  const head = header && onBack ? <StepHeader title={proof.project ?? "No project"} onBack={onBack} /> : null;
+  const head = header && onBack ? <StepHeader title={projectName(proof.project)} onBack={onBack} /> : null;
   if (matchesAction(gate.lock?.action, proof.id, proof.rev)) {
     return (
       <>
@@ -408,6 +401,7 @@ export function ProofStep({ proof, arming, refetchAll, done, onBack, extra, dock
 }
 
 export function PhoneStep({ item, presets, refetchAll, onBack, onDone, extra, dock, header = true, fits }: { item: OwnerItem; presets: Preset[]; refetchAll: () => void; onBack?: () => void; onDone?: () => void; extra?: ReactNode; dock?: ReactNode; header?: boolean; fits?: boolean }) {
+  const projectName = useProjectName();
   const fit = fits ?? !!onBack;
   usePaneFits(fit);
   const root = useRef<HTMLDivElement>(null);
@@ -426,12 +420,12 @@ export function PhoneStep({ item, presets, refetchAll, onBack, onDone, extra, do
       <ProofStep proof={item.proof} arming={arming} refetchAll={refetchAll} done={done} onBack={onBack} extra={extra} dock={dock} header={header} />
     ) : item.kind === "action" ? (
       <>
-        {header ? <StepHeader title={item.action.project || "No project"} onBack={onBack} /> : null}
+        {header ? <StepHeader title={projectName(item.action.project || null)} onBack={onBack} /> : null}
         <OwnerActionRow key={`${item.action.id}@${item.action.rev}`} step row={item.action} now={Date.now()} check={arming.check} isArmed={arming.isArmed} refetch={refetchAll} moved={done} />
       </>
     ) : (
       <>
-        {header ? <StepHeader title={item.project ?? "No project"} onBack={onBack} /> : null}
+        {header ? <StepHeader title={projectName(item.project)} onBack={onBack} /> : null}
         <div className="min-h-0 flex-1 overflow-y-auto pb-6">
           <div className="px-4 pt-3">
             <OwnerInteraction prompt={item.prompt} arming={arming} refetchAll={refetchAll} />

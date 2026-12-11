@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { projectDisplayName } from "../app/identity.ts";
 import { plainSummary, sameText } from "../app/less-text.ts";
 
 const src = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
@@ -60,7 +61,9 @@ test("a deliverable on a phone opens closed: title, project, state, a small shot
   assert.doesNotMatch(src("app/scope.tsx"), /<DeliverableCard [^>]*\bclosed\b/);
   const c = fn(d, "CompactCard");
   assert.match(c, /line-clamp-2 text-sm leading-5 font-semibold/, "the title, two lines at most");
-  assert.match(c, /\{d\.project \?\? "No project"\} · <span data-compact-state=\{d\.state\}>/, "the project and its state stay visible (the lead's condition)");
+  assert.match(c, /const projectName = useProjectName\(\);[\s\S]*\{projectName\(d\.project\)\} · <span data-compact-state=\{d\.state\}>/, "the project and its state stay visible (the lead's condition)");
+  assert.equal(projectDisplayName("alpha", { alpha: "Alpha" }), "Alpha");
+  assert.equal(projectDisplayName(null), "No project");
   assert.match(c, /className="size-14 shrink-0 overflow-hidden rounded-md border p-0"/, "the screenshot as a 56 px square beside the title");
   assert.match(c, /line-clamp-2 cursor-pointer text-sm text-muted-foreground/, "the summary in two lines");
   assert.match(c, /<Review d=\{d\} refetchAll=\{refetchAll\} compact \/>/);

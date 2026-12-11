@@ -85,6 +85,29 @@ export const PROJECT_RECORD = "project.json";
  * (`record`, a JSON file) that isn't archived (`archived_at` set). Each shows in Projects with its Start lead button.
  * A folder without a record never shows, so a folder that only feeds memory stays out.
  */
+export function readProjectName(folder: string | undefined, slug: string, record = PROJECT_RECORD): string | null {
+  if (!folder) return null;
+  const candidates = [...new Set([record, PROJECT_RECORD])].filter((f) => /^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/.test(f));
+  for (const file of candidates) {
+    try {
+      const rec = JSON.parse(readFileSync(join(folder, file), "utf8")) as { title?: unknown; name?: unknown } | null;
+      if (rec && typeof rec === "object") {
+        if (typeof rec.title === "string" && rec.title.trim()) return rec.title.trim();
+        if (typeof rec.name === "string" && rec.name.trim()) return rec.name.trim();
+      }
+    } catch {}
+  }
+  try {
+    const md = readFileSync(join(folder, "PROJECT.md"), "utf8");
+    const match = md.match(/^#\s+(.+)$/m);
+    if (match?.[1]) {
+      const stripped = match[1].trim().replace(new RegExp(`\\s*\\(${slug.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)$`, "i"), "").trim();
+      if (stripped) return stripped;
+    }
+  } catch {}
+  return null;
+}
+
 export function liveProjects(root: string, record = PROJECT_RECORD): string[] {
   if (!/^[A-Za-z0-9][A-Za-z0-9._-]*\.json$/.test(record)) return [];
   let names: string[];

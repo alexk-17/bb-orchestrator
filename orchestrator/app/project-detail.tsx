@@ -25,7 +25,9 @@ import { ChevronDown, ChevronRight, Waypoints } from "lucide-react";
 import { useChangeNotice } from "./change-listener.ts";
 import { FlatBlocks } from "./visual-blocks.tsx";
 import { FoldRow } from "./fold-row.tsx";
-import { FoldSection } from "./fold-section.tsx";
+import { FoldSection, foldBarCss } from "./fold-section.tsx";
+import { styleHref } from "./style-href.ts";
+import { cn } from "./ui/utils.ts";
 import { useProjectFold } from "./pr-groups.ts";
 import { useCoarsePointer } from "./phone.ts";
 
@@ -535,7 +537,7 @@ function DetailSection({
 
 // ---------------------------------------------------------------- the page
 
-export function PathwaysPart({ slug, narrow, open: first = false }: { slug: string; narrow?: boolean; open?: boolean }) {
+export function PathwaysPart({ slug, narrow, open: first = false, bar = false }: { slug: string; narrow?: boolean; open?: boolean; bar?: boolean }) {
   const [storedOpen, setStoredOpen] = useProjectFold(slug, "pathways", false);
   const [routeOpen, setRouteOpen] = useState(first);
   const box = useRef<HTMLElement>(null);
@@ -563,6 +565,44 @@ export function PathwaysPart({ slug, narrow, open: first = false }: { slug: stri
           </div>
         )}
       </FoldRow>
+    );
+  if (bar)
+    return (
+      <Collapsible open={open} onOpenChange={onOpenChange} asChild>
+        <section
+          ref={box}
+          data-detail-view="pathways"
+          data-fold-section="pathways"
+          data-fold-open={open ? "true" : "false"}
+          data-fold-bar="true"
+          aria-label="Pathways"
+          className="pe-sec"
+        >
+          <style href={styleHref("orch-fold-bar", foldBarCss)} precedence="default">
+            {foldBarCss}
+          </style>
+          <CollapsibleTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              className={cn("pe-fold-btn pe-fold-bar", narrow && "pe-fold-bar-phone")}
+              data-pathways-toggle={slug}
+              data-fold-toggle="pathways"
+            >
+              <span className="pe-fold-bar-left">
+                {open ? <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
+                <span data-sec-icon="idle" aria-hidden="true">
+                  <Waypoints className="size-3" aria-hidden />
+                </span>
+                <span className="min-w-0 truncate [overflow-wrap:anywhere]">Pathways</span>
+              </span>
+            </Button>
+          </CollapsibleTrigger>
+          <CollapsibleContent className="pe-bar-body" data-phone={narrow ? "true" : undefined}>
+            {open ? <PathwaysSection key={slug} slug={slug} narrow={narrow} /> : null}
+          </CollapsibleContent>
+        </section>
+      </Collapsible>
     );
   return (
     <Collapsible open={open} onOpenChange={onOpenChange} asChild>

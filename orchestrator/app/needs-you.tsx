@@ -11,6 +11,7 @@ import { cardAnswer, WRITES, type Card, type Deliverables, type NeedsYou, type P
 import { Blocks, untickedText } from "./blocks.tsx";
 import { type Picks, picksFor, togglePick } from "./unticked.ts";
 import { QuestionCard, ixKey } from "./question-card.tsx";
+import { useProjectName } from "./identity.ts";
 import { Details, META, MoreBody, OtherBox, Options, WHEN, answerCss } from "./answer-ui.tsx";
 import { cardBlockOrder, sameText } from "./less-text.ts";
 import type { Answers } from "../interactions.ts";
@@ -127,6 +128,7 @@ export type Act = {
 };
 
 export function CardView({ card, list, presets, isArmed, act, mon, monType = null }: { card: Card; list: List; presets: Preset[]; isArmed: boolean; act: Act; mon: Face | null; monType?: string | null }) {
+  const projectName = useProjectName();
   const phone = useTouchPhone();
   const slot = `card:${card.id}@${card.rev}`;
   const [note, setNote] = useActionDraft(slot + ":note", "");
@@ -206,7 +208,7 @@ export function CardView({ card, list, presets, isArmed, act, mon, monType = nul
             <div className={cn("min-w-0 flex-[1_1_12rem]", phone && hasMore && "cursor-pointer")} onClick={phone && hasMore ? (e) => ((e.target as HTMLElement).closest("button, a") ? undefined : setMoreOpen((o) => !o)) : undefined}>
               <h4 className="m-0 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">{card.title}</h4>
               <p className={META}>
-                <span className="max-w-full truncate" title={card.project ?? undefined} style={accentTone(monType) ? { color: ACCENT, fontWeight: 600 } : undefined}>{card.project ?? "no project"}</span>
+                <span className="max-w-full truncate" title={card.project ? projectName(card.project) : undefined} style={accentTone(monType) ? { color: ACCENT, fontWeight: 600 } : undefined}>{card.project ? projectName(card.project) : "no project"}</span>
                 <span aria-hidden data-origin-lead={card.origin === `lead:${card.project}` && card.asker === card.origin ? "" : undefined}>·</span>
                 <span className="orch-mono max-w-full truncate" title={card.origin} data-origin-lead={card.origin === `lead:${card.project}` && card.asker === card.origin ? "" : undefined}>{card.origin}</span>
                 {card.asker !== card.origin ? (
@@ -407,6 +409,7 @@ type Query = { data: NeedsYou | undefined; error: { message: string } | null; re
 export function NeedsYouView({ queue, q, refetchAll, mons, threads, accents }: { queue: OwnerAsk[]; q: Query; refetchAll: () => void; mons: ReadonlyMap<string, Face>; threads: ReadonlyMap<string, string>; accents?: ReadonlyMap<string, string | null> }) {
   useGate();
   const navigate = useBbNavigate();
+  const projectName = useProjectName();
   const phone = useTouchPhone();
   const live = q.data;
   // no reflow under a pressed pointer or while a write holds the page: draw what was drawn last
@@ -505,7 +508,7 @@ export function NeedsYouView({ queue, q, refetchAll, mons, threads, accents }: {
                 <Kind of="open">triaging</Kind>
                 <span className="min-w-0 flex-1">{t.title}</span>
                 <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground">
-                  {t.project ?? "no project"} · <Who address={t.origin} nowrap />
+                  {t.project ? projectName(t.project) : "no project"} · <Who address={t.origin} nowrap />
                 </span>
                 <span className="text-xs text-muted-foreground">due {when(t.dueAt)}</span>
               </Item>

@@ -12,7 +12,7 @@ import { admit, canSend, imageFiles } from "./lead-images.ts";
 import { AttachButton, ImageThumbs, attached, useDrop, withStagedImages, type Attached } from "./image-attach.tsx";
 import { CompactBar, ReplyField, ReplyHint } from "./reply-composer.tsx";
 import { ComposerDock } from "./composer-dock.tsx";
-import { useIdentity } from "./identity.ts";
+import { useIdentity, useProjectName } from "./identity.ts";
 import { Button } from "./ui/button.tsx";
 import { Btn, EmptyState, ReadState, ago, cx } from "./ui.tsx";
 import { useCoarsePointer, useTouchPhone } from "./phone.ts";
@@ -261,6 +261,7 @@ function Head({ p, now, cosTitle }: { p: { author: string; at: number; kind?: st
 }
 
 function AlertRow({ p, now, faces, cosTitle, opened, phone, onOpen }: { p: FeedPost; now: number; faces: ReadonlyMap<string, Face>; cosTitle: string; opened: boolean; phone: boolean; onOpen: () => void }) {
+  const projectName = useProjectName();
   const touch = useTouchPhone();
   const compact = phone || touch;
   const chip = CHIP[p.kind];
@@ -282,7 +283,7 @@ function AlertRow({ p, now, faces, cosTitle, opened, phone, onOpen }: { p: FeedP
         <Head p={p} now={now} cosTitle={cosTitle} />
         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs">
           {chip ? <span className={cx("rounded-full border px-2 py-px", tone)} data-chip="">{chip}</span> : null}
-          {p.project ? <span className="text-muted-foreground">{p.project}</span> : null}
+          {p.project ? <span className="text-muted-foreground">{projectName(p.project)}</span> : null}
         </div>
         {p.title ? (
           <Button type="button" variant="link" className={cx("mt-1 block h-auto w-full p-0 text-left font-semibold whitespace-normal text-foreground [overflow-wrap:anywhere]", compact ? "min-h-11 py-1 text-sm leading-snug" : "text-[15px] leading-snug")} onClick={onOpen} data-open-alert={p.key}>

@@ -78,7 +78,7 @@ import { cn } from "./ui/utils.ts";
 import { ChevronDown, ChevronRight, CircleAlert, Clock, Crosshair, GitPullRequest, Hand, MessageSquare, PackageCheck, Terminal } from "lucide-react";
 import type { Lane } from "./lanes.ts";
 import { ownerOnScreen } from "../core/owner.ts";
-import { useIdentity } from "./identity.ts";
+import { buildProjectNameMap, projectDisplayName, useIdentity } from "./identity.ts";
 import { pinsCss } from "./pins.tsx";
 import { ProjectBook } from "./project-book.tsx";
 import { PathwaysPart } from "./project-detail.tsx";
@@ -590,17 +590,6 @@ export const desktopCss = TONE_VARS + `
   gap: 10px;
   min-width: 0;
 }
-[data-desktop-projects] [data-detail-view="pathways"] {
-  padding-top: 10px;
-  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
-}
-[data-desktop-projects] [data-detail-view="pathways"] [data-pathways-toggle] {
-  font-size: 12px;
-  line-height: 18px;
-  font-weight: 600;
-  color: var(--foreground);
-  padding-inline: 6px;
-}
 `;
 
 export function ProjectAvatar({
@@ -706,6 +695,7 @@ function ProjectCard({
   after: () => void;
 }) {
   const nav = useBbNavigate();
+  const identity = useIdentity();
   const [pinning, setPinning] = useState(false);
   useEffect(() => {
     if (!expanded) setPinning(false);
@@ -765,7 +755,7 @@ function ProjectCard({
             onClick={() => onToggleExpand(project.slug)}
           >
             {expanded ? <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
-            <span>{project.slug}</span>
+            <span>{projectDisplayName(project, identity.projectNames)}</span>
           </Button>
           {personaLabel ? (
             <span className="p-persona-tag" title={personaLabel} style={{ [ACCENT_VAR]: color } as CSSProperties}>
@@ -944,7 +934,7 @@ function ProjectCard({
             onInspectItem={onInspectItem}
             after={after}
           />
-          <PathwaysPart slug={project.slug} narrow={phone} />
+          <PathwaysPart slug={project.slug} narrow={phone} bar />
         </>
       )}
     </Card>
@@ -966,6 +956,7 @@ export function OffClockBar({
   onAction: (action: OffClockAction) => void;
   onOpenCommand?: () => void;
 }) {
+  const offIdentity = useIdentity();
   const heldCount = offClock.filter((p) => p.heldAt != null && p.archivedAt == null).length;
   const archivedCount = offClock.filter((p) => p.archivedAt != null).length;
   const actions = offClockActions(offClock);
@@ -995,11 +986,12 @@ export function OffClockBar({
               type="button"
               variant="outline"
               size="xs"
+              className="h-auto max-w-full shrink py-1 text-start whitespace-normal [overflow-wrap:anywhere]"
               disabled={busy}
               data-off-action={`${a.kind}:${a.slug}`}
               onClick={() => onAction(a)}
             >
-              {a.label} · {a.slug}
+              {a.label} · {projectDisplayName(a.name ?? a.slug, offIdentity.projectNames)}
             </Button>
           ))}
         </div>
@@ -1345,6 +1337,8 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     },
     [syncExpandedRoute],
   );
+  const identity = useIdentity();
+  const nameByProject = useMemo(() => buildProjectNameMap(identity.projectNames, props.projects), [identity.projectNames, props.projects]);
   const leadByProject = new Map<string, string>();
   for (const p of props.projects) {
     const lead = p.lead ? props.roster?.find((a) => a.threadId === p.lead!.threadId) : undefined;
@@ -1391,6 +1385,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     const id = raw?.replace(/^card:/, "");
     if (!id || id === "all") return null;
     if (itemsByAge.some((i) => i.id === id)) return { kind: "item", id };
+    if (props.deliverables?.some((d) => d.id === id && d.state !== "withdrawn")) return { kind: "item", id, deliverable: true };
     if (props.needs?.deferred?.some((c) => c.id === id)) return { kind: "extra", tab: "deferred" };
     if (props.needs?.triaging?.some((c) => c.id === id)) return { kind: "extra", tab: "triaging" };
     return null;
@@ -1420,7 +1415,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     if (!next) return;
     appliedTarget.current = props.target;
     setSheet(next);
-  }, [inTwoPane, props.target, itemsByAge, props.needs]);
+  }, [inTwoPane, props.target, itemsByAge, props.needs, props.deliverables]);
 
   const appliedPicked = useRef<string | null>(!inTwoPane && sheet?.kind === "talk" ? props.picked : null);
   const prevPicked = useRef<string | null>(props.picked);
@@ -1462,9 +1457,10 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     if (props.onSelectAsk) return props.onSelectAsk(id);
     if (!sheet) captureNeedsScroll();
     if (phone) appliedTarget.current = id;
-    setSheet({ kind: "item", id });
+    const inItems = itemsByAge.some((i) => i.id === id);
+    setSheet({ kind: "item", id, ...(inItems ? {} : { deliverable: true }) });
     if (phone) props.onTarget?.(id, "replace");
-  }, [props.onSelectAsk, props.onTarget, phone, sheet, captureNeedsScroll]);
+  }, [props.onSelectAsk, props.onTarget, phone, sheet, captureNeedsScroll, itemsByAge]);
 
   const closeSheet = useCallback(() => {
     appliedPicked.current = null;
@@ -1496,7 +1492,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     [phone, inTwoPane, props],
   );
 
-  const shown = liveSheet(sheet, itemsByAge, props.projects, props.needs);
+  const shown = liveSheet(sheet, itemsByAge, props.projects, props.needs, props.deliverables);
   const lastAsk = useRef<{ id: string; at: number } | null>(null);
   const wasShown = useRef<DockSheet>(null);
   const opener = useRef<HTMLElement | null>(null);
@@ -1694,6 +1690,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
       items={itemsByAge}
       needs={props.needs}
       leadByProject={leadByProject}
+      nameByProject={nameByProject}
       arming={arming}
       now={props.now}
       busy={busy}

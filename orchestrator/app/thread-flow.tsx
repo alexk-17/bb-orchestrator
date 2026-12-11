@@ -53,6 +53,7 @@ export interface FlowThreadNode {
 export interface FlowLeadNode {
   address: string;
   threadId: string;
+  name?: string | null;
   state: FlowState;
   model: string | null;
   outputs: FlowOutputNode[];
@@ -152,13 +153,21 @@ export function buildThreadFlow({
   const threadLanes = liveLanes.filter((l) => l.agent.role === "thread");
   const candidateThreadSet = new Set(threadLanes.map((l) => l.agent.address));
 
+  const taskTitleById = new Map<string, string>();
   const taskTitleByAddr = new Map<string, string>();
   const taskTitleByThread = new Map<string, string>();
+  const taskTitleByPr = new Map<string, string>();
+  const normUrl = (url: string) => url.replace(/\/+$/, "").toLowerCase();
   for (const t of boardTasks ?? []) {
     if (!t.title) continue;
+    if (!taskTitleById.has(t.id)) taskTitleById.set(t.id, t.title);
     for (const th of t.threads) {
       if (!taskTitleByAddr.has(th.address)) taskTitleByAddr.set(th.address, t.title);
       if (!taskTitleByThread.has(th.threadId)) taskTitleByThread.set(th.threadId, t.title);
+    }
+    for (const p of t.prs) {
+      const k = normUrl(p.url);
+      if (!taskTitleByPr.has(k)) taskTitleByPr.set(k, t.title);
     }
   }
   const stepTitleById = new Map<string, string>();
@@ -295,8 +304,17 @@ export function buildThreadFlow({
       if (out.url) claimedPrUrls.add(out.url);
     }
 
-    const stepTitle = a.taskId ? (stepTitleById.get(a.taskId) ?? null) : null;
-    const taskTitle = taskTitleByThread.get(a.threadId) ?? taskTitleByAddr.get(a.address) ?? stepTitle ?? a.scopeTask?.name ?? null;
+    const ws = wsByAddr.get(a.address);
+    const prTaskTitle = outputs.map((o) => (o.url ? taskTitleByPr.get(normUrl(o.url)) : undefined)).find(Boolean) ?? null;
+    const stepTitle = a.taskId ? (taskTitleById.get(a.taskId) ?? stepTitleById.get(a.taskId) ?? null) : null;
+    const taskTitle =
+      ws?.taskTitle ??
+      taskTitleByThread.get(a.threadId) ??
+      taskTitleByAddr.get(a.address) ??
+      stepTitle ??
+      prTaskTitle ??
+      a.scopeTask?.name ??
+      null;
     const candidateTitles = [a.title, taskTitle, humanizeBranch(a.branch)];
     let title = "";
     for (const cand of candidateTitles) {
@@ -315,7 +333,6 @@ export function buildThreadFlow({
       modelLabel(a.model, a.provider ?? histProvider) ??
       (histProvider ? providerWord(histProvider) : null);
 
-    const ws = wsByAddr.get(a.address);
     rawThreads.push({
       address: a.address,
       num,
@@ -399,6 +416,7 @@ export function buildThreadFlow({
     });
   }
 
+  const leadName = leadLane?.agent.persona?.name ?? project.lead?.persona?.name ?? null;
   const leadHistProvider = leadLane ? (histByAddr.get(leadLane.agent.address)?.holders.at(-1)?.provider ?? null) : null;
   const leadModel = leadLane
     ? (leadLane.model ??
@@ -409,6 +427,7 @@ export function buildThreadFlow({
     ? {
         address: leadLane.agent.address,
         threadId: leadLane.agent.threadId,
+        name: leadName,
         state: (leadLane.state === "blocked"
           ? "blocked"
           : leadLane.state === "working"
@@ -423,6 +442,7 @@ export function buildThreadFlow({
       ? {
           address: project.lead.address,
           threadId: project.lead.threadId,
+          name: leadName,
           state: (project.lead.status === "active" ? "running" : project.lead.status === "error" ? "blocked" : "idle") as FlowState,
           model: null,
           outputs: leadOutputs,
@@ -532,7 +552,7 @@ export const threadFlowCss = `
 }
 [data-thread-flow] .tf-row {
   display: grid;
-  grid-template-columns: minmax(0, 1.35fr) 28px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1.45fr) 28px minmax(0, 1fr);
   align-items: center;
   min-width: 0;
 }
@@ -550,7 +570,7 @@ export const threadFlowCss = `
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-content: center;
-  gap: 2px;
+  gap: 3px;
   width: 100%;
   max-width: 100%;
   min-width: 0;
@@ -581,11 +601,35 @@ export const threadFlowCss = `
 }
 [data-thread-flow] .tf-node-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 4px 6px;
   width: 100%;
   min-width: 0;
+}
+[data-thread-flow] .tf-node-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 auto;
+}
+[data-thread-flow] .tf-node-head[data-has-title="true"] {
+  min-width: min(224px, 100%);
+  flex: 1 1 224px;
+}
+[data-thread-flow] .tf-node-title {
+  min-width: 0;
+  flex: 1 1 auto;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--foreground);
 }
 [data-thread-flow] .tf-node-meta {
   display: flex;
@@ -636,9 +680,10 @@ export const threadFlowCss = `
 }
 [data-thread-flow] .tf-out-btn {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: flex-start;
-  gap: 6px;
+  justify-content: space-between;
+  gap: 4px 6px;
   flex-shrink: 1;
   width: 100%;
   max-width: 100%;
@@ -655,6 +700,14 @@ export const threadFlowCss = `
   text-align: start;
   white-space: normal;
   overflow: hidden;
+}
+[data-thread-flow] .tf-out-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: min(64px, 100%);
+  max-width: 100%;
+  flex: 1 1 68px;
 }
 [data-thread-flow] .tf-out-btn[data-tone="merge"] {
   border-color: color-mix(in srgb, var(--tf-merge) 35%, transparent);
@@ -676,34 +729,6 @@ export const threadFlowCss = `
   border-color: color-mix(in srgb, var(--tf-asked) 35%, transparent);
   background: color-mix(in srgb, var(--tf-asked) 10%, var(--background));
 }
-[data-thread-flow] .tf-pill {
-  min-height: 18px;
-  height: auto;
-  max-width: 100%;
-  padding: 1px 6px;
-  font-size: 10.5px;
-  line-height: 14px;
-  font-weight: 500;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  border-color: var(--border);
-  color: var(--muted-foreground);
-}
-[data-thread-flow] .tf-pill[data-tone="ok"] {
-  border-color: color-mix(in srgb, var(--tf-done) 35%, transparent);
-  background: color-mix(in srgb, var(--tf-done) 12%, transparent);
-  color: var(--tf-done);
-}
-[data-thread-flow] .tf-pill[data-tone="warn"] {
-  border-color: color-mix(in oklch, var(--warning-text) 35%, transparent);
-  background: color-mix(in oklch, var(--warning-text) 12%, transparent);
-  color: var(--warning-text);
-}
-[data-thread-flow] .tf-pill[data-tone="bad"] {
-  border-color: color-mix(in oklch, var(--orch-danger) 38%, transparent);
-  background: color-mix(in oklch, var(--orch-danger) 13%, transparent);
-  color: var(--tf-alarm);
-}
 [data-thread-flow] .tf-v-elbow {
   display: none;
 }
@@ -714,7 +739,7 @@ export const threadFlowCss = `
   gap: 6px 10px;
   min-width: 0;
 }
-@container tflow (max-width: 519px) {
+@container tflow (max-width: 579px) {
   [data-thread-flow] .tf-shell {
     display: flex;
     flex-direction: column;
@@ -754,6 +779,9 @@ export const threadFlowCss = `
   min-height: 44px;
   padding: 6px 4px;
 }
+[data-thread-flow][data-phone="true"] .tf-foot-btn {
+  min-height: 44px;
+}
 [data-thread-flow][data-phone="true"] .tf-node[data-state="blocked"] {
   background: color-mix(in oklch, var(--orch-danger) 10%, transparent);
 }
@@ -762,7 +790,8 @@ export const threadFlowCss = `
 }
 @media (pointer: coarse) {
   [data-thread-flow] .tf-node,
-  [data-thread-flow] .tf-out-btn {
+  [data-thread-flow] .tf-out-btn,
+  [data-thread-flow] .tf-foot-btn {
     min-height: 44px;
   }
 }
@@ -819,16 +848,19 @@ function OutputButton({ out }: { out: FlowOutputNode }) {
       data-tone={out.tone}
       onClick={onClick}
     >
-      {icon}
-      <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={out.label}>{out.label}</span>
-      <StatusBadge status={outStatus} className="min-w-0 max-w-[55%] shrink" labelClassName="min-w-0 truncate" title={out.sub}>
+      <span className="tf-out-main">
+        {icon}
+        <span className="min-w-0 flex-1 truncate font-medium text-foreground" title={out.label}>
+          {out.label}
+        </span>
+      </span>
+      <StatusBadge status={outStatus} className="min-w-0 max-w-full shrink" labelClassName="min-w-0 truncate" title={out.sub}>
         {out.sub}
       </StatusBadge>
     </Button>
   );
 }
 
-/** Interactive hand-tuned thread flow diagram: Lead -> Threads (+ dependency edges) -> PRs / Merges / Deliverables. */
 export function ThreadFlow({
   model,
   phone = false,
@@ -852,7 +884,6 @@ export function ThreadFlow({
   const totalRows = visibleThreads.length;
   const rowIndex = new Map(visibleThreads.map((t, i) => [t.address, i] as const));
 
-  // Dependency arcs between visible thread rows
   const depArcs: Array<{ fromIdx: number; toIdx: number; blocked: boolean }> = [];
   for (let i = 0; i < visibleThreads.length; i++) {
     for (const d of visibleThreads[i]!.threadDeps) {
@@ -865,11 +896,12 @@ export function ThreadFlow({
 
   const rowPct = (i: number) => (totalRows <= 1 ? 50 : ((i + 0.5) / totalRows) * 100);
   const anyRowHasOutput = visibleThreads.some((t) => t.outputs.length > 0);
+  const styleText = motionCss + statusBadgeCss + threadFlowCss;
 
   return (
     <div data-thread-flow="" data-phone={phone ? "true" : undefined} className="min-w-0">
-      <style href={styleHref("orch-thread-flow", motionCss + statusBadgeCss + threadFlowCss)} precedence="default">
-        {motionCss + statusBadgeCss + threadFlowCss}
+      <style href={styleHref("orch-thread-flow", styleText)} precedence="default">
+        {styleText}
       </style>
 
       {totalRows === 0 ? (
@@ -884,13 +916,17 @@ export function ThreadFlow({
               onClick={() => nav.toThread(model.lead!.threadId)}
             >
               <span className="tf-node-top">
-                <span className="tf-dot" data-state={model.lead.state} data-live={liveDots.has("lead") ? "" : undefined} aria-hidden />
-                <span className="text-xs font-semibold text-foreground">Lead</span>
+                <span className="tf-node-head">
+                  <span className="tf-dot" data-state={model.lead.state} data-live={liveDots.has("lead") ? "" : undefined} aria-hidden />
+                  <span className="text-xs font-semibold text-foreground">Lead</span>
+                </span>
                 <StatusBadge status={statusForFlowState(model.lead.state)}>
                   {STATE_LABEL[model.lead.state]}
                 </StatusBadge>
                 {model.lead.model ? (
-                  <span className="tf-model" data-flow-model={model.lead.model}>{model.lead.model}</span>
+                  <span className="tf-model" data-flow-model={model.lead.model}>
+                    {model.lead.model}
+                  </span>
                 ) : null}
               </span>
             </Button>
@@ -910,15 +946,19 @@ export function ThreadFlow({
                 onClick={() => nav.toThread(model.lead!.threadId)}
               >
                 <span className="tf-node-top">
-                  <span className="tf-dot" data-state={model.lead.state} data-live={liveDots.has("lead") ? "" : undefined} aria-hidden />
-                  <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">Lead</span>
+                  <span className="tf-node-head">
+                    <span className="tf-dot" data-state={model.lead.state} data-live={liveDots.has("lead") ? "" : undefined} aria-hidden />
+                    <span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">Lead</span>
+                  </span>
                 </span>
                 <span className="tf-node-meta">
                   <StatusBadge status={statusForFlowState(model.lead.state)}>
                     {STATE_LABEL[model.lead.state]}
                   </StatusBadge>
                   {model.lead.model ? (
-                    <span className="tf-model" data-flow-model={model.lead.model}>{model.lead.model}</span>
+                    <span className="tf-model" data-flow-model={model.lead.model}>
+                      {model.lead.model}
+                    </span>
                   ) : null}
                 </span>
               </Button>
@@ -995,13 +1035,15 @@ export function ThreadFlow({
                       onClick={() => nav.toThread(t.threadId)}
                     >
                       <span className="tf-node-top">
-                        <span className="tf-dot" data-state={t.state} data-live={liveDots.has(t.address) ? "" : undefined} aria-hidden />
-                        <span className="orch-mono shrink-0 text-xs font-semibold text-foreground">{t.num}</span>
-                        {t.title ? (
-                          <span className="min-w-0 flex-1 truncate text-xs font-medium text-foreground">{t.title}</span>
-                        ) : (
-                          <span className="flex-1" />
-                        )}
+                        <span className="tf-node-head" data-has-title={t.title ? "true" : undefined}>
+                          <span className="tf-dot" data-state={t.state} data-live={liveDots.has(t.address) ? "" : undefined} aria-hidden />
+                          <span className="orch-mono shrink-0 text-xs font-semibold text-foreground">{t.num}</span>
+                          {t.title ? (
+                            <span className="tf-node-title" title={t.title}>
+                              {t.title}
+                            </span>
+                          ) : null}
+                        </span>
                         <StatusBadge status={statusForFlowState(t.state)} className="shrink-0">
                           {STATE_LABEL[t.state]}
                         </StatusBadge>
@@ -1018,14 +1060,20 @@ export function ThreadFlow({
                             </StatusBadge>
                           ) : null}
                           {t.model ? (
-                            <span className="tf-model" data-flow-model={t.model}>{t.model}</span>
+                            <span className="tf-model" data-flow-model={t.model}>
+                              {t.model}
+                            </span>
                           ) : null}
                           {t.waitLabel ? (
                             <span
                               className="inline-flex items-center gap-1 font-medium"
                               style={{ color: t.state === "blocked" ? "var(--tf-alarm)" : "var(--warning-text)" } as CSSProperties}
                             >
-                              {t.state === "blocked" ? <CircleAlert className="size-3 shrink-0" aria-hidden /> : <Clock className="size-3 shrink-0" aria-hidden />}
+                              {t.state === "blocked" ? (
+                                <CircleAlert className="size-3 shrink-0" aria-hidden />
+                              ) : (
+                                <Clock className="size-3 shrink-0" aria-hidden />
+                              )}
                               <span className="[overflow-wrap:anywhere]">{t.waitLabel}</span>
                             </span>
                           ) : null}
@@ -1086,7 +1134,7 @@ export function ThreadFlow({
               type="button"
               variant="ghost"
               size="sm"
-              className="min-h-7 h-auto max-w-full self-start py-1 text-muted-foreground whitespace-normal [@media(pointer:coarse)]:min-h-11"
+              className="tf-foot-btn min-h-7 h-auto max-w-full self-start py-1 text-muted-foreground whitespace-normal"
               data-flow-more-outputs=""
               onClick={() => setShowAllOutputs((v) => !v)}
             >
@@ -1103,7 +1151,7 @@ export function ThreadFlow({
               type="button"
               variant="ghost"
               size="sm"
-              className="min-h-7 h-auto max-w-full py-1 text-muted-foreground whitespace-normal"
+              className="tf-foot-btn min-h-7 h-auto max-w-full py-1 text-muted-foreground whitespace-normal"
               data-flow-more=""
               onClick={() => setShowAll((v) => !v)}
             >
@@ -1115,7 +1163,7 @@ export function ThreadFlow({
               type="button"
               variant="ghost"
               size="sm"
-              className="min-h-7 h-auto max-w-full py-1 text-muted-foreground whitespace-normal"
+              className="tf-foot-btn min-h-7 h-auto max-w-full py-1 text-muted-foreground whitespace-normal"
               aria-expanded={showResolved}
               data-flow-resolved-toggle=""
               onClick={() => setShowResolved((v) => !v)}
@@ -1135,7 +1183,7 @@ export function ThreadFlow({
               type="button"
               variant="outline"
               size="sm"
-              className="min-h-7 h-auto max-w-full py-1 text-muted-foreground whitespace-normal"
+              className="tf-foot-btn min-h-7 h-auto max-w-full py-1 text-muted-foreground whitespace-normal"
               disabled={!r.threadId}
               data-flow-resolved-node={r.address}
               onClick={() => r.threadId && nav.toThread(r.threadId)}

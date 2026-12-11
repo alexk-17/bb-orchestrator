@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { defaultSectionOpen, useProjectFold } from "./pr-groups.ts";
 import type { StatusKey } from "./status-badge.tsx";
+import { styleHref } from "./style-href.ts";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
@@ -20,11 +21,79 @@ export interface FoldSectionProps {
   defaultOpen?: boolean;
   forceOpen?: boolean;
   phone?: boolean;
+  bar?: boolean;
   variant?: "expand" | "detail";
   className?: string;
   children: ReactNode | (() => ReactNode);
   [data: `data-${string}`]: string | undefined;
 }
+
+export const foldBarCss = `
+[data-fold-bar="true"] {
+  gap: 0;
+}
+[data-fold-bar="true"] .pe-fold-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 10px;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 34px;
+  height: auto;
+  padding: 6px 10px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+  background: color-mix(in srgb, var(--foreground) 4.5%, var(--background));
+  font-size: 12.5px;
+  line-height: 18px;
+  font-weight: 600;
+  color: var(--foreground);
+  text-align: start;
+  white-space: normal;
+}
+[data-fold-bar="true"] .pe-fold-bar:hover {
+  background: color-mix(in srgb, var(--foreground) 8%, var(--background));
+  color: var(--foreground);
+}
+[data-fold-bar="true"] .pe-fold-bar-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+[data-fold-bar="true"] .pe-fold-bar-phone {
+  min-height: 44px;
+  padding: 8px 8px;
+}
+[data-fold-bar="true"] .pe-bar-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  margin-left: 11px;
+  padding-left: 10px;
+  padding-top: 8px;
+  padding-bottom: 2px;
+  border-left: 2px solid var(--border);
+}
+[data-fold-bar="true"] .pe-bar-body[data-phone="true"] {
+  margin-left: 8px;
+  padding-left: 8px;
+}
+[data-fold-bar="true"] .pe-bar-body[hidden],
+[data-fold-bar="true"] .pe-bar-body[data-state="closed"] {
+  display: none;
+}
+@media (pointer: coarse) {
+  [data-fold-bar="true"] .pe-fold-bar {
+    min-height: 44px;
+  }
+}
+`;
 
 export function FoldSection({
   projectSlug,
@@ -39,6 +108,7 @@ export function FoldSection({
   defaultOpen,
   forceOpen = false,
   phone = false,
+  bar = false,
   variant = "expand",
   className,
   children,
@@ -105,20 +175,30 @@ export function FoldSection({
         className={cn("pe-sec", className)}
         data-fold-section={sectionId}
         data-fold-open={open ? "true" : "false"}
+        data-fold-bar={bar ? "true" : undefined}
         data-quiet={quiet ? "true" : undefined}
         {...data}
       >
+        {bar ? (
+          <style href={styleHref("orch-fold-bar", foldBarCss)} precedence="default">
+            {foldBarCss}
+          </style>
+        ) : null}
         <CollapsibleTrigger asChild>
           <Button
             type="button"
             variant="ghost"
-            className={cn(
-              "pe-fold-btn h-auto w-full max-w-full min-w-0 shrink flex-wrap items-center justify-between gap-x-2 gap-y-1 text-left whitespace-normal",
-              phone ? "min-h-11 rounded-none px-1 py-2" : "min-h-7 rounded-md px-1.5 py-1 [@media(pointer:coarse)]:min-h-11",
-            )}
+            className={
+              bar
+                ? cn("pe-fold-btn pe-fold-bar", phone && "pe-fold-bar-phone")
+                : cn(
+                    "pe-fold-btn h-auto w-full max-w-full min-w-0 shrink flex-wrap items-center justify-between gap-x-2 gap-y-1 text-left whitespace-normal",
+                    phone ? "min-h-11 rounded-none px-1 py-2" : "min-h-7 rounded-md px-1.5 py-1 [@media(pointer:coarse)]:min-h-11",
+                  )
+            }
             data-fold-toggle={sectionId}
           >
-            <span className="flex min-w-0 flex-1 items-center gap-1.5">
+            <span className={bar ? "pe-fold-bar-left" : "flex min-w-0 flex-1 items-center gap-1.5"}>
               {open ? <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
               {icon ? (
                 <span data-sec-icon={iconStatus} aria-hidden="true">
@@ -143,7 +223,12 @@ export function FoldSection({
             ) : null}
           </Button>
         </CollapsibleTrigger>
-        <CollapsibleContent className="flex min-w-0 flex-col gap-1.5">{content}</CollapsibleContent>
+        <CollapsibleContent
+          className={bar ? "pe-bar-body" : "flex min-w-0 flex-col gap-1.5"}
+          data-phone={bar && phone ? "true" : undefined}
+        >
+          {content}
+        </CollapsibleContent>
       </section>
     </Collapsible>
   );

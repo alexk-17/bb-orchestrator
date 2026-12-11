@@ -107,7 +107,7 @@ import { autoUnderLead, type BbNotify } from "./core/notify-level.ts";
 import { readThreadPrs } from "./core/pr-links.ts";
 import { AlarmState, describe as describeAlarm, sample, type Snapshot, type Thresholds } from "./core/host.ts";
 import {
-  LIMIT_DEFAULT, LIMIT_MAX, LINES_DEFAULT, LINES_MAX, liveProjects, loadMemory, mapArgv, configEnvName, PROJECT_RECORD, mapOutcome, memoryConfigPath, memoryProjects,
+  LIMIT_DEFAULT, LIMIT_MAX, LINES_DEFAULT, LINES_MAX, liveProjects, loadMemory, mapArgv, configEnvName, PROJECT_RECORD, mapOutcome, memoryConfigPath, memoryProjects, readProjectName,
   memorySetup, type MemoryLocal, pageArgv, QUERY_MAX, REF_MAX, searchArgv, SLUG, TOOL_PAGE, TOOL_SEARCH, toolResult,
 } from "./core/memory.ts";
 import { formAt, tokensForLevel } from "./mons.ts";
@@ -324,6 +324,8 @@ export default async function plugin(bb: BbPluginApi) {
   const stateDir = () => cfg.stateDir.trim() || join(dataDir, "state");
   const projectsDir = () => memoryConfigPath(cfg.projectsDir) ?? join(dataDir, "projects");
   const projectRecord = () => cfg.projectRecord.trim() || PROJECT_RECORD;
+  const projectDisplayName = (slug: string): string | null =>
+    readProjectName(projectFolder({ projectsDir: projectsDir(), memoryFolder: (s) => memoryProjectsNow.get(s) }, slug), slug, projectRecord());
   const loadedAt = Date.now();
   const ran: Record<string, number> = {};
   const mark = (job: string) => void (ran[job] = Date.now());
@@ -1510,7 +1512,7 @@ export default async function plugin(bb: BbPluginApi) {
       engine.setEnvironment(t.id, t.environmentId ?? null);
       await bb.sdk.threads.updatePluginMetadata({ threadId: t.id, set: { address: a.address, role: a.role } });
       void placeSections();
-      if (fresh) engine.startedNotice(a, c.by, `Thread ${t.id} (${a.mon ? `${a.mon}, ` : ""}${c.model} ${c.reasoning}) in ${c.folder}.`, t.id);
+      if (fresh) engine.startedNotice(a, c.by, `Thread ${t.id} (${a.mon ? `${a.mon}, ` : ""}${c.model}${c.reasoning ? ` ${c.reasoning}` : ""}) in ${c.folder}.`, t.id);
       return `Started ${a.address} (${t.id}).`;
     },
     cli: async (it, t) => {
@@ -3224,6 +3226,11 @@ export default async function plugin(bb: BbPluginApi) {
       };
     },
     async config() {
+      const projectNames: Record<string, string> = {};
+      for (const p of engine.projects()) {
+        const name = projectDisplayName(p.slug);
+        if (name) projectNames[p.slug] = name;
+      }
       return {
         ownerName: cfg.ownerName.trim(),
         cosTitle: cosTitleOf(cfg.cosTitle),
@@ -3235,6 +3242,7 @@ export default async function plugin(bb: BbPluginApi) {
         contentWidth: contentWidth(cfg.contentWidth),
         shown: shownUntilUsed({ boards: multiplayer.store.boards().length, queueSetUp: queueSetUp(reviewQueue.store.get(), cfg.reviewQueueDryRun !== false), gameboy: cfg.showGameBoy === true, cloud: cfg.showCloud === true }),
         reviewQueueDryRun: cfg.reviewQueueDryRun !== false,
+        projectNames,
       };
     },
     async needsYouCount() {
@@ -3299,6 +3307,7 @@ export default async function plugin(bb: BbPluginApi) {
         const status = statuses.get(p.slug) ?? null;
         return {
           slug: p.slug,
+          name: projectDisplayName(p.slug),
           priority: p.priority,
           heldAt: p.heldAt,
           archivedAt: p.archivedAt,
@@ -4049,18 +4058,23 @@ export default async function plugin(bb: BbPluginApi) {
   }
 
   async function spawnStarted(p: { role: Role; project: string | null; projectId: string; hostId: string; folder: string; prompt: string; title: string; provider: string; model: string; reasoning: string; by: StartedBy }): Promise<Agent> {
-    const selection = await spawnSelection(bb.sdk.providers, { hostId: p.hostId, projectId: p.projectId }, p, { defaults: p.role === "thread" ? undefined : START_DEFAULTS[p.role], warn: (m) => bb.log.warn(m) });
+    const roleProfile = p.role === "cos" ? engine.profileForJob("cos") : null;
+    const selection = roleProfile
+      ? await profileSelection(bb.sdk.providers, { hostId: p.hostId, projectId: p.projectId }, roleProfile, {}, { warn: (m) => bb.log.warn(m) })
+      : await spawnSelection(bb.sdk.providers, { hostId: p.hostId, projectId: p.projectId }, p, { defaults: p.role === "thread" ? undefined : START_DEFAULTS[p.role], warn: (m) => bb.log.warn(m) });
+    const model = roleProfile ? (selection.model ?? roleProfile.model) : p.model;
+    const reasoning = roleProfile ? (selection.reasoningLevel ?? "") : p.reasoning;
     const body = {
       projectId: p.projectId,
       environment: { type: "host", hostId: p.hostId, workspace: { type: "unmanaged", path: p.folder } },
       prompt: p.prompt,
       title: p.title,
       ...selection,
-      pluginMetadata: { role: p.role, project: p.project },
+      pluginMetadata: { role: p.role, project: p.project, ...spawnProfileMetadata({ profile: roleProfile, job: roleProfile ? p.role : null }) },
     } as SpawnArgs;
     if (await keyedCore) {
       const address = addressFor(p.role, p.role === "lead" ? p.project : null);
-      const it = engine.intentBegin({ key: intentKey(address), kind: "start", body, address, slot: null, lead: p.by === "cos" ? "cos" : null, context: { role: p.role, project: p.project, projectId: p.projectId, by: p.by, model: p.model, reasoning: p.reasoning, folder: p.folder } });
+      const it = engine.intentBegin({ key: intentKey(address), kind: "start", body, address, slot: null, lead: p.by === "cos" ? "cos" : null, context: { role: p.role, project: p.project, projectId: p.projectId, by: p.by, model, reasoning, folder: p.folder } });
       const r = await intents.run(it.key, true);
       if (r.state === "done") return engine.agentByThread(engine.intent(it.key)!.threadId!)!;
       throw new EngineError("bad_state", r.state === "pending" ? `${address}'s start is pending: bb hasn't confirmed it yet. It is retried on its own, and the CoS gets a message when it settles; don't start it again.` : r.note);
@@ -4072,7 +4086,7 @@ export default async function plugin(bb: BbPluginApi) {
       engine.setEnvironment(t.id, (t as unknown as ThreadInfo).environmentId ?? null);
       await bb.sdk.threads.updatePluginMetadata({ threadId: t.id, set: { address: a.address, role: a.role } });
       void placeSections();
-      engine.startedNotice(a, p.by, `Thread ${t.id} (${a.mon ? `${a.mon}, ` : ""}${p.model} ${p.reasoning}) in ${p.folder}.`, t.id);
+      engine.startedNotice(a, p.by, `Thread ${t.id} (${a.mon ? `${a.mon}, ` : ""}${model}${reasoning ? ` ${reasoning}` : ""}) in ${p.folder}.`, t.id);
       return a;
     } catch (e) {
       throw new EngineError("bad_state", `thread ${t.id} started but didn't register: ${errText(e)}. Give it its role with: bb orchestrator role set ${t.id} ${p.role}${p.project ? ` ${p.project}` : ""}`);
@@ -4340,7 +4354,7 @@ export default async function plugin(bb: BbPluginApi) {
     owner: ownerWords(cfg.ownerName).name,
     bbProject: bbProjectFor,
     spawn: ({ slug, projectId, hostId, folder, prompt }) =>
-      spawnStarted({ role: "lead", project: slug, projectId, hostId, folder, prompt, title: `Lead · ${projectTitle(slug)}`, provider: cfg.leadProvider, model: cfg.leadModel, reasoning: cfg.leadReasoning, by }),
+      spawnStarted({ role: "lead", project: slug, projectId, hostId, folder, prompt, title: `Lead · ${projectDisplayName(slug) ?? projectTitle(slug)}`, provider: cfg.leadProvider, model: cfg.leadModel, reasoning: cfg.leadReasoning, by }),
   });
 
   startRoute(WRITES.startLead, startLeadBody, async ({ slug }) => {
@@ -4500,8 +4514,11 @@ export default async function plugin(bb: BbPluginApi) {
     const owner = ownerWords(cfg.ownerName).name;
     const brief = old.role === "lead" ? leadBrief(leadStart("person"), old.project!, old.address, intro).prompt : loadBrief(BRIEF_DIR, "cos", { pokemon: intro, folder, owner });
     const configured = old.role === "lead" ? { provider: cfg.leadProvider, model: cfg.leadModel, reasoning: cfg.leadReasoning } : { provider: cfg.cosProvider, model: cfg.cosModel, reasoning: cfg.cosReasoning };
-    const ran = await bb.sdk.threads.defaultExecutionOptions({ threadId: old.threadId }).catch((e: unknown) => (bb.log.warn(`move: ${old.address}'s model unread: ${errText(e)}`), null));
-    let conf = moveSelection(th.providerId, ran, configured);
+    const roleProfile = old.role === "cos" ? engine.profileForJob("cos") : null;
+    const ran = roleProfile ? null : await bb.sdk.threads.defaultExecutionOptions({ threadId: old.threadId }).catch((e: unknown) => (bb.log.warn(`move: ${old.address}'s model unread: ${errText(e)}`), null));
+    let conf = roleProfile
+      ? { provider: roleProfile.provider, model: roleProfile.model, reasoning: roleProfile.reasoning ?? "", carried: false }
+      : moveSelection(th.providerId, ran, configured);
     const first = movePrompt(brief, handoff);
     const rec = engine.moveBegin(old.threadId, first);
     let spawned: { id: string; environmentId?: string | null } | null = null;
@@ -4510,18 +4527,20 @@ export default async function plugin(bb: BbPluginApi) {
     if (newId) {
       const successor = (await threadInfo(newId)) as ThreadInfo & { providerId?: string };
       const options = await bb.sdk.threads.defaultExecutionOptions({ threadId: newId }).catch(() => null);
-      conf = moveSelection(successor.providerId, options, successor.providerId === configured.provider ? configured : conf);
+      conf = moveSelection(successor.providerId, options, roleProfile ? conf : (successor.providerId === configured.provider ? configured : conf));
     } else {
-      const selection = await successorSelection(bb.sdk, { hostId: env.hostId, projectId: th.projectId }, conf, configured, { defaults: START_DEFAULTS[old.role as "lead" | "cos"], warn: (m) => bb.log.warn(m), dropUnlistedReasoning: conf.carried });
+      const selection = roleProfile
+        ? await profileSelection(bb.sdk.providers, { hostId: env.hostId, projectId: th.projectId }, roleProfile, {}, { warn: (m) => bb.log.warn(m) })
+        : await successorSelection(bb.sdk, { hostId: env.hostId, projectId: th.projectId }, conf, configured, { defaults: START_DEFAULTS[old.role as "lead" | "cos"], warn: (m) => bb.log.warn(m), dropUnlistedReasoning: conf.carried });
       conf = { provider: selection.providerId, model: selection.model ?? "", reasoning: selection.reasoningLevel ?? "" };
       const body = {
         projectId: th.projectId,
         environment: { type: "host", hostId: env.hostId, workspace: { type: "unmanaged", path: folder } },
         prompt: first,
-        title: th.title ?? (old.role === "lead" ? `Lead · ${projectTitle(old.project!)}` : cosTitleOf(cfg.cosTitle)),
+        title: th.title ?? (old.role === "lead" ? `Lead · ${projectDisplayName(old.project!) ?? projectTitle(old.project!)}` : cosTitleOf(cfg.cosTitle)),
         ...selection,
         ...(th.parentThreadId ? { parentThreadId: th.parentThreadId, ...(th.parentNotifications ? { parentNotifications: th.parentNotifications } : {}) } : {}),
-        pluginMetadata: { role: old.role, project: old.project, successorOf: old.threadId },
+        pluginMetadata: { role: old.role, project: old.project, successorOf: old.threadId, ...spawnProfileMetadata({ profile: roleProfile, job: roleProfile ? old.role : null }) },
       } as SpawnArgs;
       if (keyed) {
         const it = engine.intentBegin({ key: intentKey(old.address), kind: "move", body, address: old.address, slot: null, lead: null, context: { from: old.threadId } });

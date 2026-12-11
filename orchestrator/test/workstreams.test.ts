@@ -844,9 +844,33 @@ test("groupWorkstreams counts every row in the group header and labels lead rows
   const scope = groups.find((g) => g.key === "scope:st-1")!;
 
   assert.equal(mixed.items.length, 2);
-  assert.equal(mixed.meta, "1 thread · lead");
+  assert.equal(mixed.meta, "1 thread · 1 lead PR");
   assert.equal(leadOnly.items.length, 2);
-  assert.equal(leadOnly.meta, "2 lead");
+  assert.equal(leadOnly.meta, "2 lead PRs");
   assert.equal(scope.items.length, 1);
   assert.equal(scope.meta, "scope");
+});
+
+test("No task group labels lead PR counts explicitly (e.g. '7 lead PRs')", () => {
+  const prs = Array.from({ length: 7 }, (_, i) => ({
+    number: 901 + i,
+    url: testPrUrl(901 + i),
+    state: i < 3 ? "open" : "draft",
+    checks: i < 3 ? "failing" : "pending",
+    review: i < 3 ? "review_required" : "none",
+    attention: i < 3 ? "checks_failed" : "none",
+    seenAt: NOW - (i + 1) * HOUR,
+  }));
+  const project = makeProject({ prs });
+  const ws = deriveWorkstreams({ project, lanes: [], boardTasks: [], now: NOW });
+  const groups = groupWorkstreams(ws);
+  const noTask = groups.find((g) => g.key === "no-task")!;
+  assert.equal(noTask.title, "No task");
+  assert.equal(noTask.meta, "7 lead PRs");
+
+  const singleProject = makeProject({
+    prs: [prs[0]!],
+  });
+  const singleGroups = groupWorkstreams(deriveWorkstreams({ project: singleProject, lanes: [], boardTasks: [], now: NOW }));
+  assert.equal(singleGroups.find((g) => g.key === "no-task")?.meta, "1 lead PR");
 });

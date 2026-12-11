@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { ChevronDown, ChevronRight, GitBranch, Layers, RotateCcw } from "lucide-react";
 import {
@@ -10,6 +10,7 @@ import {
   type WorkstreamGroup,
   type WorkstreamStage,
 } from "../core/workstreams.ts";
+import { FoldSection } from "./fold-section.tsx";
 import type { ScopeChild } from "./kit.ts";
 import { motionCss, pickLiveWorkstreamIds, useStageSwapMotion, useWorkstreamRowsMotion } from "./motion.ts";
 import { openInBb } from "./open-proof.ts";
@@ -17,7 +18,6 @@ import { KIND_TONES, css } from "./palette.ts";
 import { useProjectFold } from "./pr-groups.ts";
 import { StatusBadge, statusBadgeCss, statusForCondition, statusForStage } from "./status-badge.tsx";
 import { styleHref } from "./style-href.ts";
-import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
 import { cn } from "./ui/utils.ts";
@@ -158,7 +158,7 @@ export const workstreamCss = `
   overflow-wrap: anywhere;
 }
 [data-ws-list][data-ws-grouped="true"] {
-  gap: 10px;
+  gap: 6px;
 }
 [data-ws-list] .ws-grp-box {
   display: flex;
@@ -170,17 +170,17 @@ export const workstreamCss = `
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 4px 10px;
+  gap: 4px 8px;
   width: 100%;
   max-width: 100%;
   min-width: 0;
-  min-height: 34px;
+  min-height: 28px;
   height: auto;
-  padding: 6px 10px;
-  border-radius: 7px;
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
-  background: color-mix(in srgb, var(--foreground) 4.5%, var(--background));
-  font-size: 12.5px;
+  padding: 4px 6px;
+  border-radius: 6px;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
   line-height: 18px;
   font-weight: 600;
   color: var(--foreground);
@@ -188,7 +188,7 @@ export const workstreamCss = `
   white-space: normal;
 }
 [data-ws-list] .ws-grp:hover {
-  background: color-mix(in srgb, var(--foreground) 8%, var(--background));
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
   color: var(--foreground);
 }
 [data-ws-list] .ws-grp-left {
@@ -274,6 +274,63 @@ export const workstreamCss = `
 [data-ws-list] .ws-grp-body[data-state="closed"] {
   display: none;
 }
+[data-ws-list] .ws-grp-body[data-ws-graph="true"] {
+  margin-left: 0;
+  padding-left: 0;
+  padding-top: 2px;
+  padding-bottom: 2px;
+  gap: 0;
+  border-left: 0;
+  --ws-rail: color-mix(in srgb, var(--muted-foreground) 42%, transparent);
+}
+[data-ws-list] .ws-graph-item {
+  position: relative;
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  --ws-node: var(--sb-idle);
+}
+[data-ws-list] .ws-graph-item[data-ws-graph-item="scoping"] { --ws-node: var(--sb-scoping); }
+[data-ws-list] .ws-graph-item[data-ws-graph-item="planning"] { --ws-node: var(--sb-planning); }
+[data-ws-list] .ws-graph-item[data-ws-graph-item="building"] { --ws-node: var(--sb-building); }
+[data-ws-list] .ws-graph-item[data-ws-graph-item="in review"] { --ws-node: var(--sb-in-review); }
+[data-ws-list] .ws-graph-item[data-ws-graph-item="shipping"] { --ws-node: var(--sb-shipping); }
+[data-ws-list] .ws-graph-rail {
+  position: relative;
+  flex: none;
+  width: 24px;
+}
+[data-ws-list] .ws-graph-svg {
+  display: block;
+  width: 24px;
+  height: 28px;
+  position: relative;
+  z-index: 1;
+}
+[data-ws-list] .ws-graph-line {
+  fill: none;
+  stroke: var(--ws-rail);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+}
+[data-ws-list] .ws-graph-dot {
+  fill: var(--ws-node);
+  stroke: var(--background);
+  stroke-width: 1.5;
+}
+[data-ws-list] .ws-graph-tail {
+  position: absolute;
+  left: 11.25px;
+  top: 14px;
+  bottom: 0;
+  width: 1.5px;
+  background: var(--ws-rail);
+}
+[data-ws-list] .ws-graph-item > .ws-row {
+  flex: 1 1 0;
+  width: auto;
+  min-width: 0;
+}
 [data-ws-list] .ws-meta-inline {
   display: contents;
 }
@@ -337,11 +394,15 @@ export const workstreamCss = `
     justify-self: start;
   }
   [data-ws-list] .ws-grp {
-    padding: 8px 8px;
+    padding: 6px 4px;
   }
   [data-ws-list] .ws-grp-body {
     margin-left: 8px;
     padding-left: 8px;
+  }
+  [data-ws-list] .ws-grp-body[data-ws-graph="true"] {
+    margin-left: 0;
+    padding-left: 0;
   }
   [data-ws-list] .ws-cond-pair {
     justify-content: flex-start;
@@ -603,51 +664,58 @@ export function WorkstreamRowList({
   );
 }
 
-function WorkstreamGroupCard({
-  slug,
-  group,
-  liveSet,
-  phone,
-  onOpen,
-  hasInspect,
-  hasScope,
-}: {
+export interface NestedGroupProps {
   slug: string;
-  group: WorkstreamGroup;
-  liveSet: ReadonlySet<string>;
-  phone: boolean;
-  onOpen: (w: Workstream, el: HTMLElement) => void;
-  hasInspect: boolean;
-  hasScope: boolean;
-}) {
-  const [open, setOpen] = useProjectFold(slug, `ws:${group.key}`, true);
-  const stageCounts = useMemo(() => summarizeStages(group.items), [group.items]);
+  foldId: string;
+  defaultOpen?: boolean;
+  title: ReactNode;
+  icon?: ReactNode;
+  leading?: ReactNode;
+  afterTitle?: ReactNode;
+  stageCounts?: readonly { stage: WorkstreamStage; count: number }[];
+  meta?: ReactNode;
+  graph?: boolean;
+  boxAttrs?: Record<`data-${string}`, string | undefined>;
+  toggleAttrs?: Record<`data-${string}`, string | undefined>;
+  children: ReactNode | (() => ReactNode);
+}
+
+export function NestedGroup({
+  slug,
+  foldId,
+  defaultOpen = true,
+  title,
+  icon,
+  leading,
+  afterTitle,
+  stageCounts = [],
+  meta,
+  graph = false,
+  boxAttrs,
+  toggleAttrs,
+  children,
+}: NestedGroupProps) {
+  const [open, setOpen] = useProjectFold(slug, foldId, defaultOpen);
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} asChild>
-      <div
-        className="ws-grp-box"
-        data-ws-group={group.title}
-        data-ws-group-key={group.key}
-        data-ws-group-open={open ? "true" : "false"}
-      >
+      <div className="ws-grp-box" {...boxAttrs} data-ws-group-open={open ? "true" : "false"}>
         <CollapsibleTrigger asChild>
-          <Button
-            type="button"
-            variant="ghost"
-            className="ws-grp"
-            data-ws-group-toggle={group.key}
-          >
+          <Button type="button" variant="ghost" className="ws-grp" {...toggleAttrs}>
             <span className="ws-grp-left">
               {open ? (
                 <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
               ) : (
                 <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
               )}
-              <span className="ws-grp-icon" aria-hidden="true">
-                <GitBranch className="size-3" aria-hidden />
-              </span>
-              <span className="ws-grp-name">{group.title}</span>
+              {icon ? (
+                <span className="ws-grp-icon" aria-hidden="true">
+                  {icon}
+                </span>
+              ) : null}
+              {leading}
+              <span className="ws-grp-name">{title}</span>
+              {afterTitle}
             </span>
             <span className="ws-grp-right">
               {stageCounts.length > 0 ? (
@@ -666,29 +734,84 @@ function WorkstreamGroupCard({
                   ))}
                 </span>
               ) : null}
-              <span className="ws-grp-meta" data-ws-group-meta="">
-                {group.meta}
-              </span>
+              {meta ? (
+                <span className="ws-grp-meta" data-ws-group-meta="">
+                  {meta}
+                </span>
+              ) : null}
             </span>
           </Button>
         </CollapsibleTrigger>
-        <CollapsibleContent className="ws-grp-body">
-          {open
-            ? group.items.map((w) => (
-                <WorkstreamLine
-                  key={w.id}
-                  w={w}
-                  showActor
-                  live={liveSet.has(w.id)}
-                  phone={phone}
-                  onOpen={onOpen}
-                  actionable={isActionable(w, hasInspect, hasScope)}
-                />
-              ))
-            : null}
+        <CollapsibleContent className="ws-grp-body" data-ws-graph={graph ? "true" : undefined}>
+          {open ? (typeof children === "function" ? children() : children) : null}
         </CollapsibleContent>
       </div>
     </Collapsible>
+  );
+}
+
+function WorkstreamGroupCard({
+  slug,
+  group,
+  liveSet,
+  phone,
+  onOpen,
+  hasInspect,
+  hasScope,
+}: {
+  slug: string;
+  group: WorkstreamGroup;
+  liveSet: ReadonlySet<string>;
+  phone: boolean;
+  onOpen: (w: Workstream, el: HTMLElement) => void;
+  hasInspect: boolean;
+  hasScope: boolean;
+}) {
+  const stageCounts = useMemo(() => summarizeStages(group.items), [group.items]);
+
+  return (
+    <NestedGroup
+      slug={slug}
+      foldId={`ws:${group.key}`}
+      title={group.title}
+      icon={<GitBranch className="size-3" aria-hidden />}
+      stageCounts={stageCounts}
+      meta={group.meta}
+      graph
+      boxAttrs={{ "data-ws-group": group.title, "data-ws-group-key": group.key }}
+      toggleAttrs={{ "data-ws-group-toggle": group.key }}
+    >
+      {() =>
+        group.items.map((w, idx) => {
+          const isLast = idx === group.items.length - 1;
+          return (
+            <div
+              key={w.id}
+              className="ws-graph-item"
+              data-ws-graph-item={w.stage}
+              data-ws-graph-last={isLast ? "true" : undefined}
+            >
+              <span className="ws-graph-rail" aria-hidden="true">
+                {!isLast ? <span className="ws-graph-tail" /> : null}
+                <svg className="ws-graph-svg" width="24" height="28" viewBox="0 0 24 28" aria-hidden="true">
+                  <path d="M 12 0 L 12 14" className="ws-graph-line" />
+                  <path d="M 12 5 C 12 11.5 15 14 23 14" className="ws-graph-line" />
+                  <circle cx="12" cy="14" r="3.2" className="ws-graph-dot" />
+                </svg>
+              </span>
+              <WorkstreamLine
+                w={w}
+                showActor
+                live={liveSet.has(w.id)}
+                phone={phone}
+                onOpen={onOpen}
+                actionable={isActionable(w, hasInspect, hasScope)}
+              />
+            </div>
+          );
+        })
+      }
+    </NestedGroup>
   );
 }
 
@@ -719,38 +842,38 @@ export function WorkstreamGroupedList({
   const hasScope = !!onScope && !!scopes?.length;
 
   return (
-    <section className="pe-sec" data-expand-section="workstreams" aria-label="Workstreams">
-      <style href={styleHref("orch-workstream-lines", styleText)} precedence="default">
-        {styleText}
-      </style>
-      <div className="pe-head">
-        <span className="pe-head-left">
-          <span data-sec-icon="building" aria-hidden="true">
-            <Layers className="size-3" aria-hidden />
-          </span>
-          <span>Workstreams</span>
-          <Badge variant="secondary" className="pe-count">
-            {workstreams.length}
-          </Badge>
-        </span>
-        <span className="pe-sub">
-          {workstreams.length} live{summary ? ` · ${summary}` : ""}
-        </span>
-      </div>
-      <div data-ws-list={slug} data-ws-grouped="true">
-        {groups.map((g) => (
-          <WorkstreamGroupCard
-            key={g.key}
-            slug={slug}
-            group={g}
-            liveSet={liveSet}
-            phone={phone}
-            onOpen={(ws, el) => open(ws, el)}
-            hasInspect={hasInspect}
-            hasScope={hasScope}
-          />
-        ))}
-      </div>
-    </section>
+    <FoldSection
+      projectSlug={slug}
+      sectionId="workstreams"
+      title="Workstreams"
+      icon={<Layers className="size-3" aria-hidden />}
+      iconStatus="building"
+      count={workstreams.length}
+      subtitle={`${workstreams.length} live${summary ? ` · ${summary}` : ""}`}
+      defaultOpen
+      phone={phone}
+      bar
+      data-expand-section="workstreams"
+    >
+      {() => (
+        <div data-ws-list={slug} data-ws-grouped="true">
+          <style href={styleHref("orch-workstream-lines", styleText)} precedence="default">
+            {styleText}
+          </style>
+          {groups.map((g) => (
+            <WorkstreamGroupCard
+              key={g.key}
+              slug={slug}
+              group={g}
+              liveSet={liveSet}
+              phone={phone}
+              onOpen={(ws, el) => open(ws, el)}
+              hasInspect={hasInspect}
+              hasScope={hasScope}
+            />
+          ))}
+        </div>
+      )}
+    </FoldSection>
   );
 }

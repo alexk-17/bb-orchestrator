@@ -12,9 +12,12 @@ import { after, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import { Engine, type DeliverResult } from "../core/engine.ts";
 import { MIGRATIONS, migrate } from "../core/db.ts";
 import { PINS_MAX } from "../core/pins.ts";
+import { cleanTsx, importTsx, stubSdkApp } from "./tsx-render.ts";
 
 // No /tmp: a scratch folder beside the tests (.scratch/ is git-ignored), removed afterwards.
 const scratchRoot = join(import.meta.dirname, ".scratch");
@@ -252,4 +255,51 @@ test("a file in a folder with no known host is refused, never opened on another 
   const mixed = { roots: [leadEnv, threadEnv], hostId: "host-1", hosts: [{ path: leadEnv, hostId: "host-1" }, { path: threadEnv, hostId: null }] };
   assert.throws(() => s.e.pin("kite", f, { by: "owner" }, mixed), /no bb host/);
   assert.equal(s.e.pin("kite", notes, { by: "owner" }, mixed).pin.hostId, "host-1", "the lead's own folder still opens on its host");
+});
+
+test("PinStrip renders a distinct non-blank lucide icon, readable title, and open cue for every pin kind and unknown fallback", async () => {
+  stubSdkApp("test/sdk-app-stub.ts");
+  after(cleanTsx);
+  const sdkApp = await import("./sdk-app-stub.ts");
+  Object.assign(globalThis, { __bbPluginRuntime: { pluginSdkApp: sdkApp } });
+  const { PinStrip, pinVisual, pinsCss } = await importTsx<typeof import("../app/pins.tsx")>("app/pins.tsx");
+
+  assert.doesNotMatch(pinsCss, /:has\(/, "no :has() in pinsCss");
+  const samplePins = [
+    { id: "p-doc", kind: "file", title: "Architecture Notes for Synthetic Storage Layer", icon: "doc", path: "/srv/demo/notes.md", hostId: "h1", url: null, deliverable: null, updatedAt: NOW - 3_600_000, rev: null, missing: false },
+    { id: "p-page", kind: "file", title: "Synthetic Storage Overview Interactive Report", icon: "page", path: "/srv/demo/report.html", hostId: "h1", url: null, deliverable: null, updatedAt: NOW - 3_600_000, rev: null, missing: false },
+    { id: "p-del", kind: "deliverable", title: "Q4 Synthetic Benchmark Package", icon: "box", path: null, hostId: null, url: null, deliverable: "d-42", updatedAt: NOW - 3_600_000, rev: 2, missing: false },
+    { id: "p-pr", kind: "link", title: "PR #9876: Harden snapshot compaction", icon: "link", path: null, hostId: null, url: "https://github.com/example-org/demo/pull/9876", deliverable: null, updatedAt: NOW - 3_600_000, rev: null, missing: false },
+    { id: "p-link", kind: "link", title: "Design Spec Wiki", icon: "link", path: null, hostId: null, url: "https://example.com/spec", deliverable: null, updatedAt: NOW - 3_600_000, rev: null, missing: false },
+    { id: "p-unknown", kind: "mystery", title: "Unrecognized Pinned Target", icon: "mystery", path: null, hostId: null, url: null, deliverable: null, updatedAt: NOW - 3_600_000, rev: null, missing: false },
+  ];
+
+  assert.deepEqual(
+    samplePins.map((p) => pinVisual(p).type),
+    ["doc", "page", "deliverable", "pr", "link", "unknown"],
+    "classifies every supported kind plus unknown fallback",
+  );
+
+  for (const pin of samplePins) {
+    const html = renderToStaticMarkup(
+      h(PinStrip, {
+        slug: "demo",
+        pins: [pin as never],
+        now: NOW,
+        refetch() {},
+        busy: false,
+        adding: false,
+        setAdding() {},
+      }),
+    ).replace(/<style[\s\S]*?<\/style>/g, "");
+    const vis = pinVisual(pin);
+    assert.ok(html.includes(`data-pin-type="${vis.type}"`), `${pin.id} sets tone type ${vis.type}`);
+    const iconMatch = html.match(/<span class="k-pin-icon"[^>]*>([\s\S]*?)<\/span>/);
+    assert.ok(iconMatch, `${pin.id} renders icon badge`);
+    assert.match(iconMatch[1]!, /<svg[^>]*fill="none"[^>]*stroke="currentColor"/, `${pin.id} renders stroked lucide SVG, never a black-filled square`);
+    assert.match(iconMatch[1]!, /<(?:path|rect|circle|line|polyline|polygon)/, `${pin.id} SVG contains real glyph geometry`);
+    assert.ok(html.includes(vis.opensLabel), `${pin.id} displays clear open cue (${vis.opensLabel})`);
+    assert.ok(html.includes(`aria-label="${vis.opensLabel}: ${pin.title}"`), `${pin.id} includes descriptive aria-label`);
+    assert.ok(html.includes(`title="`), `${pin.id} provides full title on hover`);
+  }
 });

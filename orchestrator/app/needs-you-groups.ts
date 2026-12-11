@@ -137,10 +137,11 @@ export function buildNeedsYouGroups(
     filter: NeedsFilter;
     now: number;
     leadByProject?: ReadonlyMap<string, string>;
+    nameByProject?: ReadonlyMap<string, string>;
     seamOf?: (item: OwnerItem) => UrgencySeam | undefined;
   },
 ): GroupedNeeds {
-  const { filter, now, leadByProject, seamOf } = opts;
+  const { filter, now, leadByProject, nameByProject, seamOf } = opts;
   let mergeCount = 0;
   let reviewCount = 0;
   for (const item of items) {
@@ -169,7 +170,7 @@ export function buildNeedsYouGroups(
     groups.push({
       key,
       project,
-      label: project ?? "No project",
+      label: project ? (nameByProject?.get(project) ?? project) : "No project",
       leadLabel: project ? (leadByProject?.get(project) ?? `lead:${project}`) : null,
       items: list,
       urgency: groupUrgency(list, now),

@@ -11,7 +11,7 @@ import { z } from "zod";
 import { blocksSchema, captionLine, deliverBlocks, deliverPoints, inputBlocksSchema, lessTextRefusal, pointsSchema, summaryLine, type Block, type Point } from "../blocks.ts";
 import { Engine, type DeliverResult } from "../core/engine.ts";
 import { loadBrief } from "../core/start.ts";
-import { cardBlockOrder, lessText } from "../app/less-text.ts";
+import { cardBlockOrder, lessText, proofFiles } from "../app/less-text.ts";
 
 const BRIEF_DIR = join(import.meta.dirname, "..", "briefs");
 const PR = (n: number) => `https://github.com/acme/app/pull/${n}`;
@@ -74,17 +74,22 @@ test("a deliverable sent before points keeps its old layout and its stored shape
   assert.equal(blocksSchema.safeParse([{ kind: "decisions", items: [{ text: "x".repeat(200), why: "y".repeat(200) }] }]).success, true);
 });
 
-test("a new deliverable draws pictures, then points, then Approve, and only then the closed Details", () => {
+test("a new deliverable draws pictures, then files, then points, then Approve, and only then the closed Details", () => {
   const blocks: Block[] = [checks, verdicts, { kind: "pr", url: PR(1413) }, facts];
   const l = lessText({ blocks, points, proof: [{ kind: "image" }, { kind: "text" }, { kind: "doc" }] })!;
   const at = (p: (typeof l.parts)[number]) => l.parts.indexOf(p);
-  assert.ok(at("media") < at("points") && at("visuals") < at("points"), "visuals first");
+  assert.ok(at("media") < at("files") && at("files") < at("visuals") && at("visuals") < at("points"), "media, then files, then visuals, then points");
   assert.ok(at("points") < at("details"), "points before Details");
   assert.ok(at("review") < at("details"), "Approve sits above Details, so opening it never moves Approve");
   assert.deepEqual(l.visual, [1], "the verdicts tiles are a picture");
   assert.deepEqual(l.rest, [0, 2, 3], "checks, facts (tables of text, as in the approved mock) and the PR chip wait under Details");
-  assert.equal(l.detailsLabel, "Details: checks, PRs, Testing, 2 files", "a block's own title names it");
-  assert.equal(lessText({ blocks: [verdicts], points, proof: [{ kind: "image" }] })!.parts.includes("details"), false, "no empty Details");
+  assert.equal(l.detailsLabel, "Details: checks, PRs, Testing", "proof files are not duplicated in Details");
+  assert.equal(lessText({ blocks: [verdicts], points, proof: [{ kind: "image" }, { kind: "doc" }, { kind: "link" }] })!.parts.includes("details"), false, "no empty Details when only proof files exist");
+  assert.deepEqual(
+    proofFiles([{ id: "i1", kind: "image" }, { id: "t1", kind: "text" }, { id: "d1", kind: "doc" }, { id: "l1", kind: "link" }, { id: "d2", kind: "doc" }]).map((p) => p.id),
+    ["d1", "t1", "l1", "d2"],
+    "first doc leads; images stay in media; other non-image proofs keep order",
+  );
 });
 
 test("a card leads with its PR, shows one decision line, and keeps the explaining parts behind More", () => {

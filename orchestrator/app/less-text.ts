@@ -8,7 +8,7 @@ import type { Block, Point } from "../blocks.ts";
  *  text, as the approved mock has them), goes under Details. */
 export const VISUAL_KINDS: ReadonlySet<Block["kind"]> = new Set(["verdicts", "diagram", "rca"]);
 
-export type Part = "context" | "media" | "visuals" | "points" | "review" | "details" | "history";
+export type Part = "context" | "media" | "files" | "visuals" | "points" | "review" | "details" | "history";
 
 export interface LessText {
   /** In drawing order. Review sits above Details, so opening Details never moves Approve. */
@@ -34,15 +34,20 @@ const WORD: Record<Block["kind"], string> = {
   verdicts: "verdicts",
 };
 
+export function proofFiles<T extends { kind: string }>(proof: readonly T[]): T[] {
+  const rest = proof.filter((p) => p.kind !== "image" && p.kind !== "video");
+  const main = rest.findIndex((p) => p.kind === "doc");
+  if (main <= 0) return rest;
+  return [rest[main]!, ...rest.slice(0, main), ...rest.slice(main + 1)];
+}
+
 export function lessText(rev: { blocks: readonly Block[]; points?: readonly Point[]; proof: readonly { kind: string }[] }): LessText | null {
   if (!rev.points?.length) return null;
   const visual: number[] = [];
   const rest: number[] = [];
   rev.blocks.forEach((b, i) => (VISUAL_KINDS.has(b.kind) ? visual : rest).push(i));
-  const files = rev.proof.filter((p) => p.kind !== "image" && p.kind !== "video").length;
   const inside = [...new Set(rest.map((i) => { const b = rev.blocks[i]!; return ("title" in b && b.title) || WORD[b.kind]; }))];
-  if (files > 0) inside.push(`${files} file${files === 1 ? "" : "s"}`);
-  const parts: Part[] = ["context", "media", "visuals", "points", "review"];
+  const parts: Part[] = ["context", "media", "files", "visuals", "points", "review"];
   if (inside.length > 0) parts.push("details");
   parts.push("history");
   return { parts, visual, rest, detailsLabel: `Details: ${inside.join(", ")}` };

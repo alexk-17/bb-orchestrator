@@ -8,7 +8,7 @@ import { useDetailQuery } from "./detail-query.ts";
 // flight, and each write carries the revision the owner is looking at (a newer one is refused, never approved blind).
 import { createContext, type ReactNode, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown, useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
-import { X } from "lucide-react";
+import { ArrowUpRight, FileText, GitPullRequest, Link2, X } from "lucide-react";
 import { capped } from "../core/content-width.ts";
 import { manualSectionOrder, sidebarOrder } from "../core/project-order.ts";
 import { z } from "zod";
@@ -20,11 +20,12 @@ import { Skeleton } from "./ui/skeleton.tsx";
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "./ui/card.tsx";
 import { CompactBar, ReplyField } from "./reply-composer.tsx";
 import { cn } from "./ui/utils.ts";
+import { useProjectName } from "./identity.ts";
 import { Fold } from "./answer-ui.tsx";
 import { AgentFace } from "./face.tsx";
 import { personaName } from "./faces.ts";
 import { Blocks } from "./blocks.tsx";
-import { lessText, plainSummary } from "./less-text.ts";
+import { lessText, plainSummary, proofFiles } from "./less-text.ts";
 import { FlatBlocks, GALLERY, Points, SHOT } from "./visual-blocks.tsx";
 import { prKind } from "./palette.ts";
 import { openInBb } from "./open-proof.ts";
@@ -175,6 +176,94 @@ export function ProofView({ p }: { p: Proof }) {
         </span>
       ) : null}
     </div>
+  );
+}
+
+function proofFileAction(kind: Proof["kind"]): string {
+  if (kind === "doc") return "Open doc";
+  if (kind === "pr") return "Open PR";
+  if (kind === "link") return "Open link";
+  return "Open";
+}
+
+function proofFilePrSub(p: Proof): string | null {
+  if (p.kind !== "pr") return null;
+  if (p.pr) {
+    return `PR${p.pr.number ? ` #${p.pr.number}` : ""} · ${p.pr.state ?? "?"}${p.pr.attention && p.pr.attention !== "none" && p.pr.attention !== p.pr.state ? ` · ${p.pr.attention.replace(/_/g, " ")}` : ""}${p.pr.checks ? ` · checks ${p.pr.checks}` : ""}`;
+  }
+  const n = prNumber(p.url);
+  return n ? `PR #${n}` : null;
+}
+
+function ProofFileRow({ p, flat }: { p: Proof; flat: boolean }) {
+  const navigate = useBbNavigate();
+  const [unopened, setUnopened] = useState(false);
+  const Icon = p.kind === "pr" ? GitPullRequest : p.kind === "link" ? Link2 : FileText;
+  const action = proofFileAction(p.kind);
+  const label = p.caption.trim() || p.path?.split("/").filter(Boolean).pop() || p.url || action;
+  const sub = proofFilePrSub(p);
+  const fallback = p.kind === "text" ? proofSrc(p.id) : undefined;
+  const rowClass = cn(
+    "flex h-auto min-h-11 w-full max-w-full min-w-0 shrink items-center justify-start gap-2.5 rounded-none py-2.5 text-start font-normal whitespace-normal no-underline",
+    flat ? "px-4" : "px-3",
+  );
+  const inner = (
+    <>
+      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="text-[13px] leading-[18px] font-medium text-foreground [overflow-wrap:anywhere]">{label}</span>
+        {sub ? <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{sub}</span> : null}
+      </span>
+      <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium whitespace-nowrap text-muted-foreground">
+        {action}
+        <ArrowUpRight className="size-3.5 shrink-0" aria-hidden />
+      </span>
+    </>
+  );
+  return (
+    <div data-proof={p.id} data-proof-kind={p.kind} className="min-w-0">
+      {p.url || fallback ? (
+        <Button variant="ghost" asChild className={rowClass}>
+          <ProofLink open={p} fallback={fallback} title={p.path ?? p.url ?? undefined}>
+            {inner}
+          </ProofLink>
+        </Button>
+      ) : (
+        <Button type="button" variant="ghost" className={rowClass} title={p.path ?? undefined} onClick={() => setUnopened(!openInBb(navigate, p))}>
+          {inner}
+        </Button>
+      )}
+      {unopened ? (
+        <span role="alert" className={cn("orch-danger block pb-2 text-xs", flat ? "px-4" : "px-3")}>
+          bb couldn't open this file here.
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+export function ProofFileList({ files }: { files: readonly Proof[] }) {
+  const flat = useContext(FlatBlocks);
+  if (files.length === 0) return null;
+  if (flat) {
+    return (
+      <section aria-label="Files" data-proof-files="" className="mt-3 min-w-0">
+        <div className="divide-y border-y">
+          {files.map((p) => (
+            <ProofFileRow key={p.id} p={p} flat />
+          ))}
+        </div>
+      </section>
+    );
+  }
+  return (
+    <Card role="region" aria-label="Files" data-proof-files="" className="mt-3 gap-0 overflow-hidden py-0">
+      <div className="divide-y">
+        {files.map((p) => (
+          <ProofFileRow key={p.id} p={p} flat={false} />
+        ))}
+      </div>
+    </Card>
   );
 }
 
@@ -386,12 +475,13 @@ export function History({ d }: { d: Deliverable }) {
 
 /** A deliverable's title, its project and its state, as a shadcn card header. */
 function Head({ d }: { d: Deliverable }) {
+  const projectName = useProjectName();
   return (
     <CardHeader className="px-5">
       <CardTitle role="heading" aria-level={3} className="text-base leading-6 [overflow-wrap:anywhere]">
         {d.title}
       </CardTitle>
-      <CardDescription>{d.project ?? "No project"}</CardDescription>
+      <CardDescription>{projectName(d.project)}</CardDescription>
       <CardAction>
         <StateChip d={d} />
       </CardAction>
@@ -470,14 +560,14 @@ function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false, onOpe
   const latest = d.revisions.find((r) => r.rev === d.rev) ?? d.revisions[d.revisions.length - 1];
   const proof = latest?.proof ?? [];
   const media = proof.filter((p) => p.kind === "image" || p.kind === "video");
-  const rest = proof.filter((p) => p.kind !== "image" && p.kind !== "video");
+  const files = proofFiles(proof);
   const short = latest ? lessText(latest) : null;
   // `closed`: Delivered's own list on a phone starts each card closed; a tap opens it. Where a deliverable is already
   // the opened item (the feed's item, Scope, a past one) it is whole
   const phone = useTouchPhone();
   const [opened, setOpened] = useActionDraft(`review:${d.id}@${d.rev}:opened`, false);
   if (closed && phone && !opened) return <CompactCard d={d} summary={latest?.summary ?? d.summary} shot={media.find((m) => m.kind === "image") ?? null} refetchAll={refetchAll} onOpen={() => (onOpen ? onOpen(d.id) : setOpened(true))} />;
-  if (short && latest) return <ShortCard d={d} rev={latest} layout={short} media={media} rest={rest} refetchAll={refetchAll} outputs={outputs} outputsAfter={outputsAfter} dock={dock} onDone={onDone} />;
+  if (short && latest) return <ShortCard d={d} rev={latest} layout={short} media={media} files={files} refetchAll={refetchAll} outputs={outputs} outputsAfter={outputsAfter} dock={dock} onDone={onDone} />;
   const card = (
     <Card role="article" data-deliverable={!dock && d.state === "review" ? d.id : undefined} {...(!dock && d.state === "review" ? keyRowData(d.id, null) : {})} data-shown={d.id} className="gap-4 py-5">
       <Head d={d} />
@@ -489,8 +579,6 @@ function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false, onOpe
           <span>{when(d.updatedAt)}</span>
         </div>
         <div className="mt-2 min-w-0 [overflow-wrap:anywhere]"><Markdown content={d.summary} /></div>
-        {/* What it looks like first (screenshots, video), then the typed
-            parts (decisions, diagram, root cause, what to change, checks), then the rest of the proof. */}
         {media.length > 0 ? (
           <div data-gallery="" className={cn("mt-3 grid gap-3", media.length > 1 && GALLERY)}>
             {media.map((p) => (
@@ -498,14 +586,8 @@ function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false, onOpe
             ))}
           </div>
         ) : null}
+        <ProofFileList files={files} />
         <Blocks blocks={latest?.blocks ?? []} prs={latest?.prs ?? []} />
-        {rest.length > 0 ? (
-          <div className="mt-3 grid gap-3">
-            {rest.map((p) => (
-              <ProofView key={p.id} p={p} />
-            ))}
-          </div>
-        ) : null}
         {d.state === "review" ? (dock ? null : <Review d={d} refetchAll={refetchAll} onDone={onDone} />) : <Settled d={d} />}
         <History d={d} />
         <FoldedOutputs outputs={outputs} after={outputsAfter} />
@@ -530,6 +612,7 @@ function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false, onOpe
  * meta line, the summary in two lines, and the two answers. The title, the shot and the summary open the full card.
  */
 function CompactCard({ d, summary, shot, refetchAll, onOpen }: { d: Deliverable; summary: string; shot: Proof | null; refetchAll: () => void; onOpen: () => void }) {
+  const projectName = useProjectName();
   return (
     <Card role="article" data-deliverable={d.state === "review" ? d.id : undefined} {...(d.state === "review" ? keyRowData(d.id, null) : {})} data-shown={d.id} data-layout="compact" className="gap-0 p-3">
       <div className="flex min-w-0 items-start gap-3">
@@ -538,7 +621,7 @@ function CompactCard({ d, summary, shot, refetchAll, onOpen }: { d: Deliverable;
             {d.title}
           </span>
           <span className="mt-0.5 block truncate text-xs text-muted-foreground" data-meta-line="">
-            {d.project ?? "No project"} · <span data-compact-state={d.state}>{d.state === "review" ? (d.rev > 1 ? `in review · rev ${d.rev}` : "in review") : STATE_WORD[d.state]}</span> · {age(d.updatedAt, Date.now())} ago
+            {projectName(d.project)} · <span data-compact-state={d.state}>{d.state === "review" ? (d.rev > 1 ? `in review · rev ${d.rev}` : "in review") : STATE_WORD[d.state]}</span> · {age(d.updatedAt, Date.now())} ago
           </span>
         </Button>
         {shot ? (
@@ -635,7 +718,7 @@ function PastWhole({ d, files, folders, refetchAll, outputsAfter }: { d: Deliver
 }
 
 /** A deliverable with points: pictures, then each decision and finding in a line; the rest closed. */
-function ShortCard({ d, rev, layout, media, rest, refetchAll, outputs, outputsAfter, dock = false, onDone }: { d: Deliverable; rev: Deliverable["revisions"][number]; layout: NonNullable<ReturnType<typeof lessText>>; media: Proof[]; rest: Proof[]; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; dock?: boolean; onDone?: () => void }) {
+function ShortCard({ d, rev, layout, media, files, refetchAll, outputs, outputsAfter, dock = false, onDone }: { d: Deliverable; rev: Deliverable["revisions"][number]; layout: NonNullable<ReturnType<typeof lessText>>; media: Proof[]; files: Proof[]; refetchAll: () => void; outputs: Output[]; outputsAfter: () => void; dock?: boolean; onDone?: () => void }) {
   const part = (p: (typeof layout.parts)[number]) => {
     switch (p) {
       case "context":
@@ -652,6 +735,8 @@ function ShortCard({ d, rev, layout, media, rest, refetchAll, outputs, outputsAf
             ))}
           </div>
         ) : null;
+      case "files":
+        return <ProofFileList key={p} files={files} />;
       case "visuals":
         return <Blocks key={p} blocks={rev.blocks} prs={rev.prs} only={layout.visual} />;
       case "points":
@@ -663,17 +748,9 @@ function ShortCard({ d, rev, layout, media, rest, refetchAll, outputs, outputsAf
       case "review":
         return d.state === "review" ? (dock ? null : <Review key={p} d={d} refetchAll={refetchAll} onDone={onDone} />) : <Settled key={p} d={d} />;
       case "details":
-        // Details starts closed; its content stays in the page, hidden, so the order holds open or closed
         return (
           <Fold key={p} label={layout.detailsLabel} data-details="" className="mt-3">
             <Blocks blocks={rev.blocks} prs={rev.prs} only={layout.rest} />
-            {rest.length > 0 ? (
-              <div className="mt-3 grid gap-3">
-                {rest.map((r) => (
-                  <ProofView key={r.id} p={r} />
-                ))}
-              </div>
-            ) : null}
           </Fold>
         );
       case "history":
@@ -745,6 +822,7 @@ function HistoryRows({ children }: { children: ReactNode }) {
 
 export function DeliverablesView({ q, refetchAll, item, onItem, onScope, onBoard, files = false, onStep, onBack }: { onBoard?: (id: string) => void; onScope?: (slug: string, task?: string) => void; item?: string; onItem: (id: string) => void; q: Query; refetchAll: () => void; files?: boolean; onStep?: (id: string) => void; onBack?: () => void }) {
   useGate();
+  const projectName = useProjectName();
   const root = useRef<HTMLDivElement | null>(null);
   // the pane's own width, not the window's: the board can sit in a split pane (Projects measures the same way)
   const [width, measure] = useElementWidth();
@@ -966,7 +1044,7 @@ export function DeliverablesView({ q, refetchAll, item, onItem, onScope, onBoard
                       >
                         <span className="text-sm leading-5 font-semibold [overflow-wrap:anywhere]">{d.title}</span>
                         <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                          {d.project ?? "No project"} · {d.lead} · {age(d.updatedAt, Date.now())} ago{d.rev > 1 ? ` · rev ${d.rev}` : ""}
+                          {projectName(d.project)} · {d.lead} · {age(d.updatedAt, Date.now())} ago{d.rev > 1 ? ` · rev ${d.rev}` : ""}
                         </span>
                       </Btn>
                     </li>

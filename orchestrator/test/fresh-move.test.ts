@@ -80,7 +80,7 @@ async function server({ batchInbox = true, pluginHooks = true, keyed = false, se
   const rpc: Record<string, () => Promise<any>> = {};
   const warns: string[] = [];
   const logs: unknown[][] = [];
-  const available = new Map([["claude-code", true], ["codex", true], ["pi", true]]);
+  const available = new Map([["claude-code", true], ["codex", true], ["pi", true], ["acp-agy", true]]);
   const usage = new Map<string, number | Error>();
   const modelErrors = new Map<string, string>();
   /** status: account-pool's status.get answer (null: no pool). list: what plugins.list does instead of listing the pool enabled. */
@@ -106,6 +106,7 @@ async function server({ batchInbox = true, pluginHooks = true, keyed = false, se
     },
     system: {
       version: async () => (keyed ? { capabilities: { threadCreateIdempotency: true } } : {}),
+      config: async () => ({ primaryHostId: "host-1" }),
       usageLimits: async ({ providerId }: { providerId: string }) => {
         const used = usage.get(providerId);
         if (used instanceof Error) throw used;
@@ -116,11 +117,14 @@ async function server({ batchInbox = true, pluginHooks = true, keyed = false, se
     providers: {
       models: async ({ providerId }: { providerId: string }) => ({
         modelLoadError: modelErrors.has(providerId) ? { code: modelErrors.get(providerId), detail: null, providerId } : null,
-        providers: [...available].map(([id, ok]) => ({ id, available: ok })),
+        permissionCeiling: "full",
+        providers: [...available].map(([id, ok]) => ({ id, available: ok, capabilities: { permissionModes: id === "acp-agy" ? ["accept-edits", "full"] : ["accept-edits", "auto", "full"] } })),
         models:
           providerId === "pi"
             ? [{ id: "baseten/zai-org/GLM-5.4", model: "baseten/zai-org/GLM-5.4", routeProviderId: "baseten", isDefault: true, reasoningDiscovery: "known", defaultReasoningEffort: "medium", supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({ reasoningEffort })) }]
-            : ["claude-opus-5-5", "gpt-6-astra"].map((model) => ({ id: model, model, reasoningDiscovery: "known", supportedReasoningEfforts: [{ reasoningEffort: "high" }, { reasoningEffort: "xhigh" }, { reasoningEffort: "medium" }] })),
+            : providerId === "acp-agy"
+              ? [{ id: "gemini-4-neon", model: "gemini-4-neon", isDefault: true, reasoningDiscovery: "known", defaultReasoningEffort: "high", supportedReasoningEfforts: ["low", "medium", "high"].map((reasoningEffort) => ({ reasoningEffort })) }]
+              : ["claude-opus-5-5", "claude-sonnet-5-5", "gpt-6-astra"].map((model) => ({ id: model, model, reasoningDiscovery: "known", supportedReasoningEfforts: [{ reasoningEffort: "high" }, { reasoningEffort: "xhigh" }, { reasoningEffort: "medium" }] })),
       }),
     },
     hosts: { list: async () => [{ id: "host-1", status: "connected", lifecycle: { phase: "active" } }] },
@@ -249,14 +253,14 @@ async function server({ batchInbox = true, pluginHooks = true, keyed = false, se
   engine.register("T-kid2", "thread", "demo", "T-lead");
   for (const id of ["T-cos", "T-lead", "T-kid1", "T-kid2"]) engine.setStatus(id, "idle");
 
-  /** The owner's "Move to a fresh thread": a POST from the app's own screen. */
-  const move = async (threadId: string) => {
+  const post = async (path: string, body: unknown) => {
     const c = {
-      req: { url: "http://app.test/x", header: (n: string) => ({ origin: "http://app.test", "sec-fetch-site": "same-origin" })[n.toLowerCase()], json: async () => ({ threadId }) },
-      json: (body: unknown, status = 200) => new Response(JSON.stringify(body), { status }),
+      req: { url: "http://app.test/x", header: (n: string) => ({ origin: "http://app.test", "sec-fetch-site": "same-origin" })[n.toLowerCase()], json: async () => body },
+      json: (res: unknown, status = 200) => new Response(JSON.stringify(res), { status }),
     };
-    return (await (await routes.get(WRITES.moveFresh)!(c)).json()) as { ok: boolean; result?: any; error?: { kind: string; message: string } };
+    return (await (await routes.get(path)!(c)).json()) as { ok: boolean; result?: any; error?: { kind: string; message: string } };
   };
+  const move = (threadId: string) => post(WRITES.moveFresh, { threadId });
   const call = async (name: string, raw: unknown, threadId: string) => {
     const t = tools.get(name)!;
     const r = await t.execute(t.parameters.parse(raw), { threadId });
@@ -271,7 +275,7 @@ async function server({ batchInbox = true, pluginHooks = true, keyed = false, se
   };
   /** bb asks the plugin before it starts a turn on `threadId`. */
   const dispatches = (threadId: string) => dispatch.handler!({ thread: { id: threadId } }).action;
-  return { available, usage, modelErrors, pool, logs, root, lead, cosFolder, repo, db, engine, threads, envs, calls, spawns, sends, failUpdate, failStop, failDelete, queued, dispatch, dispatches, warns, ran, hooks, unqueued, services, handlers, rpc, move, call, handoff, event, events, turnRequested, running };
+  return { available, usage, modelErrors, pool, logs, root, lead, cosFolder, repo, db, engine, threads, envs, calls, spawns, sends, failUpdate, failStop, failDelete, queued, dispatch, dispatches, warns, ran, hooks, unqueued, services, handlers, rpc, post, move, call, handoff, event, events, turnRequested, running };
 }
 
 const touched = (calls: { op: string; threadId: string }[], op: string) => calls.filter((c) => c.op === op).map((c) => c.threadId);
@@ -1372,4 +1376,238 @@ test("a notice that fails to forward while the move's cleanup runs keeps its Ret
   const again = await s.move("T-lead");
   assert.ok(again.ok && again.result.failed.length === 0, JSON.stringify(again));
   assert.equal(s.sends.filter((x) => x.threadId === "T-new1" && x.text === "[bb system] late notice").length, 1);
+});
+
+test("a profile mapped to job cos moves CoS to that profile and rolls it back via the same mechanism", async () => {
+  const s = await server();
+  s.ran.set("T-cos", { model: "claude-opus-5-5", reasoningLevel: "high" });
+  const pNeon = await s.call("orch_profiles", {
+    action: "set_profile",
+    name: "cos-neon",
+    provider: "acp-agy",
+    model: "gemini-4-neon",
+    reasoning: "high",
+    permission_mode: "full",
+  }, "T-cos");
+  assert.ok(pNeon.ok, pNeon.text);
+  const pOpus = await s.call("orch_profiles", {
+    action: "set_profile",
+    name: "cos-opus",
+    provider: "claude-code",
+    model: "claude-opus-5-5",
+    reasoning: "high",
+  }, "T-cos");
+  assert.ok(pOpus.ok, pOpus.text);
+  const mapNeon = await s.call("orch_profiles", { action: "set_job", job: "cos", profile: "cos-neon" }, "T-cos");
+  assert.ok(mapNeon.ok, mapNeon.text);
+
+  s.handoff(s.cosFolder);
+  s.threads.get("T-cos")!.status = "active";
+  const moved = await s.call("orch_move_fresh", { who: "cos" }, "T-cos");
+  assert.ok(moved.ok, moved.text);
+  assert.equal(s.engine.agentByAddress("cos")!.threadId, "T-new1");
+  const sp1 = s.spawns[0]!;
+  assert.deepEqual([sp1.providerId, sp1.model, sp1.reasoningLevel, sp1.permissionMode], ["acp-agy", "gemini-4-neon", "high", "full"]);
+  assert.equal(sp1.pluginMetadata.profile, "cos-neon");
+  assert.equal(sp1.pluginMetadata.job, "cos");
+  assert.equal(s.threads.get("T-cos")!.visibility, "hidden");
+  assert.deepEqual(touched(s.calls, "archive"), []);
+  await s.handlers.get("thread.idle")!({ thread: { id: "T-cos", status: "idle" }, lastAssistantText: "moved" });
+  await settle();
+  assert.deepEqual(touched(s.calls, "stop"), ["T-cos"]);
+
+  const mapOpus = await s.call("orch_profiles", { action: "set_job", job: "cos", profile: "cos-opus" }, "T-new1");
+  assert.ok(mapOpus.ok, mapOpus.text);
+  s.handoff(s.cosFolder);
+  s.threads.get("T-new1")!.status = "idle";
+  const back = await s.move("T-new1");
+  assert.ok(back.ok, JSON.stringify(back));
+  assert.equal(s.engine.agentByAddress("cos")!.threadId, "T-new2");
+  const sp2 = s.spawns[1]!;
+  assert.deepEqual([sp2.providerId, sp2.model, sp2.reasoningLevel, sp2.permissionMode], ["claude-code", "claude-opus-5-5", "high", undefined]);
+  assert.equal(sp2.pluginMetadata.profile, "cos-opus");
+  assert.equal(sp2.pluginMetadata.job, "cos");
+  assert.equal(s.threads.get("T-new1")!.visibility, "hidden");
+  assert.deepEqual(touched(s.calls, "stop"), ["T-cos", "T-new1"]);
+  assert.deepEqual(touched(s.calls, "archive"), []);
+});
+
+test("roleStart honours a profile mapped to job cos", async () => {
+  const s = await server();
+  s.engine.saveProfile({ name: "cos-neon", provider: "acp-agy", model: "gemini-4-neon", reasoning: "high", permissionMode: "full", cachePolicy: null }, "owner");
+  s.engine.setJobMapping("cos", "cos-neon", "owner");
+  s.engine.retire("T-cos");
+  const started = await s.post(WRITES.roleStart, { role: "cos" });
+  assert.ok(started.ok, JSON.stringify(started));
+  const sp = s.spawns[0]!;
+  assert.deepEqual([sp.providerId, sp.model, sp.reasoningLevel, sp.permissionMode], ["acp-agy", "gemini-4-neon", "high", "full"]);
+  assert.equal(sp.pluginMetadata.profile, "cos-neon");
+  assert.equal(sp.pluginMetadata.job, "cos");
+});
+
+test("an unavailable profile mapped to job cos refuses orch_move_fresh before spawning", async () => {
+  const s = await server();
+  s.engine.saveProfile({ name: "cos-neon", provider: "acp-agy", model: "gemini-4-neon", reasoning: "high", permissionMode: "full", cachePolicy: null }, "owner");
+  s.engine.setJobMapping("cos", "cos-neon", "owner");
+  s.available.set("acp-agy", false);
+  s.handoff(s.cosFolder);
+  const res = await s.call("orch_move_fresh", { who: "cos" }, "T-cos");
+  assert.equal(res.ok, false);
+  assert.match(res.text, /acp-agy.*unavailable/i);
+  assert.equal(s.spawns.length, 0);
+  assert.equal(s.engine.agentByAddress("cos")!.threadId, "T-cos");
+  assert.deepEqual(touched(s.calls, "stop"), []);
+  assert.equal(s.threads.get("T-cos")!.visibility, "visible");
+  assert.equal(s.dispatches("T-cos"), "proceed");
+});
+
+test("cos-opus rollback profile matches legacy CoS spawn payload field for field", async () => {
+  const legacy = await server();
+  legacy.engine.retire("T-cos");
+  const legacyStart = await legacy.post(WRITES.roleStart, { role: "cos" });
+  assert.ok(legacyStart.ok, JSON.stringify(legacyStart));
+
+  const profiled = await server();
+  profiled.engine.saveProfile({ name: "cos-opus", provider: "claude-code", model: "claude-opus-5-5", reasoning: "high", permissionMode: null, cachePolicy: null }, "owner");
+  profiled.engine.setJobMapping("cos", "cos-opus", "owner");
+  profiled.engine.retire("T-cos");
+  const profStart = await profiled.post(WRITES.roleStart, { role: "cos" });
+  assert.ok(profStart.ok, JSON.stringify(profStart));
+
+  const { environment: _le, prompt: _lp, pluginMetadata: legacyMeta, ...legacyRest } = legacy.spawns[0]!;
+  const { environment: _pe, prompt: _pp, pluginMetadata: profMeta, ...profRest } = profiled.spawns[0]!;
+  assert.deepEqual(profRest, legacyRest);
+  assert.deepEqual(profMeta, { ...legacyMeta, profile: "cos-opus", job: "cos" });
+
+  const legacyMove = await server();
+  legacyMove.ran.set("T-cos", { model: "claude-opus-5-5", reasoningLevel: "high" });
+  legacyMove.handoff(legacyMove.cosFolder);
+  assert.ok((await legacyMove.move("T-cos")).ok);
+
+  const profMove = await server();
+  profMove.threads.get("T-cos")!.providerId = "acp-agy";
+  profMove.ran.set("T-cos", { model: "gemini-4-neon", reasoningLevel: "high" });
+  profMove.engine.saveProfile({ name: "cos-opus", provider: "claude-code", model: "claude-opus-5-5", reasoning: "high", permissionMode: null, cachePolicy: null }, "owner");
+  profMove.engine.setJobMapping("cos", "cos-opus", "owner");
+  profMove.handoff(profMove.cosFolder);
+  assert.ok((await profMove.move("T-cos")).ok);
+
+  const { environment: _lme, prompt: _lmp, pluginMetadata: legacyMoveMeta, ...legacyMoveRest } = legacyMove.spawns[0]!;
+  const { environment: _pme, prompt: _pmp, pluginMetadata: profMoveMeta, ...profMoveRest } = profMove.spawns[0]!;
+  assert.deepEqual(profMoveRest, legacyMoveRest);
+  assert.deepEqual(profMoveMeta, { ...legacyMoveMeta, profile: "cos-opus", job: "cos" });
+});
+
+test("a job named lead does not override lead moves or bypass capped-provider fallback", async () => {
+  const s = await server();
+  s.engine.saveProfile({ name: "neon", provider: "acp-agy", model: "gemini-4-neon", reasoning: "high", permissionMode: "full", cachePolicy: null }, "owner");
+  s.engine.setJobMapping("lead", "neon", "owner");
+  s.threads.get("T-lead")!.providerId = "codex";
+  s.ran.set("T-lead", { model: "gpt-6-astra", reasoningLevel: "high" });
+  s.usage.set("codex", 100);
+  s.handoff(s.lead);
+  const r = await s.move("T-lead");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(s.spawns[0]!.providerId, "claude-code");
+  assert.equal(s.spawns[0]!.pluginMetadata.profile, undefined);
+  assert.equal(s.spawns[0]!.pluginMetadata.job, undefined);
+});
+
+test("owner-side rollback works without the old CoS acting once stopped and given a fresh handoff", async () => {
+  const s = await server();
+  s.threads.get("T-cos")!.providerId = "acp-agy";
+  s.threads.get("T-cos")!.status = "active";
+  s.ran.set("T-cos", { model: "gemini-4-neon", reasoningLevel: "high" });
+  assert.ok((await s.post(WRITES.profileSave, { name: "cos-opus", provider: "claude-code", model: "claude-opus-5-5", reasoning: "high", permissionMode: null, cachePolicy: null })).ok);
+  assert.ok((await s.post(WRITES.jobMapSet, { job: "cos", profile: "cos-opus" })).ok);
+
+  const midTurn = await s.move("T-cos");
+  assert.equal(midTurn.ok, false);
+  assert.match(midTurn.error!.message, /mid-turn/i);
+
+  s.threads.get("T-cos")!.status = "idle";
+  const noHandoff = await s.move("T-cos");
+  assert.equal(noHandoff.ok, false);
+  assert.match(noHandoff.error!.message, /no handoff-<UTC date>\.md/i);
+
+  s.handoff(s.cosFolder);
+  const rolledBack = await s.move("T-cos");
+  assert.ok(rolledBack.ok, JSON.stringify(rolledBack));
+  assert.equal(s.spawns.length, 1);
+  assert.deepEqual([s.spawns[0]!.providerId, s.spawns[0]!.model, s.spawns[0]!.reasoningLevel], ["claude-code", "claude-opus-5-5", "high"]);
+  assert.equal(s.threads.get("T-cos")!.visibility, "hidden");
+  assert.deepEqual(touched(s.calls, "stop"), ["T-cos"]);
+  assert.deepEqual(touched(s.calls, "archive"), []);
+});
+
+test("roleStart with mapped cos profile reasoning null does not leak legacy cosReasoning or trailing space", async () => {
+  for (const keyed of [false, true]) {
+    const s = await server({ keyed });
+    s.engine.saveProfile({ name: "cos-bare", provider: "acp-agy", model: "gemini-4-neon", reasoning: null, permissionMode: "full", cachePolicy: null }, "owner");
+    s.engine.setJobMapping("cos", "cos-bare", "owner");
+    s.engine.retire("T-cos");
+    const started = await s.post(WRITES.roleStart, { role: "cos" });
+    assert.ok(started.ok, JSON.stringify(started));
+    const notice = s.engine.board().find((b) => b.body.includes("Thread T-new1"));
+    assert.ok(notice, `expected start notice (keyed=${keyed})`);
+    assert.match(notice.body, /\(gemini-4-neon\) in /, `no legacy reasoning or trailing space (keyed=${keyed}): ${notice.body}`);
+    assert.doesNotMatch(notice.body, /high/);
+    if (keyed) {
+      const row = s.db.prepare("SELECT context FROM spawn_intents WHERE address = 'cos'").get() as { context: string } | undefined;
+      assert.ok(row);
+      const ctx = JSON.parse(row.context) as { model: string; reasoning: string };
+      assert.equal(ctx.model, "gemini-4-neon");
+      assert.equal(ctx.reasoning, "");
+    }
+  }
+});
+
+test("existing-successor retry with a mapped cos profile on claude-code keeps profile fields instead of legacy cos settings", async () => {
+  const s = await server();
+  s.engine.saveProfile({ name: "cos-sonnet", provider: "claude-code", model: "claude-sonnet-5-5", reasoning: null, permissionMode: null, cachePolicy: null }, "owner");
+  s.engine.setJobMapping("cos", "cos-sonnet", "owner");
+  s.handoff(s.cosFolder);
+  s.threads.set("T-orphan-cos", {
+    id: "T-orphan-cos",
+    projectId: "bbp-home",
+    environmentId: "env-cos",
+    status: "idle",
+    archivedAt: null,
+    parentThreadId: null,
+    parentNotifications: "stuck",
+    visibility: "visible",
+    title: "Chief of Staff",
+    providerId: "claude-code",
+    metadata: { role: "cos", project: null, successorOf: "T-cos" },
+  });
+  const r = await s.move("T-cos");
+  assert.ok(r.ok, JSON.stringify(r));
+  assert.equal(s.spawns.length, 0);
+  assert.equal(s.engine.agentByAddress("cos")!.threadId, "T-orphan-cos");
+  const movedNotice = s.engine.board().find((b) => b.title.includes("cos moved"));
+  assert.ok(movedNotice, "expected move notice on board");
+  assert.match(movedNotice.body, /claude-code claude-sonnet-5-5;/);
+  assert.doesNotMatch(movedNotice.body, /claude-opus-5-5/);
+});
+
+test("roleStart and startLead ignore steward and lead job mappings", async () => {
+  const s = await server();
+  s.engine.saveProfile({ name: "neon", provider: "acp-agy", model: "gemini-4-neon", reasoning: "high", permissionMode: "full", cachePolicy: null }, "owner");
+  s.engine.setJobMapping("steward", "neon", "owner");
+  s.engine.setJobMapping("lead", "neon", "owner");
+
+  const st = await s.post(WRITES.roleStart, { role: "steward" });
+  assert.ok(st.ok, JSON.stringify(st));
+  assert.equal(s.spawns[0]!.providerId, "claude-code");
+  assert.equal(s.spawns[0]!.model, "claude-sonnet-5-5");
+  assert.equal(s.spawns[0]!.pluginMetadata.profile, undefined);
+  assert.equal(s.spawns[0]!.pluginMetadata.job, undefined);
+
+  s.engine.retire("T-lead");
+  const ld = await s.post(WRITES.startLead, { slug: "demo" });
+  assert.ok(ld.ok, JSON.stringify(ld));
+  assert.equal(s.spawns[1]!.providerId, "claude-code");
+  assert.equal(s.spawns[1]!.model, "claude-opus-5-5");
+  assert.equal(s.spawns[1]!.pluginMetadata.profile, undefined);
+  assert.equal(s.spawns[1]!.pluginMetadata.job, undefined);
 });

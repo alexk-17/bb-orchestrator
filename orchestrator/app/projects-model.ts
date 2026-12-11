@@ -160,6 +160,7 @@ export type ProjectCallout = {
 
 export type OffClockAction = {
   slug: string;
+  name?: string;
   kind: "resume" | "startLead" | "restore" | "open";
   label: string;
   reason: string;
@@ -352,10 +353,11 @@ export function partitionProjects(
 
 export function offClockActions(offClock: readonly Project[]): OffClockAction[] {
   return offClock.map((p) => {
-    if (p.archivedAt != null) return { slug: p.slug, kind: "restore", label: "Bring back", reason: "archived" };
-    if (p.heldAt != null) return { slug: p.slug, kind: "resume", label: "Resume", reason: "on hold" };
-    if (!isLeadLive(p.lead)) return { slug: p.slug, kind: "startLead", label: "Start lead", reason: "no lead" };
-    return { slug: p.slug, kind: "open", label: "Open", reason: "quiet" };
+    const name = p.name?.trim() || p.slug;
+    if (p.archivedAt != null) return { slug: p.slug, name, kind: "restore", label: "Bring back", reason: "archived" };
+    if (p.heldAt != null) return { slug: p.slug, name, kind: "resume", label: "Resume", reason: "on hold" };
+    if (!isLeadLive(p.lead)) return { slug: p.slug, name, kind: "startLead", label: "Start lead", reason: "no lead" };
+    return { slug: p.slug, name, kind: "open", label: "Open", reason: "quiet" };
   });
 }
 
@@ -426,7 +428,7 @@ export function deriveAlsoInMotion({
       id: p.slug,
       kind: "scoping",
       slug: p.slug,
-      title: p.slug,
+      title: p.name?.trim() || p.slug,
       sub,
       badge: "scoping",
       scopeKey: kids[0]?.entry.key ?? p.slug,
@@ -553,7 +555,7 @@ export function tellLeadItems(projects: readonly Project[], cos: string, rawQuer
       id: `lead:${p.slug}`,
       kind: "lead",
       slug: p.slug,
-      label: p.slug,
+      label: p.name?.trim() || p.slug,
       sub: projectStatusLine(p),
     });
   }
@@ -572,7 +574,7 @@ export function tellLeadItems(projects: readonly Project[], cos: string, rawQuer
       id: `${a.kind}:${a.slug}`,
       kind: a.kind,
       slug: a.slug,
-      label: `${a.label} · ${a.slug}`,
+      label: `${a.label} · ${a.name ?? a.slug}`,
       sub: a.reason,
     });
   }
@@ -605,9 +607,18 @@ export function tellLeadWrite(
   return { path: WRITES.restoreProject, body: { slug: target.slug }, where: `lead:${target.slug}` };
 }
 
-/** The sheet as it can show: one whose ask, project or whole list has gone is closed, never an empty sheet over a hidden rail. */
-export function liveSheet(sheet: DockSheet, items: readonly { id: string }[], projects: readonly { slug: string }[], needs?: Pick<NeedsYou, "deferred" | "triaging" | "actions">): DockSheet {
-  if (sheet?.kind === "item" && !items.some((i) => i.id === sheet.id)) return null;
+export function liveSheet(
+  sheet: DockSheet,
+  items: readonly { id: string }[],
+  projects: readonly { slug: string }[],
+  needs?: Pick<NeedsYou, "deferred" | "triaging" | "actions">,
+  deliverables?: readonly { id: string; state?: string }[],
+): DockSheet {
+  if (sheet?.kind === "item") {
+    if (items.some((i) => i.id === sheet.id)) return sheet;
+    if (sheet.deliverable && deliverables?.some((d) => d.id === sheet.id && d.state !== "withdrawn")) return sheet;
+    return null;
+  }
   if (sheet?.kind === "talk" && !projects.some((p) => p.slug === sheet.slug)) return null;
   if (sheet?.kind === "extra" && needs) {
     const left = sheet.tab === "deferred" ? needs.deferred.length : sheet.tab === "triaging" ? needs.triaging.length : (needs.actions ?? []).filter((a) => a.state === "done").length;
@@ -616,13 +627,9 @@ export function liveSheet(sheet: DockSheet, items: readonly { id: string }[], pr
   return sheet;
 }
 
-/**
- * Where focus goes once the sheet closes or a rail ask leaves: a place in the rail's full list of asks (so the ask that
- * took the answered one's place), "opener" for whatever opened a talk or list sheet, or null to leave focus alone.
- */
 export function railFocusAt(was: DockSheet, now: DockSheet, ids: readonly string[], last: { id: string; at: number } | null): number | "opener" | null {
   if (was !== null && now === null) {
-    if (was.kind !== "item") return "opener";
+    if (was.kind !== "item" || was.deliverable) return "opener";
     const at = ids.indexOf(was.id);
     if (at >= 0) return at;
     return last?.id === was.id ? last.at : 0;

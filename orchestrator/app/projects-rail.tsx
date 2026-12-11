@@ -1,6 +1,6 @@
 import { matchesAction } from "./action-cache.ts";
 import { ActionError, Sent } from "./action-feedback.tsx";
-import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from "react";
 import { useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 import { WRITES, type Board, type BoardTask, type Card, type Deliverables, type NeedsYou, type OwnerAction, type Roster } from "../contract.ts";
 import { ACCENT_VAR, sectionColor } from "./accent.ts";
@@ -11,6 +11,7 @@ import { useCoarsePointer } from "./phone.ts";
 import { AskStep } from "./phone-steps.tsx";
 import { FlatBlocks } from "./visual-blocks.tsx";
 import { StatusBadge } from "./status-badge.tsx";
+import { buildProjectNameMap, projectDisplayName, useIdentity } from "./identity.ts";
 import { sidebarFace } from "./faces.ts";
 import type { TargetLike } from "./keys.ts";
 import { CardView, OwnerInteraction, OwnerProof, cardActions, useArming } from "./needs-you.tsx";
@@ -51,7 +52,7 @@ type Arming = ReturnType<typeof useArming>;
 
 export type DockSheet =
   | { kind: "talk"; slug: string }
-  | { kind: "item"; id: string }
+  | { kind: "item"; id: string; deliverable?: boolean }
   | { kind: "extra"; tab: "deferred" | "triaging" | "done" }
   | null;
 
@@ -765,6 +766,7 @@ export function NeedsWordSection({
   items,
   needs,
   leadByProject,
+  nameByProject: propNameByProject,
   arming,
   now,
   busy,
@@ -779,6 +781,7 @@ export function NeedsWordSection({
   items: OwnerItem[];
   needs?: NeedsYou;
   leadByProject?: ReadonlyMap<string, string>;
+  nameByProject?: ReadonlyMap<string, string>;
   arming: Arming;
   now: number;
   busy: boolean;
@@ -791,10 +794,16 @@ export function NeedsWordSection({
   onInspect: (id: string) => void;
   onOpenExtra: (tab: "deferred" | "triaging" | "done") => void;
 }) {
+  const identityNames = useIdentity().projectNames;
+  const nameByProject = useMemo(() => {
+    const map = buildProjectNameMap(identityNames);
+    if (propNameByProject) for (const [k, v] of propNameByProject) map.set(k, v);
+    return map;
+  }, [identityNames, propNameByProject]);
   const [sectionOpen, setSectionOpen] = useState(true);
   const [filter, setFilter] = useState<NeedsFilter>(initialFilter);
   const [expandedGroupLists, setExpandedGroupLists] = useState<ReadonlySet<string>>(() => new Set());
-  const grouped = buildNeedsYouGroups(items, { filter, now, leadByProject });
+  const grouped = buildNeedsYouGroups(items, { filter, now, leadByProject, nameByProject });
 
   const hasSeededOpen = useRef(initialOpenGroups !== undefined || grouped.defaultOpenKey !== null);
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(() => {
@@ -829,7 +838,7 @@ export function NeedsWordSection({
 
   const selectFilter = (next: NeedsFilter) => {
     setFilter(next);
-    const preview = buildNeedsYouGroups(items, { filter: next, now, leadByProject });
+    const preview = buildNeedsYouGroups(items, { filter: next, now, leadByProject, nameByProject });
     if (next === "all") {
       setOpenGroups(preview.defaultOpenKey ? new Set([preview.defaultOpenKey]) : new Set());
     } else {
@@ -1207,6 +1216,8 @@ export function DockedSheet({
 }) {
   const sheetRef = useRef<HTMLElement>(null);
   const touch = useCoarsePointer();
+  const identityNames = useIdentity().projectNames;
+  const nameByProject = useMemo(() => buildProjectNameMap(identityNames, projects), [identityNames, projects]);
   // An arm root must be an ancestor of its cards, never a portal: its pass measures only the cards under it.
   const arming = useArming(sheetRef);
   const sheetKey = sheet.kind === "talk" ? `talk:${sheet.slug}` : sheet.kind === "item" ? `item:${sheet.id}` : `extra:${sheet.tab}`;
@@ -1262,14 +1273,15 @@ export function DockedSheet({
         echo
       />
     );
+    const projectLabel = projectDisplayName(project, nameByProject);
     return (
-      <aside ref={sheetRef} tabIndex={-1} onKeyDown={onSheetKey} className="p-sheet orch-cc outline-none" role="dialog" data-arm-root="" aria-label={`Talk to lead: ${project.slug}`} data-talk-sheet={project.slug}>
+      <aside ref={sheetRef} tabIndex={-1} onKeyDown={onSheetKey} className="p-sheet orch-cc outline-none" role="dialog" data-arm-root="" aria-label={`Talk to lead: ${projectLabel}`} data-talk-sheet={project.slug}>
         <div className="p-sheet-head">
           <SheetBackButton onBack={onClose} />
           {avatar(project, lead, dotTone)}
           <div className="min-w-0 flex-1">
             <div className="p-sheet-title">
-              {project.slug} · lead:{project.slug}
+              {projectLabel} · lead:{project.slug}
             </div>
             <div className="p-sheet-sub">{sub}</div>
           </div>
@@ -1277,7 +1289,7 @@ export function DockedSheet({
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label={`Open ${project.slug}`}
+            aria-label={`Open ${projectLabel}`}
             title="Open project"
             onClick={() => onOpenProject(project.slug)}
           >
@@ -1294,7 +1306,23 @@ export function DockedSheet({
   }
 
   if (sheet.kind === "item") {
-    const item = itemsByAge.find((i) => i.id === sheet.id);
+    const foundItem = itemsByAge.find((i) => i.id === sheet.id);
+    const foundDeliverable =
+      !foundItem && sheet.deliverable
+        ? deliverables?.find((d) => d.id === sheet.id && d.state !== "withdrawn")
+        : undefined;
+    const item: OwnerItem | undefined =
+      foundItem ??
+      (foundDeliverable
+        ? {
+            kind: "review",
+            proof: foundDeliverable,
+            project: foundDeliverable.project,
+            at: foundDeliverable.updatedAt,
+            title: foundDeliverable.title,
+            id: foundDeliverable.id,
+          }
+        : undefined);
     if (!item) return null;
     const act = cardActions(arming, after);
     return (
@@ -1302,7 +1330,7 @@ export function DockedSheet({
         <div className="p-sheet-head">
           <SheetBackButton onBack={onClose} />
           <div className="min-w-0 flex-1">
-            <div className="p-sheet-title">{normalizeGroupProject(item.project) ?? "No project"}</div>
+            <div className="p-sheet-title">{projectDisplayName(normalizeGroupProject(item.project), nameByProject)}</div>
             <div className="p-sheet-sub">{railItemKindLabel(item)} · {ago(item.at, now)}</div>
           </div>
           {normalizeGroupProject(item.project) ? (
@@ -1434,6 +1462,7 @@ export function ExtraSheetPanel({
   const rootRef = sheetRef ?? localRef;
   const arming = useArming(rootRef);
   const act = cardActions(arming, after);
+  const extraNames = useIdentity().projectNames;
   const deferred: Card[] = needs?.deferred ?? [];
   const triaging = needs?.triaging ?? [];
   const doneActions = (needs?.actions ?? []).filter((a) => a.state === "done");
@@ -1466,7 +1495,7 @@ export function ExtraSheetPanel({
                   </div>
                 ) : (
                   <div key={card.id} data-card={card.id} data-rev={card.rev} className="flex flex-col gap-1 border-b pb-3 last:border-b-0">
-                    <div className="text-xs font-semibold text-foreground">{card.project ?? "No project"}</div>
+                    <div className="text-xs font-semibold text-foreground">{projectDisplayName(card.project, extraNames)}</div>
                     <div className="text-sm text-foreground">{card.title}</div>
                     <div className="text-xs text-muted-foreground">
                       {card.deferredUntil ? `Until ${when(card.deferredUntil)}` : "Until you bring it back"}
@@ -1481,7 +1510,7 @@ export function ExtraSheetPanel({
             : tab === "triaging"
               ? triaging.map((card) => (
                   <div key={card.id} data-triaging={card.id} className="flex flex-col gap-1 border-b pb-3 last:border-b-0">
-                    <div className="text-xs font-semibold text-foreground">{card.project ?? "No project"}</div>
+                    <div className="text-xs font-semibold text-foreground">{projectDisplayName(card.project, extraNames)}</div>
                     <div className="text-sm text-foreground">{card.title}</div>
                     <div className="text-xs text-muted-foreground">
                       {card.origin}

@@ -122,6 +122,8 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
   const [width, measure] = useElementWidth();
   const [picked, setPicked] = useState<string | null>(focus);
   const root = useRef<HTMLDivElement | null>(null);
+  const { projectNames } = useIdentity();
+  const nameOf = (slug: string) => projects?.find((x) => x.slug === slug)?.name?.trim() || projectNames?.[slug]?.trim() || projectTitle(slug);
   const arming = useArming(root);
   useEffect(() => {
     if (focus) setPicked(focus);
@@ -173,7 +175,7 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
         />
       </div>
     );
-  for (const e of entries) labels.set(e.key, `${projectTitle(e.slug)} › ${entryWord(e)}`);
+  for (const e of entries) labels.set(e.key, `${nameOf(e.slug)} › ${entryWord(e)}`);
   const pickedSlug = picked?.split("/")[0] ?? null;
   const entry = entries.find((e) => e.key === picked) ?? entries.find((e) => e.slug === pickedSlug) ?? entries[0]!;
   const left = picked && !entries.some((e) => e.key === picked) ? labels.get(picked) ?? null : null;
@@ -224,10 +226,10 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
   const listNav = (
     <nav className="orch-scope__list" aria-label="Scoping">
       {groups.map(({ p, entries: es }) => (
-        <div key={p.slug} className="orch-scope__group" role="group" aria-label={projectTitle(p.slug)} data-scope-group={p.slug}>
+        <div key={p.slug} className="orch-scope__group" role="group" aria-label={nameOf(p.slug)} data-scope-group={p.slug}>
           <h3 className="m-0 flex min-w-0 items-center gap-2 px-1 text-sm font-semibold" title={p.slug}>
             <AgentFace face={monOf(`lead:${p.slug}`)} address={`lead:${p.slug}`} size={24} boost={false} />
-            <span className="truncate">{projectTitle(p.slug)}</span>
+            <span className="truncate">{nameOf(p.slug)}</span>
             {p.whole === false ? <span className="shrink-0 text-xs font-normal text-muted-foreground">active</span> : null}
           </h3>
           <ItemGroup className="gap-2">
@@ -262,10 +264,10 @@ export function ScopeView({ q, projects, deliverables, refetchAll, mons, accents
     </nav>
   );
   const head = (
-    <UiCard role="region" aria-label={`${projectTitle(open.slug)} › ${entryTitle(entry).title}`} className="orch-scope__head gap-3 py-4" data-scope-project={open.slug} data-scope-entry={entry.key}>
+    <UiCard role="region" aria-label={`${nameOf(open.slug)} › ${entryTitle(entry).title}`} className="orch-scope__head gap-3 py-4" data-scope-project={open.slug} data-scope-entry={entry.key}>
       <CardHeader className="px-4">
         <CardTitle role="heading" aria-level={2} className="flex min-w-0 items-center gap-1.5 text-base leading-6">
-          <span className="shrink-0">{projectTitle(open.slug)}</span>
+          <span className="shrink-0">{nameOf(open.slug)}</span>
           <ChevronRight aria-hidden className="size-4 shrink-0 text-muted-foreground" />
           <span className="min-w-0 truncate font-medium" title={entry.task?.name}>
             {entryTitle(entry).title}

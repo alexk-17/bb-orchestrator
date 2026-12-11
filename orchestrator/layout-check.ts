@@ -59,6 +59,7 @@ async function surfaces(): Promise<Surface[]> {
   const { PhoneStep } = await importTsx<typeof import("./app/phone-steps.tsx")>("app/phone-steps.tsx");
   const { MoveProjects } = await importTsx<typeof import("./app/move-projects.tsx")>("app/move-projects.tsx");
   const { ProjectExpandBody } = await importTsx<typeof import("./app/project-expand.tsx")>("app/project-expand.tsx");
+  const { ThreadFlow } = await importTsx<typeof import("./app/thread-flow.tsx")>("app/thread-flow.tsx");
   const { buildLanes } = await import("./app/lanes.ts");
 
   const pane = (inner: ReactElement) => h("div", { style: { padding: "0 var(--orch-pane-pad, 1rem)" } }, inner);
@@ -237,6 +238,45 @@ async function surfaces(): Promise<Surface[]> {
 
   const panelWidths = [PROJECTS_RAIL_MIN, PROJECTS_RAIL_DEFAULT, wideRailWidth(1440)] as const;
 
+  const denseFlowModel = {
+    lead: {
+      address: `lead:${PROJECT}`,
+      threadId: "thr-lead",
+      name: "Nora",
+      state: "running" as const,
+      model: "Claude",
+      outputs: [],
+    },
+    threads: [
+      {
+        address: `thread:${PROJECT}:139`,
+        num: "#139",
+        threadId: "thr-139",
+        title: "Frontend · Take over the synthetic queued-send stack with a long title",
+        tooltip: null,
+        state: "blocked" as const,
+        stage: "building" as const,
+        backTo: true,
+        waitLabel: "changes asked",
+        model: "Claude",
+        outputs: [
+          {
+            id: `pr:${PR_URL}`,
+            kind: "pr-open" as const,
+            label: "#11705",
+            sub: "changes asked",
+            tone: "bad" as const,
+            waiting: true,
+            url: PR_URL,
+          },
+        ],
+        threadDeps: [{ toAddress: `thread:${PROJECT}:144`, toNum: "#144", label: "waiting", blocked: true }],
+      },
+    ],
+    resolvedCount: 0,
+    resolvedRecent: [],
+  };
+
   return [
     ...panelWidths.map((pw): Surface => ({
       name: `projects rail (panel ${pw})`, at: [1440], card: "[data-ask-item], [data-needs-group-trigger]", text: ".p-rail-ask-body",
@@ -283,10 +323,23 @@ async function surfaces(): Promise<Surface[]> {
       render: async () => h(MoveProjects, { projects: [busyProject as never], roster: busyRoster as never, lanes: busyLanes, queue, reviews: [], needs: needs as never, deliverables: [busyDeliverable] as never, now: NOW, cos: "CoS", after() {}, openProject() {}, picked: null, onPick() {}, phone: true }),
     },
     {
+      name: "thread flow dense badges",
+      at: [1440, 390],
+      phone: true,
+      card: "[data-thread-flow]",
+      text: ".tf-node-title",
+      render: async (w) =>
+        h(
+          "div",
+          { style: { width: w >= 1000 ? 640 : w, padding: 12 } },
+          h(ThreadFlow, { model: denseFlowModel, phone: w < 500 }),
+        ),
+    },
+    {
       name: "expanded project card",
       at: [1440, 864],
       card: "[data-project-expand], [data-expand-toggle]",
-      text: "[data-stale-wait-toggle] > span:first-of-type, [data-expand-deliverable] > span:first-of-type",
+      text: "[data-stale-wait-toggle] > span:first-of-type, [data-expand-deliverable] > span:first-of-type, .tf-node-title",
       render: async () =>
         h(MoveProjects, {
           projects: [busyProject as never],
@@ -309,7 +362,7 @@ async function surfaces(): Promise<Surface[]> {
       name: "expanded project card (narrow)",
       at: [390, 350],
       card: "[data-project-expand]",
-      text: "[data-stale-wait-toggle] > span:first-of-type, [data-expand-deliverable] > span:first-of-type",
+      text: "[data-stale-wait-toggle] > span:first-of-type, [data-expand-deliverable] > span:first-of-type, .tf-node-title",
       render: async () =>
         pane(
           h(ProjectExpandBody, {
@@ -332,7 +385,7 @@ async function surfaces(): Promise<Surface[]> {
       at: [390, 350],
       phone: true,
       card: "[data-project-expand]",
-      text: "[data-stale-wait-toggle] > span:first-of-type, [data-expand-deliverable] > span:first-of-type",
+      text: "[data-stale-wait-toggle] > span:first-of-type, [data-expand-deliverable] > span:first-of-type, .tf-node-title",
       render: async () =>
         h(MoveProjects, {
           phone: true,
@@ -434,6 +487,10 @@ async function lay(browser: Browser, s: Surface, at: Width, css: string, bb: { d
         const tw = Math.round(t.getBoundingClientRect().width);
         textMin = textMin === null ? tw : Math.min(textMin, tw);
         if (tw < min) found.push(`${id}: text column ${tw}px, under ${min}px`);
+      }
+      for (const lbl of c.querySelectorAll<HTMLElement>("[data-thread-flow] .tf-node-title, [data-thread-flow] .tf-out-main > span")) {
+        const lw = Math.round(lbl.getBoundingClientRect().width);
+        if (lw <= 0) found.push(`${id}: flow label ${name(lbl)} collapsed to ${lw}px`);
       }
     }
     if (document.documentElement.scrollWidth > innerWidth + 1) found.push(`page scrolls sideways: ${document.documentElement.scrollWidth}px in ${innerWidth}px`);

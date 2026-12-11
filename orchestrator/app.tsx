@@ -19,7 +19,7 @@ import { definePluginApp, experimental_useRpcQuery, useBbNavigate, useRealtime }
 import { CHANGED_CHANNEL, rpcContract } from "./contract.ts";
 import { withPlans } from "./app/command-center.ts";
 import { touches } from "./change-notice.ts";
-import { DEFAULT_IDENTITY, IdentityContext } from "./app/identity.ts";
+import { DEFAULT_IDENTITY, IdentityContext, projectDisplayName, type ProjectNames } from "./app/identity.ts";
 import { CosChat } from "./app/cos-chat.tsx";
 import { AlertsView } from "./app/alerts.tsx";
 import { StartHere } from "./app/start-here.tsx";
@@ -154,8 +154,8 @@ function saveJournal(j: Journal) {
 }
 const HINT_KEY = "orchestrator.hint.drag.v1";
 
-function titleOf(r: Route): string {
-  if (r.view === "projects" && r.path[0]) return r.path[0];
+function titleOf(r: Route, projectNames?: ProjectNames): string {
+  if (r.view === "projects" && r.path[0]) return projectDisplayName(r.path[0], projectNames);
   return MAIN.find((m) => m.id === r.view)?.label ?? WATCH.find((w) => w.id === r.view)?.label ?? VIEWS.find((v) => v.id === r.view)?.label ?? r.view;
 }
 
@@ -910,7 +910,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
             <PaneLayout
               layout={drawn}
               solo={solo}
-              title={titleOf}
+              title={(r) => titleOf(r, config.data?.projectNames)}
               render={render}
               fill={(v) => v === "alerts" || v === "chat" || v === "cloud" || v === "gameboy"}
               wide={(v) => v === "projects" || v === "deliverables" || v === "open-prs" || v === "multiplayer" || v === "coderabbit"}

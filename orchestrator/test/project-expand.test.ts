@@ -2,8 +2,10 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { createElement as h } from "react";
+import { flushSync } from "react-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { cleanTsx, importTsx, stubSdkApp } from "./tsx-render.ts";
+import { installDom } from "./mini-dom.ts";
 import { card, project as baseProject, proof } from "./fixtures/drilldown.ts";
 import { Engine, type DeliverResult } from "../core/engine.ts";
 import { STALE_WAIT_RULE } from "../core/history.ts";
@@ -19,7 +21,9 @@ Object.assign(globalThis, { __bbPluginRuntime: { pluginSdkApp: sdkApp } });
 
 const { MoveProjects } = await importTsx<typeof import("../app/move-projects.tsx")>("app/move-projects.tsx");
 const { ProjectDetail } = await importTsx<typeof import("../app/project-detail.tsx")>("app/project-detail.tsx");
-const { buildThreadFlow, FLOW_DEFAULT_SHOWN } = await importTsx<typeof import("../app/thread-flow.tsx")>("app/thread-flow.tsx");
+const { formatDeliverablesMetrics, formatOpenPrsMetrics, formatWaitsMetrics, projectExpandCss } = await importTsx<typeof import("../app/project-expand.tsx")>("app/project-expand.tsx");
+const { workstreamCss } = await importTsx<typeof import("../app/workstream-lines.tsx")>("app/workstream-lines.tsx");
+const { ThreadFlow, buildThreadFlow, FLOW_DEFAULT_SHOWN, threadFlowCss } = await importTsx<typeof import("../app/thread-flow.tsx")>("app/thread-flow.tsx");
 
 const NOW = Date.parse("2026-12-09T18:30:00Z");
 const HOUR = 3_600_000;
@@ -249,10 +253,12 @@ test("desktop MoveProjects keeps rows collapsed by default and expands inline in
   for (let i = 1; i < order.length; i++) {
     assert.ok(order[i]! > order[i - 1]!, `section ${i} follows section ${i - 1}`);
   }
-  assert.ok(expanded.includes('data-fold-section="waits" data-fold-open="false"'), "Waiting on starts collapsed on a fresh viewer");
-  assert.ok(expanded.includes('data-fold-section="prs" data-fold-open="false"'), "Open PRs starts collapsed on a fresh viewer");
-  assert.ok(expanded.includes('data-fold-section="deliverable" data-fold-open="false"'), "Deliverables starts collapsed on a fresh viewer");
-  assert.ok(expanded.includes("3 live · 2 folded"), "Waiting on header shows count summary while collapsed");
+  assert.ok(expanded.includes('data-fold-section="waits" data-fold-open="false" data-fold-bar="true"'), "Waiting on starts collapsed in a section bar on a fresh viewer");
+  assert.ok(expanded.includes('data-fold-section="prs" data-fold-open="false" data-fold-bar="true"'), "Open PRs starts collapsed in a section bar on a fresh viewer");
+  assert.ok(expanded.includes('data-fold-section="deliverable" data-fold-open="false" data-fold-bar="true"'), "Deliverables starts collapsed in a section bar on a fresh viewer");
+  assert.ok(expanded.includes("1 lead · 2 replies · 2 folded"), "Waiting on header shows kind metrics while collapsed");
+  assert.ok(expanded.includes("1 in review · 1 handed off"), "Open PRs header shows state metrics while collapsed");
+  assert.ok(expanded.includes("1 approved"), "Deliverables header shows review state metrics while collapsed");
   assert.ok(expanded.includes('data-flow-node="thread"'), "renders clickable thread flow nodes");
   assert.ok(expanded.includes('data-flow-node="pr-open"'), "renders clickable PR flow node");
   assert.ok(expanded.includes('data-expand-talk="preview-env"'), "renders Talk to lead inside expanded card");
@@ -660,7 +666,7 @@ test("buildThreadFlow sorts resolvedRecent by resolution time descending before 
   );
 });
 
-test("Waiting on subtitle shows 'N live · M folded' and never '0 live' above folded stale waits", () => {
+test("Waiting on subtitle shows kind metrics with folded count and never '0 live' above folded stale waits", () => {
   const lanes = buildLanes(sampleRoster as never, undefined);
   const bothHtml = renderToStaticMarkup(
     h(MoveProjects, {
@@ -678,7 +684,7 @@ test("Waiting on subtitle shows 'N live · M folded' and never '0 live' above fo
       onPick() {},
     }),
   );
-  assert.ok(bothHtml.includes("3 live · 2 folded"), "shows both live and folded counts");
+  assert.ok(bothHtml.includes("1 lead · 2 replies · 2 folded"), "shows kind breakdown and folded count");
 
   const foldedOnlyProject = {
     ...sampleProject,
@@ -702,4 +708,315 @@ test("Waiting on subtitle shows 'N live · M folded' and never '0 live' above fo
   );
   assert.ok(foldedOnlyHtml.includes("2 folded"), "shows folded count when live is 0");
   assert.ok(!foldedOnlyHtml.includes("0 live"), "never shows '0 live' above folded stale waits");
+});
+
+test("ThreadFlow renders the node graph with connectors, dotted PR arrows, and project outputs, while section bars wrap every project section", () => {
+  const roster = [
+    makeAgent("lead", {
+      model: "claude-opus-5-5",
+      provider: "claude-code",
+      persona: { name: "Nora", title: "Lead", image: "", credit: null, team: [], partner: null },
+    }),
+    makeAgent(10, {
+      title: "Alpha feature",
+      status: "error",
+      engineStatus: "error",
+      model: "gemini-4-neon",
+      provider: "acp-agy",
+      pr: { url: "https://github.com/o/r/pull/810", number: 810, state: "open", attention: "changes_requested", checks: "passing", review: "changes_requested" },
+    }),
+    makeAgent(11, {
+      title: "Beta feature",
+      status: "active",
+      engineStatus: "active",
+      model: "claude-opus-5-5",
+      provider: "claude-code",
+      pr: { url: "https://github.com/o/r/pull/811", number: 811, state: "open", attention: "review_requested", checks: "passing", review: "review_required" },
+    }),
+  ];
+  const proj = {
+    ...sampleProject,
+    slug: "cedar-flow",
+    lead: { address: "lead:cedar-flow", threadId: "thr-lead", status: "idle", mon: null, persona: { name: "Nora", title: "Lead", image: "", credit: null, team: [], partner: null } },
+    prs: [
+      { number: 810, url: "https://github.com/o/r/pull/810", state: "open", checks: "passing", review: "changes_requested", attention: "changes_requested" },
+      { number: 811, url: "https://github.com/o/r/pull/811", state: "open", checks: "passing", review: "review_required", attention: "review_requested" },
+      { number: 812, url: "https://github.com/o/r/pull/812", state: "open", checks: "failing", review: "review_required", attention: "checks_failed" },
+    ],
+    handedOff: [],
+  };
+  const cedarRoster = roster.map((a) => ({ ...a, project: "cedar-flow", address: a.address.replace("preview-env", "cedar-flow") }));
+  const lanes = buildLanes(cedarRoster as never, undefined).get("cedar-flow") ?? [];
+  const flow = buildThreadFlow({
+    project: proj as never,
+    lanes,
+    workstreams: [
+      { id: "w10", stage: "building", backTo: true, title: "Alpha feature", taskId: null, taskTitle: null, taskColumn: null, threadId: "thr-10", address: "thread:cedar-flow:10", actor: "thread 10", pr: null, condition: "blocked", conditionTone: "bad", needsYou: false, blocked: true, failed: false, running: false, idle: false, itemId: null, scopeTaskId: null, since: null },
+      { id: "w11", stage: "in review", backTo: false, title: "Beta feature", taskId: null, taskTitle: null, taskColumn: null, threadId: "thr-11", address: "thread:cedar-flow:11", actor: "thread 11", pr: null, condition: "running", conditionTone: "ok", needsYou: false, blocked: false, failed: false, running: true, idle: false, itemId: null, scopeTaskId: null, since: null },
+    ],
+    now: NOW,
+  });
+
+  const html = renderToStaticMarkup(h(ThreadFlow, { model: flow })).replace(/<style[\s\S]*?<\/style>/g, "");
+  assert.ok(!html.includes("data-flow-group="), "no nested flow:lead group inside ThreadFlow");
+  assert.ok(html.includes('data-flow-node="lead"'), "renders clickable lead node card");
+  assert.ok(html.includes('data-flow-edge="lead-thread"'), "renders curved lead-to-thread connectors");
+  assert.ok(html.includes('data-flow-edge="thread-output"'), "renders thread-to-output arrows");
+  assert.ok(html.includes('stroke-dasharray="3 2"'), "renders dotted arrows for waiting PRs");
+  assert.ok(html.includes("Project outputs (1)"), "keeps unowned PR under Project outputs below the flow");
+  assert.doesNotMatch(threadFlowCss, /:has\(/, "no :has() in threadFlowCss");
+
+  const leadPos = html.indexOf('data-flow-node="lead"');
+  const t10Pos = html.indexOf('data-flow-thread="thread:cedar-flow:10"');
+  const pr810Pos = html.indexOf('data-flow-output="pr:https://github.com/o/r/pull/810"');
+  const t11Pos = html.indexOf('data-flow-thread="thread:cedar-flow:11"');
+  const pr811Pos = html.indexOf('data-flow-output="pr:https://github.com/o/r/pull/811"');
+  const projOutPos = html.indexOf('data-flow-row="lead-outputs"');
+  assert.ok(leadPos > 0 && t10Pos > leadPos && pr810Pos > t10Pos && t11Pos > pr810Pos && pr811Pos > t11Pos && projOutPos > pr811Pos, "flow order: lead -> thread 10 -> PR #810 -> thread 11 -> PR #811 -> Project outputs");
+
+  const cardHtml = renderToStaticMarkup(
+    h(MoveProjects, {
+      projects: [proj as never],
+      roster: cedarRoster as never,
+      lanes: buildLanes(cedarRoster as never, undefined),
+      queue: [],
+      reviews: [],
+      now: NOW,
+      cos: "Ada",
+      after() {},
+      openProject() {},
+      expandOnOpen: "cedar-flow",
+      picked: null,
+      onPick() {},
+    }),
+  ).replace(/<style[\s\S]*?<\/style>/g, "");
+  assert.ok(cardHtml.includes('data-fold-section="workstreams" data-fold-open="true" data-fold-bar="true"'), "Workstreams uses the boxed section bar");
+  assert.ok(cardHtml.includes('data-fold-section="thread-flow" data-fold-open="true" data-fold-bar="true"'), "Thread flow uses the boxed section bar");
+  assert.ok(cardHtml.includes('data-fold-section="prs" data-fold-open="false" data-fold-bar="true"'), "Open PRs uses the boxed section bar");
+  assert.doesNotMatch(projectExpandCss, /\.pe-sec\s*\+\s*\.pe-sec/, "no horizontal divider lines between expanded project sections");
+  assert.ok(!cardHtml.includes("flow:lead"), "no flow:lead fold key remains");
+
+  const mem = new Map<string, string>();
+  const store = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => void mem.set(k, v),
+    removeItem: (k: string) => void mem.delete(k),
+  };
+  saveCollapsed(projectFoldsKey("cedar-flow"), new Set(["c:thread-flow"]), store);
+  const prevStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { value: store, configurable: true });
+  try {
+    const folded = renderToStaticMarkup(
+      h(MoveProjects, {
+        projects: [proj as never],
+        roster: cedarRoster as never,
+        lanes: buildLanes(cedarRoster as never, undefined),
+        queue: [],
+        reviews: [],
+        now: NOW,
+        cos: "Ada",
+        after() {},
+        openProject() {},
+        expandOnOpen: "cedar-flow",
+        picked: null,
+        onPick() {},
+      }),
+    ).replace(/<style[\s\S]*?<\/style>/g, "");
+    assert.ok(folded.includes('data-fold-section="thread-flow" data-fold-open="false" data-fold-bar="true"'), "Thread flow bar persists folded under existing thread-flow fold key");
+    assert.equal((folded.match(/data-flow-node=/g) ?? []).length, 0, "folded Thread flow mounts zero flow nodes");
+  } finally {
+    if (prevStorage) Object.defineProperty(globalThis, "localStorage", prevStorage);
+    else delete (globalThis as { localStorage?: unknown }).localStorage;
+  }
+});
+
+test("buildThreadFlow resolves missing thread titles via taskId/PR/workstream taskTitle and wraps crowded badges on node cards", () => {
+  const prUrl = "https://github.com/o/r/pull/9139";
+  const roster = [
+    makeAgent("lead"),
+    makeAgent(139, {
+      title: null,
+      branch: null,
+      taskId: "t-parked",
+      status: "error",
+      engineStatus: "error",
+      model: "claude-opus-5-5",
+      provider: "claude-code",
+      pr: { url: prUrl, number: 9139, state: "open", attention: "changes_requested", checks: "failing", review: "changes_requested" },
+    }),
+  ];
+  const proj = {
+    ...sampleProject,
+    prs: [{ number: 9139, url: prUrl, state: "open", checks: "failing", review: "changes_requested", attention: "changes_requested" }],
+    handedOff: [],
+  };
+  const boardTasks = [
+    {
+      id: "t-parked",
+      project: "preview-env",
+      title: "Frontend · Take over the synthetic queued-send stack",
+      state: "open",
+      step: null,
+      column: "in_progress",
+      derived: "in_progress",
+      since: NOW - HOUR,
+      why: "",
+      hand: null,
+      sig: "s",
+      threads: [],
+      prs: [{ url: prUrl, number: 9139, state: "open", checks: "failing", review: "changes_requested", attention: "changes_requested", wait: null, at: NOW - HOUR, thread: "thread:preview-env:139", source: "github" }],
+      deliverables: [],
+      cards: [],
+    },
+  ];
+  const lanes = buildLanes(roster as never, undefined).get("preview-env") ?? [];
+  const flow = buildThreadFlow({
+    project: proj as never,
+    lanes,
+    boardTasks: boardTasks as never,
+    workstreams: [
+      { id: "w139", stage: "building", backTo: true, title: "Frontend · Take over the synthetic queued-send stack", taskId: "t-parked", taskTitle: "Frontend · Take over the synthetic queued-send stack", taskColumn: "in_progress", threadId: "thr-139", address: "thread:preview-env:139", actor: "thread 139", pr: null, condition: "blocked", conditionTone: "bad", needsYou: false, blocked: true, failed: false, running: false, idle: false, itemId: null, scopeTaskId: null, since: null },
+    ],
+    now: NOW,
+  });
+
+  assert.equal(flow.threads[0]?.title, "Frontend · Take over the synthetic queued-send stack", "falls back to board task / PR task title when agent.title is null");
+  const html = renderToStaticMarkup(h(ThreadFlow, { model: flow })).replace(/<style[\s\S]*?<\/style>/g, "");
+  assert.ok(html.includes('class="tf-node-title" title="Frontend · Take over the synthetic queued-send stack">Frontend · Take over the synthetic queued-send stack<'), "renders thread title inside .tf-node-title");
+  assert.match(threadFlowCss, /\.tf-node-top\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(threadFlowCss, /\.tf-node-head\[data-has-title="true"\]\s*\{[^}]*min-width:\s*min\(224px,\s*100%\)/);
+  assert.match(threadFlowCss, /\.tf-node-meta\s*\{[^}]*flex-wrap:\s*wrap/);
+  assert.match(threadFlowCss, /\.tf-out-btn\s*\{[^}]*flex-wrap:\s*wrap/);
+});
+
+test("formatWaitsMetrics, formatOpenPrsMetrics, and formatDeliverablesMetrics summarize each section", () => {
+  const wait = (kind: string) => ({ source: "live" as const, kind, ref: null, who: null, label: null, since: null, unchanged: false, note: null });
+  const stale = (id: string) => ({ id, who: "lead:alpha", label: "ping", since: NOW - 2 * DAY, expired: false });
+  assert.equal(formatWaitsMetrics([wait("owner"), wait("pr")], []), "1 on you · 1 PR");
+  assert.equal(
+    formatWaitsMetrics([wait("card"), wait("merge"), wait("pr-blocked"), wait("ci"), wait("lead"), wait("reply"), wait("reply")], [stale("s1")]),
+    "1 on you · 2 PRs · 1 CI · 1 lead · 2 replies · 1 folded",
+  );
+  assert.equal(formatWaitsMetrics([], [stale("s1"), stale("s2")]), "2 folded");
+
+  const pr = (over: Partial<{ state: string; checks: string | null; review: string | null; attention: string | null }>) => ({
+    pr: { number: 1, url: "https://github.com/example-org/repo/pull/1", state: "open", checks: "passing", review: null, attention: null, ...over },
+  });
+  assert.equal(formatOpenPrsMetrics([], 0), "none open");
+  assert.equal(
+    formatOpenPrsMetrics(
+      [
+        pr({ checks: "failing" }),
+        pr({ checks: "failing" }),
+        pr({ attention: "checks_failed" }),
+        pr({ review: "changes_requested" }),
+        pr({ review: "approved" }),
+        pr({ review: "approved" }),
+      ],
+      0,
+    ),
+    "3 checks failing · 1 changes asked · 2 approved",
+  );
+  assert.equal(
+    formatOpenPrsMetrics(
+      [
+        pr({ attention: "conflicts" }),
+        pr({ attention: "blocked" }),
+        pr({ attention: "ready_to_merge" }),
+        pr({ review: "review_required" }),
+        pr({ checks: "pending" }),
+        pr({ state: "draft" }),
+        pr({}),
+      ],
+      2,
+    ),
+    "1 conflicts · 1 blocked · 1 ready to merge · 1 in review · 1 checks running · 1 draft · 1 open · 2 handed off",
+  );
+
+  assert.equal(
+    formatDeliverablesMetrics([
+      { state: "review" },
+      { state: "review" },
+      ...Array.from({ length: 21 }, () => ({ state: "approved" as const })),
+      { state: "withdrawn" },
+    ]),
+    "2 in review · 21 approved",
+  );
+  assert.equal(
+    formatDeliverablesMetrics([{ state: "changes" }, { state: "approved" }]),
+    "1 changes asked · 1 approved",
+  );
+});
+
+test("Workstreams group rows draw a grey git-graph rail with stage-colored nodes, curved branches, and no tail below the last row", () => {
+  const lanes = buildLanes(sampleRoster as never, undefined);
+  const html = renderToStaticMarkup(
+    h(MoveProjects, {
+      projects: [sampleProject as never],
+      roster: sampleRoster as never,
+      lanes,
+      queue: [],
+      reviews: [],
+      deliverables: [sampleDeliverable] as never,
+      now: NOW,
+      cos: "Ada",
+      after() {},
+      openProject() {},
+      expandOnOpen: "preview-env",
+      picked: null,
+      onPick() {},
+    }),
+  ).replace(/<style[\s\S]*?<\/style>/g, "");
+
+  assert.ok(html.includes('data-ws-graph="true"'), "workstream group body uses git-graph mode");
+  const items = html.match(/data-ws-graph-item="/g) ?? [];
+  const lastItems = html.match(/data-ws-graph-last="true"/g) ?? [];
+  const tails = html.match(/class="ws-graph-tail"/g) ?? [];
+  const dots = html.match(/class="ws-graph-dot"/g) ?? [];
+  assert.ok(items.length >= 2, "renders multiple workstream graph rows");
+  assert.equal(dots.length, items.length, "one stage-colored node dot per workstream row");
+  assert.equal(tails.length, items.length - lastItems.length, "rail ends at the last row's node with no tail below it");
+  assert.ok(html.includes('d="M 12 5 C 12 11.5 15 14 23 14"'), "draws curved branch from rail into each row");
+  assert.doesNotMatch(workstreamCss, /:has\(/, "no :has() in workstreamCss");
+});
+
+test("clicking a Deliverables row in an opened project card opens that deliverable in the right rail DockedSheet", async (t) => {
+  const dom = installDom();
+  t.after(() => dom.cleanup());
+  const lanes = buildLanes(sampleRoster as never, undefined);
+  const view = await dom.mount(
+    h(MoveProjects, {
+      projects: [sampleProject as never],
+      roster: sampleRoster as never,
+      lanes,
+      queue: [],
+      reviews: [],
+      deliverables: [sampleDeliverable] as never,
+      now: NOW,
+      cos: "Ada",
+      after() {},
+      openProject() {},
+      expandOnOpen: "preview-env",
+      picked: null,
+      onPick() {},
+    }),
+  );
+
+  const delivToggle = view.container.querySelector('[data-fold-toggle="deliverable"]') as HTMLElement | null;
+  assert.ok(delivToggle, "Deliverables fold bar renders");
+  flushSync(() => delivToggle.click());
+
+  const delivRow = view.container.querySelector('[data-expand-deliverable="v-1"]') as HTMLElement | null;
+  assert.ok(delivRow, "Deliverables row mounts after opening bar");
+  assert.equal(view.container.querySelector('[data-ask-sheet="v-1"]'), null, "sheet is closed before click");
+
+  flushSync(() => delivRow.click());
+  const sheet = view.container.querySelector('[data-ask-sheet="v-1"]') as HTMLElement | null;
+  assert.ok(sheet, "clicking Deliverables row opens DockedSheet for that deliverable in the rail");
+  assert.ok(sheet.textContent?.includes("Slot 05 lead time, revision 3"), "rail sheet renders the deliverable's title");
+
+  const backBtn = sheet.querySelector('[data-sheet-back]') as HTMLElement | null;
+  assert.ok(backBtn, "rail sheet has a Back button to close it");
+  flushSync(() => backBtn.click());
+  assert.equal(view.container.querySelector('[data-ask-sheet="v-1"]'), null, "sheet stays open until closed by Back");
 });

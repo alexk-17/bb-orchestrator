@@ -227,8 +227,8 @@ test("ProjectExpandBody folds every section with >10 items by default and mounts
   assert.equal((html.match(/data-expand-pr=/g) ?? []).length, 0, "0 PR rows mounted while folded");
   assert.equal((html.match(/data-expand-deliverable=/g) ?? []).length, 0, "0 deliverable rows mounted while folded");
   assert.ok(html.includes("15 live"), "flow header shows count");
-  assert.ok(html.includes("15 live · 15 folded"), "waits header shows counts");
-  assert.ok(html.includes("15 open"), "PRs header shows count");
+  assert.ok(html.includes("15 replies · 15 folded"), "waits header shows kind metrics");
+  assert.ok(html.includes("15 in review"), "PRs header shows state metrics");
   assert.ok(html.includes("min-height: 44px"), "coarse touch fold headers are at least 44 px");
 });
 
@@ -253,14 +253,14 @@ test("ProjectExpandBody defaults Waiting on, Open PRs, and Deliverables collapse
       assert.ok(freshHtml.includes(`data-fold-section="${sec}" data-fold-open="true"`), `${sec} defaults open for 3 items`);
     }
     for (const sec of ["waits", "prs", "deliverable"]) {
-      assert.ok(freshHtml.includes(`data-fold-section="${sec}" data-fold-open="false"`), `${sec} must start collapsed on a fresh viewer`);
+      assert.ok(freshHtml.includes(`data-fold-section="${sec}" data-fold-open="false" data-fold-bar="true"`), `${sec} must start collapsed in a bar on a fresh viewer`);
     }
     assert.equal((freshHtml.match(/data-expand-need=/g) ?? []).length, 3);
     assert.equal((freshHtml.match(/data-wait-line=/g) ?? []).length, 0, "waits mounts 0 rows while collapsed");
     assert.equal((freshHtml.match(/data-expand-pr=/g) ?? []).length, 0, "prs mounts 0 rows while collapsed");
     assert.equal((freshHtml.match(/data-expand-deliverable=/g) ?? []).length, 0, "deliverable mounts 0 rows while collapsed");
-    assert.ok(freshHtml.includes("3 live · 3 folded"), "waits header keeps its count summary while collapsed");
-    assert.ok(freshHtml.includes("3 open"), "PRs header keeps its count summary while collapsed");
+    assert.ok(freshHtml.includes("3 replies · 3 folded"), "waits header keeps its kind summary while collapsed");
+    assert.ok(freshHtml.includes("3 in review"), "PRs and deliverables headers keep their state summaries while collapsed");
     assert.ok(freshHtml.includes('data-fold-section="deliverable"'), "deliverables header renders with count");
 
     saveCollapsed(projectFoldsKey(SLUG), new Set(["o:waits", "o:prs", "o:deliverable"]), store);
@@ -518,7 +518,7 @@ test("Workstream groups start open, show stage summary + accurate lead-aware cou
     );
     assert.ok(openHtml.includes('data-ws-group-key="task:t-alpha" data-ws-group-open="true"'));
     assert.ok(openHtml.includes('data-ws-group-key="task:t-beta" data-ws-group-open="true"'));
-    assert.ok(openHtml.includes("1 thread · lead"), "header labels lead row alongside thread");
+    assert.ok(openHtml.includes("1 thread · 1 lead PR"), "header labels lead PR row alongside thread");
     assert.ok(openHtml.includes('data-ws-group-stages=""'), "header shows mini stage summary");
     assert.ok(openHtml.includes('data-stage-dot="building"'));
     assert.ok(openHtml.includes('data-stage-dot="in review"'));
@@ -539,6 +539,22 @@ test("Workstream groups start open, show stage summary + accurate lead-aware cou
     assert.ok(foldedHtml.includes('data-ws-group-key="task:t-alpha" data-ws-group-open="false"'), "folded group persists closed");
     assert.ok(foldedHtml.includes('data-ws-group-key="task:t-beta" data-ws-group-open="true"'), "sibling group stays open");
     assert.equal((foldedHtml.match(/data-workstream=/g) ?? []).length, 1, "folded group mounts 0 rows; only open sibling row mounts");
+
+    saveCollapsed(projectFoldsKey("cedar-groups"), new Set(["c:workstreams"]), store);
+    const sectionFoldedHtml = renderToStaticMarkup(
+      h(ProjectExpandBody, {
+        project: project as never,
+        items: [],
+        lanes,
+        roster: roster as never,
+        boardTasks: boardTasks as never,
+        now: NOW,
+        cos: "CoS",
+      }),
+    );
+    assert.ok(sectionFoldedHtml.includes('data-fold-section="workstreams" data-fold-open="false" data-fold-bar="true"'), "Workstreams section bar persists folded");
+    assert.equal((sectionFoldedHtml.match(/data-ws-group-key=/g) ?? []).length, 0, "folded Workstreams section mounts 0 groups");
+    assert.equal((sectionFoldedHtml.match(/data-workstream=/g) ?? []).length, 0, "folded Workstreams section mounts 0 rows");
   } finally {
     if (prev) Object.defineProperty(globalThis, "localStorage", prev);
     else delete (globalThis as { localStorage?: unknown }).localStorage;

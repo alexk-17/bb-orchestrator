@@ -14,6 +14,7 @@ import { Fragment, useEffect, useRef, useState, type KeyboardEvent } from "react
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { DeliverableFolders, Deliverables } from "../contract.ts";
 import { projectTitle } from "../core/model.ts";
+import { useIdentity } from "./identity.ts";
 import { FILES_WHERE, FileRow2, FileTile, META_LINE } from "./files.tsx";
 import { ALL_PROJECTS, FILTERS, KINDS, START, allOpen, folderKey, folderOpen, mergeOpen, narrowed, rowOpen, rowsOf, treeKey, trimOpen, type Filter, type KindFilter, type Row, type Tab, type View } from "./past.ts";
 import { PastDeliverable } from "./deliverables.tsx";
@@ -78,6 +79,7 @@ export type FoldersState = { data: DeliverableFolders | undefined; error: string
 export const OFF_PAGE: readonly Filter[] = ["withdrawn", "files"];
 
 export function PastControls({ tab, view, setView }: { tab: Tab; view: View; setView: (f: (v: View) => View) => void }) {
+  const { projectNames } = useIdentity();
   const off = OFF_PAGE.includes(view.filter);
   const phone = useTouchPhone();
   return (
@@ -121,7 +123,7 @@ export function PastControls({ tab, view, setView }: { tab: Tab; view: View; set
             <SelectItem value={ALL_PROJECTS}>All projects</SelectItem>
             {tab.projects.map((p) => (
               <SelectItem key={p ?? ""} value={p ?? NO_PROJECT}>
-                {p ? projectTitle(p) : "No project"}
+                {p ? (projectNames?.[p]?.trim() || projectTitle(p)) : "No project"}
               </SelectItem>
             ))}
           </SelectContent>
@@ -233,6 +235,7 @@ export function PastRows({
   revealId?: string;
   onRevealed: () => void;
 }) {
+  const { projectNames } = useIdentity();
   const [stored, setOpen, replaceOpen] = useOpenStore(OPEN_KEY);
   const [savedFolders, setFolderOpen, replaceFolders] = useOpenStore(FOLDERS_KEY);
   // the folders opened or closed during this search, never saved; a new search starts again with its matches open
@@ -315,7 +318,7 @@ export function PastRows({
         onClick={() => toggle(r)}
       >
         <ChevronRight className={cn("size-3 flex-none text-muted-foreground transition-transform", r.open && "rotate-90")} aria-hidden />
-        <span className="min-w-0 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">{n.project ? projectTitle(n.project) : "No project"}</span>
+        <span className="min-w-0 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">{n.project ? (projectNames?.[n.project]?.trim() || projectTitle(n.project)) : "No project"}</span>
         {/* the count beside the name, as "Harbour 3" (2026-11-18, the owner) */}
         <span className="flex-none text-xs text-muted-foreground tabular-nums" data-folder-count="">
           {n.count}
