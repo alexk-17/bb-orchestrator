@@ -1,7 +1,7 @@
 import { memo, useCallback, useMemo, useRef } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useDetailQuery } from "./detail-query.ts";
-import { Activity, CircleAlert, Clock, GitFork, GitMerge, GitPullRequest, Hand, MessageSquare, PackageCheck, Terminal } from "lucide-react";
+import { CircleAlert, GitMerge, Hand, MessageSquare, PackageCheck, Terminal } from "lucide-react";
 import { rpcContract, type Agents, type Board, type BoardAttachments, type BoardTask, type Deliverables, type NeedsYou, type Projects, type Roster, type StaleReplyWait, type SummaryWait } from "../contract.ts";
 import { deriveWorkstreams, type Workstream } from "../core/workstreams.ts";
 import { touches } from "../change-notice.ts";
@@ -65,15 +65,7 @@ export const projectExpandCss = statusBadgeCss + progressMotionCss + settleMotio
   opacity: 0.72;
 }
 [data-project-expand] .pe-now {
-  background: color-mix(in srgb, var(--foreground) 3.5%, var(--background));
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
-  border-radius: 8px;
-  padding: 10px 12px;
-}
-[data-project-expand] .pe-now-flat {
-  border: 0;
-  border-radius: 6px;
-  padding: 10px 10px;
+  padding: 8px 4px;
 }
 [data-project-expand] .pe-progress-track {
   position: relative;
@@ -115,16 +107,17 @@ export const projectExpandCss = statusBadgeCss + progressMotionCss + settleMotio
   min-width: 0;
 }
 [data-project-expand] .pe-count {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--muted-foreground);
-  background: color-mix(in srgb, var(--foreground) 7%, transparent);
+  background: transparent;
+  padding-inline: 0;
 }
 [data-project-expand] .pe-count-quiet {
   opacity: 0.72;
 }
 [data-project-expand] .pe-empty {
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 16px;
   color: var(--muted-foreground);
   opacity: 0.72;
@@ -140,7 +133,7 @@ export const projectExpandCss = statusBadgeCss + progressMotionCss + settleMotio
   color: var(--foreground);
 }
 [data-project-expand] .pe-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 400;
   color: var(--muted-foreground);
   opacity: 0.85;
@@ -176,7 +169,7 @@ export const projectExpandCss = statusBadgeCss + progressMotionCss + settleMotio
   height: auto;
   padding: 6px 6px 6px 10px;
   border-radius: 7px;
-  font-size: 12.5px;
+  font-size: 13px;
   font-weight: 400;
   text-align: start;
   white-space: normal;
@@ -192,7 +185,7 @@ export const projectExpandCss = statusBadgeCss + progressMotionCss + settleMotio
   flex: 0 1 auto;
   min-width: 0;
   max-width: 132px;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 16px;
   color: var(--muted-foreground);
   text-align: end;
@@ -269,13 +262,10 @@ export const projectExpandCss = statusBadgeCss + progressMotionCss + settleMotio
 }
 [data-project-expand] .pe-deliv-row {
   display: grid;
-  grid-template-columns: 16px minmax(160px, 1fr) minmax(0, auto) var(--pe-badge-col);
+  grid-template-columns: minmax(160px, 1fr) minmax(0, auto) var(--pe-badge-col);
   align-items: start;
   gap: 4px 8px;
   padding: 5px 6px;
-}
-[data-project-expand] .pe-deliv-icon {
-  margin-top: 2px;
 }
 [data-project-expand] .pe-deliv-body {
   display: flex;
@@ -284,6 +274,7 @@ export const projectExpandCss = statusBadgeCss + progressMotionCss + settleMotio
   min-width: 0;
 }
 [data-project-expand] .pe-deliv-row .pe-row-meta {
+  max-width: 168px;
   padding-top: 1px;
 }
 [data-project-expand] .pe-callout[data-tone="warn"] {
@@ -350,18 +341,14 @@ export const projectExpandCss = statusBadgeCss + progressMotionCss + settleMotio
 }
 @container pexpand (max-width: 480px) {
   [data-project-expand] .pe-deliv-row {
-    grid-template-columns: 16px minmax(160px, 1fr);
+    grid-template-columns: minmax(160px, 1fr);
   }
-  [data-project-expand] .pe-deliv-icon {
+  [data-project-expand] .pe-deliv-body {
     grid-column: 1;
     grid-row: 1;
   }
-  [data-project-expand] .pe-deliv-body {
-    grid-column: 2;
-    grid-row: 1;
-  }
   [data-project-expand] .pe-deliv-row .pe-row-end {
-    grid-column: 2;
+    grid-column: 1;
     grid-row: 2;
     display: flex;
     flex-wrap: wrap;
@@ -933,8 +920,6 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         projectSlug={project.slug}
         sectionId="needs"
         title="Needs you"
-        icon={<Hand className="size-3" aria-hidden />}
-        iconStatus="needs you"
         count={needsCount}
         subtitle={needsSubtitle}
         forceOpen={needsFirst}
@@ -1033,16 +1018,13 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
       {needsFirst ? needsSection : null}
 
       <section
-        className={phone ? "pe-sec pe-now pe-now-flat" : "pe-sec pe-now"}
+        className="pe-sec pe-now"
         data-expand-section="now"
         data-settle={expandSettles.has("now:plan") ? "row" : undefined}
         aria-label="Now"
       >
         <div className="pe-head">
           <span className="pe-head-left">
-            <span data-sec-icon={plan && plan.total > 0 && plan.done >= plan.total ? "running" : "building"} aria-hidden="true">
-              <Activity className="size-3" aria-hidden />
-            </span>
             <span>Now</span>
             {plan && plan.total > 0 ? (
               <Badge
@@ -1056,7 +1038,7 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
           </span>
           {nowAge ? <span className="pe-sub">{nowAge}</span> : null}
         </div>
-        <p className="m-0 min-w-0 text-[13px] font-semibold leading-5 text-foreground [overflow-wrap:anywhere]">{stepHeadline}</p>
+        <p className="m-0 min-w-0 text-sm font-semibold leading-5 text-foreground [overflow-wrap:anywhere]">{stepHeadline}</p>
         {nowDetail && nowDetail !== stepHeadline ? (
           <p className="m-0 min-w-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{nowDetail}</p>
         ) : null}
@@ -1096,10 +1078,8 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         projectSlug={project.slug}
         sectionId="thread-flow"
         title="Thread flow"
-        icon={<GitFork className="size-3" aria-hidden />}
-        iconStatus="planning"
         count={flowCount}
-        badgeCount={flow.threads.length}
+        badgeCount={null}
         subtitle={`${flow.threads.length} live${flow.resolvedCount > 0 ? ` · ${flow.resolvedCount} resolved` : ""}`}
         quiet={flow.threads.length === 0 && flow.resolvedCount === 0}
         phone={phone}
@@ -1121,8 +1101,6 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
           projectSlug={project.slug}
           sectionId="waits"
           title="Waiting on"
-          icon={<Clock className="size-3" aria-hidden />}
-          iconStatus="waiting"
           count={waitsCount}
           subtitle={waitsSubtitle}
           defaultOpen={false}
@@ -1165,8 +1143,6 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         projectSlug={project.slug}
         sectionId="prs"
         title="Open PRs"
-        icon={<GitPullRequest className="size-3" aria-hidden />}
-        iconStatus={prCount > 0 ? "in review" : "idle"}
         count={prCount}
         subtitle={prSubtitle}
         defaultOpen={false}
@@ -1195,7 +1171,6 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                       onClick={() => openInBb(nav, { url: r.pr.url })}
                     >
                       <span className="pe-pr-main">
-                        <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                         <span className="orch-mono shrink-0 text-xs font-semibold">#{r.pr.number}</span>
                         {label ? (
                           <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={label}>
@@ -1261,7 +1236,6 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                     onClick={() => openInBb(nav, { url: h.pr })}
                   >
                     <span className="pe-pr-main">
-                      <GitPullRequest className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                       <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={`#${h.pr.match(/\/pull\/(\d+)/)?.[1] ?? "PR"} · handed off to ${waitWhoName(h.owner, cos)}`}>
                         #{h.pr.match(/\/pull\/(\d+)/)?.[1] ?? "PR"} · handed off to {waitWhoName(h.owner, cos)}
                       </span>
@@ -1285,8 +1259,6 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
           projectSlug={project.slug}
           sectionId="deliverable"
           title="Deliverables"
-          icon={<PackageCheck className="size-3" aria-hidden />}
-          iconStatus={projectDeliverables.some((d) => d.state === "review") ? "in review" : "shipped"}
           count={projectDeliverables.length}
           subtitle={deliverablesSubtitle}
           defaultOpen={false}
@@ -1320,9 +1292,8 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
                       );
                     }}
                   >
-                    <PackageCheck className="pe-deliv-icon size-4 shrink-0 text-muted-foreground" aria-hidden />
                     <span className="pe-deliv-body">
-                      <span className="min-w-0 max-w-full truncate text-xs font-medium text-foreground" title={stripMarkdown(d.title)}>
+                      <span className="min-w-0 max-w-full truncate text-sm font-medium text-foreground" title={stripMarkdown(d.title)}>
                         {stripMarkdown(d.title)}
                       </span>
                       {d.summary ? (

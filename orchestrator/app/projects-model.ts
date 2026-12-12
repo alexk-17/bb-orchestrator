@@ -316,7 +316,7 @@ export function projectCallout(
   return {
     tone: "warn",
     kind: "ask",
-    title: `Needs you · ${first.title}`,
+    title: first.title,
     detail: [rec, extra].filter(Boolean).join(" · "),
     itemId: first.id,
   };

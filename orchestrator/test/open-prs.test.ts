@@ -261,7 +261,6 @@ test("the preview component takes only the copied string, so it cannot show anyt
   assert.match(src, /function SlackMessage\(\{ text, name, \.\.\.p \}: \{ text: string; name: string;/);
   assert.match(src, /slackLines\(text\)\.map/, "it draws through core's formatter");
   assert.match(src, /const html = slackHtml\(slackLines\(text\)\)/, "the clipboard's HTML comes from the same tokens");
-  // 2026-11-18: the review ask and Post are one preview now, in Post's dialog: what it draws is what Copy and Post take
   assert.match(src, /<SlackMessage text=\{text\}[^>]*data-post-text/, "the preview is the copied string drawn");
   assert.doesNotMatch(src, /data-ask-text/, "no second ask on the page that could drift from Post's text");
 });
@@ -271,16 +270,14 @@ test("every row carries a visible repo#n PR link that opens through bb, never a 
   assert.equal(prRef({ repo: "acme-co/widgets", number: 8540 }), "widgets#8540");
   assert.doesNotMatch(prRef({ repo: "acme-co/widgets", number: 1 }), BARE_REF);
   const src = readFileSync(new URL("../app/open-prs.tsx", import.meta.url), "utf8");
-  // 2026-11-17: each PR is a folding card now (PrCard); its link sits in the header, so it shows while the card is folded
   const row = src.slice(src.indexOf("function PrCard("), src.indexOf("<CollapsibleContent", src.indexOf("function PrCard(")));
+  assert.match(src, /const label = prRef\(pr\);[\s\S]*?truncate[\s\S]*?label\.slice\(split\)/);
   assert.ok(row.length > 200, "the card's header is found");
-  // 2026-11-17: the link's classes are Tailwind's now (shadcn pass), so the check reads the link, not its class name
-  assert.match(row, /<ProofLink open=\{\{ url: pr\.url \}\}[^>]*data-pr-link=\{pr\.url\}[^>]*>\s*\{prRef\(pr\)\}\s*<\/ProofLink>/, "the folded header renders the link unconditionally");
+  assert.match(row, /<ProofLink open=\{\{ url: pr\.url \}\}[^>]*data-pr-link=\{pr\.url\}[^>]*>\s*<PrLabel pr=\{pr\} \/>\s*<\/ProofLink>/, "the folded header renders the link unconditionally");
   assert.doesNotMatch(row, /\?\s*<ProofLink[^>]*data-pr-link/, "and not behind a condition");
-  // 2026-11-18: a wide pane draws table rows (PrRow); the link is in the row itself, not behind its expand
   const wide = src.slice(src.indexOf("function PrRow("), src.indexOf("{open ? (", src.indexOf("function PrRow(")));
   assert.ok(wide.length > 200, "the row is found");
-  assert.match(wide, /<ProofLink open=\{\{ url: pr\.url \}\}[^>]*data-pr-link=\{pr\.url\}[^>]*>\s*\{prRef\(pr\)\}\s*<\/ProofLink>/, "the folded row renders the link unconditionally");
+  assert.match(wide, /<ProofLink open=\{\{ url: pr\.url \}\}[^>]*data-pr-link=\{pr\.url\}[^>]*>\s*<PrLabel pr=\{pr\} \/>\s*<\/ProofLink>/, "the folded row renders the link unconditionally");
   assert.doesNotMatch(wide, /\?\s*<ProofLink[^>]*data-pr-link/, "and not behind a condition");
 });
 

@@ -77,7 +77,7 @@ import { HairlineLoader, STAGE_TRACK_STAGES, StageTrack, StatusBadge, statusBadg
 import { Button } from "./ui/button.tsx";
 import { Card } from "./ui/card.tsx";
 import { cn } from "./ui/utils.ts";
-import { ChevronDown, ChevronRight, CircleAlert, Clock, GitPullRequest, Hand, MessageSquare, PackageCheck, Terminal } from "lucide-react";
+import { ChevronDown, ChevronRight, CircleAlert, Clock, GitPullRequest, MessageSquare, PackageCheck, Terminal } from "lucide-react";
 import type { Lane } from "./lanes.ts";
 import { buildProjectNameMap, projectDisplayName, useIdentity } from "./identity.ts";
 import { ProjectPins, pinsCss } from "./pins.tsx";
@@ -330,11 +330,9 @@ export const desktopCss = TONE_VARS + `
   cursor: pointer;
 }
 [data-desktop-projects] .p-card[data-expanded="true"] {
-  border-color: color-mix(in srgb, var(--foreground) 22%, var(--border));
   cursor: default;
 }
 [data-desktop-projects] .p-card[data-selected="true"] {
-  border-color: var(--ring);
   background: var(--secondary);
 }
 [data-desktop-projects] .p-expand-stack {
@@ -359,10 +357,8 @@ export const desktopCss = TONE_VARS + `
   max-width: 100%;
 }
 [data-desktop-projects] .p-needs-pill {
-  border-radius: 9999px;
-  font-weight: 600;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
-  border: 1px solid color-mix(in srgb, var(--sb-needs-you) 34%, transparent);
   background: color-mix(in srgb, var(--sb-needs-you) 12%, transparent);
   color: var(--sb-needs-you);
 }
@@ -384,8 +380,8 @@ export const desktopCss = TONE_VARS + `
   flex: none;
   display: grid;
   place-items: center;
-  font-size: 11px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   letter-spacing: 0.02em;
   color: var(--foreground);
   background: color-mix(in srgb, var(--orch-project-accent) 20%, transparent);
@@ -433,7 +429,7 @@ export const desktopCss = TONE_VARS + `
   max-width: 100%;
   padding: 0;
   gap: 4px;
-  font-size: 14px;
+  font-size: 13px;
   line-height: 20px;
   font-weight: 600;
   color: var(--foreground);
@@ -447,9 +443,9 @@ export const desktopCss = TONE_VARS + `
   text-decoration: underline;
 }
 [data-desktop-projects] .p-persona-tag {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
-  color: var(--orch-project-accent, var(--p-subtle));
+  color: var(--muted-foreground);
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -474,7 +470,6 @@ export const desktopCss = TONE_VARS + `
   overflow: hidden;
   text-overflow: ellipsis;
 }
-/* Full-border tinted button row <= 38 px tall: no left accent bar, no nested card box */
 [data-desktop-projects] .p-callout {
   display: flex;
   align-items: center;
@@ -482,32 +477,17 @@ export const desktopCss = TONE_VARS + `
   gap: 8px;
   width: 100%;
   height: 34px;
-  padding: 0 10px;
-  border-radius: 7px;
-  font-size: 12.5px;
+  padding: 0 4px;
+  text-align: start;
+  font-size: 13px;
   font-weight: 400;
   min-width: 0;
 }
-[data-desktop-projects] .p-callout[data-tone="warn"] {
-  background: color-mix(in oklch, var(--warning-text) 11%, transparent);
-  border: 1px solid color-mix(in oklch, var(--warning-text) 28%, transparent);
-  color: var(--warning-text);
-}
-[data-desktop-projects] .p-callout[data-tone="warn"]:hover {
-  background: color-mix(in oklch, var(--warning-text) 17%, transparent);
-  color: var(--warning-text);
-}
 [data-desktop-projects] .p-callout[data-tone="bad"] {
-  background: color-mix(in oklch, var(--orch-danger) 12%, transparent);
-  border: 1px solid color-mix(in oklch, var(--orch-danger) 30%, transparent);
-  color: var(--p-alarm);
-}
-[data-desktop-projects] .p-callout[data-tone="bad"]:hover {
-  background: color-mix(in oklch, var(--orch-danger) 18%, transparent);
   color: var(--p-alarm);
 }
 [data-desktop-projects] .p-callout .c-t {
-  font-weight: 600;
+  font-weight: 500;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -594,14 +574,14 @@ export const desktopCss = TONE_VARS + `
   [data-desktop-projects] .p-expand-stack { gap: 6px; }
   [data-desktop-projects] .p-title-wrap { flex: 1 1 160px; gap: 3px 6px; }
   [data-desktop-projects] [data-stage-track] { gap: 4px; }
-  [data-desktop-projects] [data-stage-track] .st-meta { gap: 3px; font-size: 10px; }
+  [data-desktop-projects] [data-stage-track] .st-meta { gap: 3px; font-size: 12px; }
   [data-desktop-projects] .p-callout { height: auto; min-height: 36px; padding: 6px 10px; flex-wrap: wrap; row-gap: 2px; }
   [data-desktop-projects] .p-callout .c-t { white-space: normal; overflow-wrap: anywhere; }
   [data-desktop-projects] .p-callout .c-d { margin-left: 0; max-width: 100%; }
 }
 @media (pointer: coarse) {
   [data-desktop-projects] .p-main-pad { padding: 12px 12px 24px; }
-  [data-desktop-projects] .p-callout { min-height: 44px; height: auto; padding: 8px 10px; flex-wrap: wrap; row-gap: 2px; }
+  [data-desktop-projects] .p-callout { min-height: 44px; height: auto; padding: 8px 4px; flex-wrap: wrap; row-gap: 2px; }
   [data-desktop-projects] .p-callout .c-t { white-space: normal; overflow-wrap: anywhere; }
   [data-desktop-projects] .p-callout .c-d { margin-left: 0; max-width: 100%; }
   [data-desktop-projects] .p-slug-btn { min-height: 44px; margin-block: -10px; padding-block: 10px; }
@@ -622,11 +602,13 @@ export function ProjectAvatar({
   face,
   color,
   dotTone,
+  hairlineLive,
   live = false,
 }: {
   slug: string;
   face: SidebarFace | null;
   color: string;
+  hairlineLive?: boolean;
   dotTone?: "ok" | "warn" | "bad";
   live?: boolean;
 }) {
@@ -649,6 +631,7 @@ export function ProjectAvatar({
       ) : (
         projectInitials(slug)
       )}
+      {hairlineLive !== undefined ? <HairlineLoader tone="build" loop live={hairlineLive} /> : null}
       {dotTone && !(showImg && face?.kind === "person" && face.partner) ? (
         <span className="p-dot" data-tone={dotTone} data-pulse={live ? "live" : undefined} aria-hidden="true" />
       ) : null}
@@ -803,9 +786,8 @@ function ProjectCard({
       onClick={onCardClick}
       onKeyDown={onCardKeyDown}
     >
-      <HairlineLoader tone="build" loop live={hairlineLive} />
       <div className="p-head">
-        <ProjectAvatar slug={project.slug} face={face} color={color} dotTone={dotTone} live={dotLive} />
+        <ProjectAvatar hairlineLive={hairlineLive} slug={project.slug} face={face} color={color} dotTone={dotTone} live={dotLive} />
         <div className="p-title-wrap">
           <Button
             type="button"
@@ -825,7 +807,7 @@ function ProjectCard({
             <span>{projectDisplayName(project, identity.projectNames)}</span>
           </Button>
           {personaLabel ? (
-            <span className="p-persona-tag" title={personaLabel} style={{ [ACCENT_VAR]: color } as CSSProperties}>
+            <span className="p-persona-tag" title={personaLabel}>
               {personaLabel}
             </span>
           ) : null}
@@ -835,7 +817,7 @@ function ProjectCard({
           {items.length > 0 ? (
             <Button
               type="button"
-              variant="outline"
+              variant="ghost"
               size="xs"
               className="p-needs-pill"
               data-project-needs-pill={project.slug}
@@ -843,7 +825,6 @@ function ProjectCard({
               aria-expanded={inTwoPane ? undefined : expanded && needsFirst}
               onClick={() => onToggleNeeds(project.slug)}
             >
-              <Hand className="size-3.5 shrink-0" aria-hidden />
               <span>
                 {items.length} {items.length === 1 ? "needs" : "need"} you
               </span>
@@ -908,9 +889,7 @@ function ProjectCard({
             <CircleAlert className="size-3.5 shrink-0" aria-hidden />
           ) : actionFirst ? (
             <Terminal className="size-3.5 shrink-0" aria-hidden />
-          ) : (
-            <Hand className="size-3.5 shrink-0" aria-hidden />
-          )}
+          ) : null}
           <span className="c-t">{callout.title}</span>
           {callout.detail ? <span className="c-d">{callout.detail}</span> : null}
         </Button>
@@ -1037,10 +1016,10 @@ export function OffClockBar({
         </span>
         {onOpenCommand ? (
           <Button type="button" variant="ghost" size="xs" className="p-flink" onClick={onOpenCommand}>
-            Press ⌘K to wake or message any lead
+            Wake or message a lead
           </Button>
         ) : (
-          <span>Press ⌘K to wake or message any lead</span>
+          <span>Wake or message a lead with ⌘K</span>
         )}
       </div>
       {actions.length > 0 ? (

@@ -69,7 +69,7 @@ test("Pokémon off: desktop and phone both render the monogram tile without imag
 test("the backplate is the project's sidebar section colour", () => {
   for (const monType of ["grass", "fire", null]) {
     const { row, html } = setup({ mon: "Bulbasaur", form: "Ivysaur", formDex: 2, monType });
-    const title = `span[title="${sectionTitle("garden")}"]) > [data-sidebar="group-label"] span[title] { color: `;
+    const title = `span[title="${sectionTitle("garden")}"] { color: `;
     const section = sectionCss([row]).find((l) => l.includes(title))?.split(title)[1]?.split(";")[0];
     assert.ok(section);
     assert.match(face(html) ?? "", new RegExp(`style="--orch-project-accent:${section!.replace(/[()]/g, "\\$&")}[;"]`));

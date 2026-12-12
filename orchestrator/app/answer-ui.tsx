@@ -50,7 +50,7 @@ export function Options({ options, disabled, label = "Options", tall = false, ex
             {...(o.answer && optionData(o.answer.option, i + 1, o.answer.armed, o.label))}
           >
             <span className="flex w-full flex-wrap items-center justify-between gap-2">
-              <span className="min-w-0 text-[15px] leading-[22px] font-medium [overflow-wrap:anywhere]">{o.label}</span>
+              <span className="min-w-0 text-base leading-[22px] font-medium [overflow-wrap:anywhere]">{o.label}</span>
               {o.busy ? <LoaderCircle className="size-4 animate-spin text-muted-foreground" aria-label="Sending" /> : o.recommended || o.pressed ? <Badge variant="secondary">{o.pressed ? "Picked" : "Recommended"}</Badge> : null}
             </span>
             {o.detail && <span className="text-sm text-muted-foreground [overflow-wrap:anywhere]">{o.detail}</span>}

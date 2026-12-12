@@ -1,6 +1,4 @@
-// Why: the phone drill-down gives shared parts a flat mode only the phone's step screens set. The owner's
-// rule is that desktop and a narrow desktop window stay exactly as they are, so each shared part's desktop markup is
-// pinned to what it drew before the phone screens existed. UPDATE_GOLDENS=1 rewrites them after a deliberate change.
+// UPDATE_GOLDENS=1 refreshes the desktop snapshots.
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { after, test } from "node:test";

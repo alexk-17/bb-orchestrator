@@ -1,6 +1,6 @@
 import { useMemo, useRef, useState, type ReactNode } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { ChevronRight, GitBranch, Layers, RotateCcw } from "lucide-react";
+import { ChevronRight, GitBranch, RotateCcw } from "lucide-react";
 import {
   formatStageSummary,
   groupWorkstreams,
@@ -61,9 +61,8 @@ export const workstreamCss = workstreamRailCss + `
   width: 84px;
   justify-content: center;
   padding-inline: 6px;
-  color: var(--sb-c);
-  background: color-mix(in srgb, var(--sb-c) 15%, transparent);
-  border-color: color-mix(in srgb, var(--sb-c) 40%, transparent);
+  color: var(--foreground);
+  background: transparent;
   white-space: nowrap;
   flex: none;
 }
@@ -81,7 +80,7 @@ export const workstreamCss = workstreamRailCss + `
   width: 100%;
   height: 100%;
   overflow: hidden;
-  background: color-mix(in srgb, var(--sb-c) 18%, transparent);
+  background: var(--orch-wash);
   transform-origin: left center;
 }
 [data-ws-list] .ws-stg > :not(.ws-stg-bar) {
@@ -99,7 +98,7 @@ export const workstreamCss = workstreamRailCss + `
   height: auto;
   padding: 2px 6px 2px 4px;
   border-radius: 6px;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 18px;
   font-weight: 400;
   text-align: start;
@@ -147,7 +146,7 @@ export const workstreamCss = workstreamRailCss + `
   display: none;
 }
 [data-ws-list] .ws-by {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted-foreground);
   white-space: nowrap;
   overflow: hidden;
@@ -157,7 +156,7 @@ export const workstreamCss = workstreamRailCss + `
 }
 [data-ws-list] .ws-pr {
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--muted-foreground);
   white-space: nowrap;
   overflow: hidden;
@@ -293,7 +292,7 @@ export const workstreamCss = workstreamRailCss + `
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 16px;
   font-weight: 600;
   color: var(--sb-c);
@@ -313,7 +312,7 @@ export const workstreamCss = workstreamRailCss + `
   flex: none;
 }
 [data-ws-list] .ws-grp-meta {
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--muted-foreground);
   white-space: nowrap;
@@ -427,7 +426,7 @@ export const workstreamCss = workstreamRailCss + `
     justify-content: flex-end;
   }
 }
-@container wslist (max-width: 320px) {
+@container wslist (max-width: 360px) {
   [data-ws-list][data-ws-grouped="true"] .ws-row[data-who="true"] .ws-by {
     display: none;
   }
@@ -462,6 +461,7 @@ export function StageChip({
   return (
     <StatusBadge
       status={statusForStage(stage)}
+      dot={stage === "building" && live}
       icon={backTo ? <RotateCcw className="size-3 shrink-0" aria-label="back to" /> : undefined}
       bar={
         <span
@@ -1002,9 +1002,8 @@ export function WorkstreamGroupedList({
       projectSlug={slug}
       sectionId="workstreams"
       title="Workstreams"
-      icon={<Layers className="size-3" aria-hidden />}
-      iconStatus="building"
       count={workstreams.length}
+      badgeCount={null}
       subtitle={`${workstreams.length} live${summary ? ` · ${summary}` : ""}`}
       defaultOpen
       phone={phone}

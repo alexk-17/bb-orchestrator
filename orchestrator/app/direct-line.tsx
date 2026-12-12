@@ -49,10 +49,10 @@ export const directCss = /* css */ `
 [data-orch] .orch-cc .k-echo[hidden] { display: none; }
 [data-orch] .orch-cc .k-msg { max-width: min(640px, 85%); min-width: 0; padding: 8px 12px; border-radius: var(--radius); overflow-wrap: anywhere; }
 [data-orch] .orch-cc .k-msg[data-from="you"] { align-self: flex-end; background: var(--muted); }
-[data-orch] .orch-cc .k-msg[data-from="lead"] { align-self: flex-start; box-shadow: inset 0 0 0 1px var(--border); }
+[data-orch] .orch-cc .k-msg[data-from="lead"] { align-self: flex-start; padding-inline: 0; }
 [data-orch] .orch-cc .k-msg__b > :first-child { margin-top: 0; }
 [data-orch] .orch-cc .k-msg__b > :last-child { margin-bottom: 0; }
-[data-orch] .orch-cc .k-msg__who, [data-orch] .orch-cc .k-msg__re { font-size: 12px; line-height: 16px; font-weight: 600; color: var(--muted-foreground); }
+[data-orch] .orch-cc .k-msg__who, [data-orch] .orch-cc .k-msg__re { font-size: 12px; line-height: 16px; font-weight: 500; color: var(--muted-foreground); }
 [data-orch] .orch-cc .k-msg__re { font-weight: 400; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [data-orch] .orch-cc .k-msg__meta { margin-top: 4px; font-size: 12px; line-height: 16px; color: var(--muted-foreground); }
 [data-orch] .orch-cc .k-msg__imgs { display: flex; align-items: center; gap: 4px; margin-top: 4px; font-size: 12px; line-height: 16px; color: var(--muted-foreground); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

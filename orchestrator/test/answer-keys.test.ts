@@ -73,7 +73,7 @@ function rowsIn(html: string): KeyRow[] {
   return order;
 }
 
-const card = (id: string, rev: number) => ({ id, rev, origin: "lead:x", asker: "lead:x", title: `Card ${id}`, options: [{ id: `${id}-hold`, label: "Hold" }, { id: `${id}-go`, label: "Go", recommended: true }], blocks: [], prs: [], allowText: false });
+const card = (id: string, rev: number) => ({ id, rev, origin: "lead:x", asker: "lead:x", title: `Card ${id}`, question: `Card ${id}?`, options: [{ id: `${id}-hold`, label: "Hold" }, { id: `${id}-go`, label: "Go", recommended: true }], blocks: [], prs: [], allowText: false });
 const act = { answer() {}, defer() {}, secret() {}, bringBack() {} };
 
 /**

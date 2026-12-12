@@ -102,12 +102,11 @@ export function resolveSectionTone(section: SidebarSection, agents: readonly Sec
   return { color: css(projectTone(key || section.id)), accent: false };
 }
 
-function sectionRules(section: string, head: string, color: string, accent: boolean, includeTruncate: boolean): string[] {
-  const labelSel = includeTruncate ? ":is(span[title], span.truncate)" : "span[title]";
+function sectionRules(section: string, head: string, label: string, color: string, accent: boolean): string[] {
   return [
     ...(accent ? [`${section} { ${ACCENT_VAR}: ${color}; }`] : []),
     `${head} { background: color-mix(in srgb, ${color} 14%, var(--sidebar, var(--background))) !important; border-radius: 6px; margin: 6px 0 2px; }`,
-    `${head} ${labelSel} { color: ${color}; font-weight: 650; letter-spacing: .01em; }`,
+    `${label} { color: ${color}; font-weight: 600; letter-spacing: .01em; }`,
   ];
 }
 
@@ -126,7 +125,7 @@ export function sectionCss(agents: Iterable<SectionAgent>, sections?: Iterable<S
       const { color, accent } = resolveSectionTone(s, list);
       const sel = s.kind === "project" ? `[data-sidebar-project-id="${safeId}"]` : `[data-sidebar-section-id="${safeId}"]`;
       const head = s.kind === "project" ? `${sel} > [data-sidebar-sticky-group] > [data-sidebar="group-label"]` : `${sel} > [data-sidebar="group-label"]`;
-      rules.push(...sectionRules(sel, head, color, accent, true));
+      rules.push(...sectionRules(sel, head, `${head} :is(span[title], span.truncate)`, color, accent));
     }
     return rules;
   }
@@ -136,7 +135,8 @@ export function sectionCss(agents: Iterable<SectionAgent>, sections?: Iterable<S
     const title = sectionTitle(slug).replace(/["\\]/g, "");
     const accent = slug ? accentTone(monType) : null;
     const c = sectionColor(slug, monType);
-    const section = `[data-sidebar-section-id]:has(> [data-sidebar="group-label"] span[title="${title}"])`;
-    return sectionRules(section, `${section} > [data-sidebar="group-label"]`, c, accent !== null, false);
+    const head = '[data-sidebar-section-id] > [data-sidebar="group-label"]';
+    const label = `span[title="${title}"]`;
+    return sectionRules(`[data-sidebar-section-id]:has(> [data-sidebar="group-label"] ${label})`, `${head}:has(${label})`, `${head} ${label}`, c, accent !== null);
   });
 }

@@ -1,6 +1,6 @@
 import { Fragment, useId, useState, type FormEvent } from "react";
 import type { z } from "zod";
-import { ArrowDown, ArrowUp, ChevronDown, Pencil, Plus, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ChevronDown, Plus, Trash2, X } from "lucide-react";
 import {
   WRITES,
   type ProfileCatalog,
@@ -14,7 +14,6 @@ import { JOB_TYPE_RE, PROFILE_NAME_RE } from "../core/profiles.ts";
 import { THREAD_PERMISSION_MODES, THREAD_REASONING, type PermissionMode } from "../core/provider.ts";
 import { gate, useGate, write } from "./store.ts";
 import { Alert, AlertDescription } from "./ui/alert.tsx";
-import { Badge } from "./ui/badge.tsx";
 import { Card, CardContent } from "./ui/card.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "./ui/collapsible.tsx";
@@ -282,8 +281,8 @@ export function ProfilesView({
   return (
     <div className={embedded ? "flex w-full min-w-0 flex-col gap-4" : "mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 pb-8"} data-profiles-page="">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        {embedded ? <h2 className="m-0 text-sm font-semibold">Agent profiles</h2> : <h1 className="m-0 text-base font-semibold">Profiles</h1>}
-        <Btn tone="primary" icon={<Plus className="size-4" />} data-profile-new="" className="[@media(pointer:coarse)]:min-h-11" disabled={busy} onClick={openNew}>
+        {embedded ? <h2 className="m-0 text-sm font-semibold">Agents</h2> : <h1 className="m-0 text-base font-semibold">Profiles</h1>}
+        <Btn tone="primary" data-profile-new="" className="[@media(pointer:coarse)]:min-h-11" disabled={busy} onClick={openNew}>
           New profile
         </Btn>
       </div>
@@ -300,7 +299,7 @@ export function ProfilesView({
         <ReadState q={q} what="agent profiles" />
       ) : (
         <>
-          <Section title="Agent profiles" count={data.profiles.length} data-profiles-section="">
+          <Section title="Models and permissions" count={data.profiles.length} data-profiles-section="">
             {data.profiles.length === 0 ? (
               <Muted>No profiles yet.</Muted>
             ) : (
@@ -321,20 +320,18 @@ export function ProfilesView({
                             </span>
                           </ItemTitle>
                           <ItemFooter className="min-w-0 flex-wrap justify-start gap-1.5 text-xs text-muted-foreground">
-                            {p.reasoning ? <Tag>{p.reasoning}</Tag> : <Tag>default effort</Tag>}
-                            {p.permissionMode ? <Tag>{p.permissionMode}</Tag> : null}
-                            {p.readOnly ? <Tag>read-only</Tag> : null}
-                            {p.cachePolicy ? (
-                              <Tag>{cacheUnsupported ? `cache: ${p.cachePolicy} (omitted)` : `cache: ${p.cachePolicy}`}</Tag>
-                            ) : null}
+                            <span className="[overflow-wrap:anywhere]">
+                              {[p.reasoning ?? "default effort", p.permissionMode, p.readOnly && "read-only",
+                                p.cachePolicy && `cache: ${p.cachePolicy}${cacheUnsupported ? " (omitted)" : ""}`].filter(Boolean).join(" · ")}
+                            </span>
                             <span>{when(p.updatedAt)}</span>
                           </ItemFooter>
                         </ItemContent>
                         <ItemActions className="shrink-0">
-                          <Btn size="sm" icon={<Pencil className="size-3.5" />} aria-label={`Edit ${p.name}`} data-profile-edit={p.name} className="[@media(pointer:coarse)]:min-h-11" disabled={busy} onClick={() => openEdit(p)}>
+                          <Btn size="sm" aria-label={`Edit ${p.name}`} data-profile-edit={p.name} className="[@media(pointer:coarse)]:min-h-11" disabled={busy} onClick={() => openEdit(p)}>
                             Edit
                           </Btn>
-                          <Btn size="sm" tone="danger" icon={<Trash2 className="size-3.5" />} aria-label={`Delete ${p.name}`} data-profile-delete={p.name} className="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11" disabled={busy} onClick={() => removeProfile(p.name)} />
+                          <Btn size="sm" tone="ghost" icon={<Trash2 className="size-3.5" />} aria-label={`Delete ${p.name}`} data-profile-delete={p.name} className="text-muted-foreground hover:text-(--orch-danger) [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11" disabled={busy} onClick={() => removeProfile(p.name)} />
                         </ItemActions>
                       </Item>
                     </Fragment>
@@ -410,25 +407,23 @@ export function ProfilesView({
                           </div>
                           <Btn
                             size="sm"
-                            tone="danger"
+                            tone="ghost"
                             icon={<Trash2 className="size-3.5" />}
                             aria-label={`Remove ${m.job}`}
                             data-job-delete={m.job}
-                            className="[@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
+                            className="text-muted-foreground hover:text-(--orch-danger) [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
                             disabled={busy}
                             onClick={() => removeJob(m.job)}
                           />
                         </div>
 
-                        <ol className="m-0 flex min-w-0 list-none flex-col gap-1.5 p-0" data-job-chain={m.job}>
+                        <ol className="m-0 flex min-w-0 list-none flex-col divide-y p-0" data-job-chain={m.job}>
                           <li
-                            className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-2"
+                            className="flex min-w-0 flex-wrap items-center justify-between gap-2 py-2"
                             data-job-primary={m.job}
                           >
                             <div className="flex min-w-0 flex-1 basis-44 flex-wrap items-center gap-2">
-                              <Badge variant="default" className="shrink-0">
-                                1 · Primary
-                              </Badge>
+                              <span className="text-xs font-medium">Primary</span>
                               <Select value={m.profile} onValueChange={(v) => remapJob(m, v)} disabled={busy}>
                                 <SelectTrigger
                                   size="sm"
@@ -459,13 +454,11 @@ export function ProfilesView({
                             return (
                               <li
                                 key={fbName}
-                                className="flex min-w-0 flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-background px-2.5 py-2"
+                                className="flex min-w-0 flex-wrap items-center justify-between gap-2 py-2"
                                 data-job-fallback={`${m.job}:${fbIdx}`}
                               >
                                 <div className="flex min-w-0 flex-1 basis-40 flex-wrap items-center gap-2">
-                                  <Badge variant="secondary" className="shrink-0" data-fallback-step={String(fbIdx + 1)}>
-                                    {fbIdx + 2} · Fallback {fbIdx + 1}
-                                  </Badge>
+                                  <span className="shrink-0 text-xs text-muted-foreground" data-fallback-step={String(fbIdx + 1)}>Fallback {fbIdx + 1}</span>
                                   <span className="font-medium [overflow-wrap:anywhere]">{fbName}</span>
                                   {fbProfile ? (
                                     <span className="orch-mono min-w-0 text-muted-foreground [overflow-wrap:anywhere]">
@@ -776,7 +769,7 @@ export function ProfilesView({
                   </SelectContent>
                 </Select>
               ) : (
-                <div className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs text-muted-foreground">
+                <div className="flex items-center justify-between gap-2 py-2 text-xs text-muted-foreground">
                   <span>Not supported by this provider</span>
                   {draft.cachePolicy !== DEFAULT_SENTINEL ? (
                     <Btn size="sm" tone="ghost" onClick={() => setDraft((d) => ({ ...d, cachePolicy: DEFAULT_SENTINEL }))}>

@@ -1,7 +1,3 @@
-// Board (mail rows, dead letters, agents, recent decisions) and Rules (list, add, revoke), as cards with rows.
-// Their writes go through the same page gate as Needs you: one at a time, every write off while one is in flight.
-// 2026-11-17: shadcn's Card, Item rows with Separators, Input and Label fields, Checkbox, and an AlertDialog to archive;
-// loading and read errors are the shared ReadState.
 import { Children, Fragment, useId, useState, type ComponentProps, type FormEvent, type ReactElement, type ReactNode } from "react";
 import { WRITES, type Board, type archiveBody, type resendBody, type ruleAddBody, type ruleRevokeBody } from "../contract.ts";
 import type { z } from "zod";
@@ -346,14 +342,14 @@ export function RulesView({ q, refetchAll, embedded = false }: { q: Query; refet
         <form data-rule-form="" onSubmit={(e) => void submit(e)} className="grid gap-4">
           <Field name="text" label="Rule" value={text} onChange={(e) => setText(e.target.value)} maxLength={300} placeholder="e.g. approve dependency bumps in alpha" />
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field name="project" label="Project" optional value={project} onChange={(e) => setProject(e.target.value)} placeholder="Slug; empty: all projects" />
-            <Field name="days" label="Expires in days" optional value={days} onChange={(e) => setDays(e.target.value)} inputMode="decimal" placeholder="Empty: never" />
+            <Field name="project" label="Project" optional value={project} onChange={(e) => setProject(e.target.value)} placeholder="All projects" />
+            <Field name="days" label="Expires in days" optional value={days} onChange={(e) => setDays(e.target.value)} inputMode="decimal" placeholder="Never" />
           </div>
-          <Field name="source" label="Source" value={source} onChange={(e) => setSource(e.target.value)} maxLength={200} placeholder="e.g. said in chat 2026-11-13" />
+          <Field name="source" label="Source" value={source} onChange={(e) => setSource(e.target.value)} maxLength={200} placeholder="e.g. Team meeting" />
           <div className="flex flex-wrap items-center gap-4">
             {KINDS.map((k) => (
-              <Label key={k} className="min-h-6 cursor-pointer font-normal [@media(pointer:coarse)]:min-h-11">
-                <Checkbox name={`kind-${k}`} data-kind={k} checked={kinds[k]} onCheckedChange={(c) => setKinds((s) => tick(s, k, c === true))} className="[@media(pointer:coarse)]:relative [@media(pointer:coarse)]:after:absolute [@media(pointer:coarse)]:after:-inset-[15px] [@media(pointer:coarse)]:after:content-['']" />
+              <Label key={k} className="min-h-6 cursor-pointer font-normal [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11">
+                <Checkbox name={`kind-${k}`} data-kind={k} checked={kinds[k]} onCheckedChange={(c) => setKinds((s) => tick(s, k, c === true))} />
                 {k}
               </Label>
             ))}
@@ -388,20 +384,15 @@ export function RulesView({ q, refetchAll, embedded = false }: { q: Query; refet
               main={<span className={cx(st !== "live" && "font-normal text-muted-foreground")}>{r.text}</span>}
               meta={
                 <>
-                  <Kind of={st}>{st === "revoked" ? `revoked ${when(r.revokedAt)}` : st}</Kind>
-                  <span className="font-mono">{r.id}</span>
-                  <Tag>{r.project ?? "all"}</Tag>
-                  {r.kinds.map((k) => (
-                    <Tag key={k}>{k}</Tag>
-                  ))}
-                  <span>{r.expiresAt !== null ? `expires ${when(r.expiresAt)}` : "never expires"}</span>
-                  <span>from {r.source}</span>
-                  <span>added {when(r.createdAt)}</span>
+                  {st !== "live" ? <Kind of={st}>{st === "revoked" ? `revoked ${when(r.revokedAt)}` : st}</Kind> : null}
+                  <span className="[overflow-wrap:anywhere]">{r.project ?? "All projects"} · {r.kinds.join(", ")}</span>
+                  {r.expiresAt !== null ? <span>expires {when(r.expiresAt)}</span> : null}
+                  <span className="[overflow-wrap:anywhere]">{r.id} · {r.source} · {when(r.createdAt)}</span>
                 </>
               }
               end={
                 r.revokedAt === null ? (
-                  <Btn tone="danger" size="sm" className="[@media(pointer:coarse)]:min-h-11" data-revoke={r.id} disabled={busy} onClick={() => revoke(r.id)}>
+                  <Btn tone="ghost" size="sm" className="text-muted-foreground hover:text-(--orch-danger) [@media(pointer:coarse)]:min-h-11" data-revoke={r.id} disabled={busy} onClick={() => revoke(r.id)}>
                     Revoke
                   </Btn>
                 ) : undefined
@@ -437,8 +428,8 @@ export function RulesView({ q, refetchAll, embedded = false }: { q: Query; refet
         <Card data-rules-list="">
           <CardHeader className="items-center">
             <CardTitle role="heading" aria-level={3} className="flex items-center gap-2">
-              Rules
-              <Tag>{b.rules.length}</Tag>
+              {embedded ? "Saved" : "Rules"}
+              <span className="font-normal text-muted-foreground">{b.rules.length}</span>
             </CardTitle>
             {!adding ? (
               <CardAction>
@@ -451,7 +442,7 @@ export function RulesView({ q, refetchAll, embedded = false }: { q: Query; refet
           <CardContent>{listBody}</CardContent>
         </Card>
       ) : (
-        <Section title="Rules" count={b.rules.length}>
+        <Section title={embedded ? "Saved" : "Rules"} count={b.rules.length}>
           {listBody}
         </Section>
       )}

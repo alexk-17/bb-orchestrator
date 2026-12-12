@@ -84,7 +84,7 @@ export function PrChip({ pr }: { pr: Omit<NonNullable<Agent["pr"]>, "review"> })
     </Kind>
   );
   return pr.url ? (
-    <a href={pr.url} target="_blank" rel="noreferrer" className="max-w-full min-w-0 no-underline hover:underline" title={pr.url}>
+    <a data-pr-chip="" href={pr.url} target="_blank" rel="noreferrer" className="max-w-full min-w-0 no-underline hover:underline" title={pr.url}>
       {chip}
     </a>
   ) : (

@@ -69,9 +69,9 @@ export const statusBadgeCss = `
 }
 [data-status-badge] {
   --sb-c: var(--sb-idle);
-  color: var(--sb-c);
-  background: color-mix(in srgb, var(--sb-c) 15%, transparent);
-  border-color: color-mix(in srgb, var(--sb-c) 40%, transparent);
+  color: var(--muted-foreground);
+  background: var(--muted);
+  border-color: transparent;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
@@ -85,16 +85,15 @@ export const statusBadgeCss = `
 [data-status-badge="waiting"] { --sb-c: var(--sb-waiting); }
 [data-status-badge="needs you"] { --sb-c: var(--sb-needs-you); }
 [data-status-badge="blocked"] { --sb-c: var(--sb-blocked); }
-[data-status-badge="idle"] {
-  --sb-c: var(--sb-idle);
-  background: color-mix(in srgb, var(--sb-c) 8%, transparent);
-  border-color: color-mix(in srgb, var(--sb-c) 24%, transparent);
+[data-status-badge]:is([data-status-badge="blocked"], [data-status-badge="needs you"]) {
+  color: var(--sb-c);
+  background: color-mix(in srgb, var(--sb-c) 12%, transparent);
 }
 [data-status-badge] .sb-dot {
   width: 6px;
   height: 6px;
   border-radius: 9999px;
-  background: currentColor;
+  background: var(--sb-c);
   flex: none;
 }
 [data-stage-counts] {
@@ -145,7 +144,7 @@ export const statusBadgeCss = `
   align-items: baseline;
   gap: 4px;
   min-width: 0;
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 14px;
 }
 [data-stage-track] .st-lbl {
@@ -154,52 +153,22 @@ export const statusBadgeCss = `
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--muted-foreground);
-  opacity: 0.72;
 }
 [data-stage-track] .st-cnt {
   flex: none;
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
   color: var(--muted-foreground);
-  opacity: 0.55;
 }
 [data-stage-track] .st-col[data-lit="true"] .st-lbl {
   color: var(--foreground);
-  font-weight: 600;
+  font-weight: 500;
   opacity: 1;
 }
 [data-stage-track] .st-col[data-lit="true"] .st-cnt {
   color: var(--sb-c);
-  font-weight: 600;
+  font-weight: 500;
   opacity: 1;
-}
-[data-sec-icon] {
-  --sb-c: var(--sb-idle);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  flex: none;
-  color: var(--sb-c);
-  background: color-mix(in srgb, var(--sb-c) 12%, transparent);
-  border: 1px solid color-mix(in srgb, var(--sb-c) 24%, transparent);
-}
-[data-sec-icon="planning"] { --sb-c: var(--sb-planning); }
-[data-sec-icon="scoping"] { --sb-c: var(--sb-scoping); }
-[data-sec-icon="building"] { --sb-c: var(--sb-building); }
-[data-sec-icon="in review"] { --sb-c: var(--sb-in-review); }
-[data-sec-icon="shipping"] { --sb-c: var(--sb-shipping); }
-[data-sec-icon="shipped"] { --sb-c: var(--sb-shipped); }
-[data-sec-icon="running"] { --sb-c: var(--sb-running); }
-[data-sec-icon="waiting"] { --sb-c: var(--sb-waiting); }
-[data-sec-icon="needs you"] { --sb-c: var(--sb-needs-you); }
-[data-sec-icon="blocked"] { --sb-c: var(--sb-blocked); }
-[data-sec-icon="idle"] {
-  --sb-c: var(--sb-idle);
-  background: color-mix(in srgb, var(--sb-c) 8%, transparent);
-  border-color: color-mix(in srgb, var(--sb-c) 20%, transparent);
 }
 `;
 
@@ -311,6 +280,7 @@ export function HairlineLoader({
 
 export function StatusBadge({
   status,
+  dot = status === "running" || status === "needs you" || status === "blocked",
   icon,
   bar,
   children,
@@ -321,6 +291,7 @@ export function StatusBadge({
   ...rest
 }: {
   status: StatusKey;
+  dot?: boolean;
   icon?: ReactNode;
   bar?: ReactNode;
   children?: ReactNode;
@@ -332,13 +303,13 @@ export function StatusBadge({
 }) {
   return (
     <Badge
-      variant="outline"
+      variant="secondary"
       className={cn("sb-badge", className)}
       data-status-badge={status}
       title={title}
       {...rest}
     >
-      {icon ?? <span className="sb-dot" aria-hidden="true" />}
+      {icon ?? (dot ? <span className="sb-dot" aria-hidden="true" /> : null)}
       {labelRef || labelClassName ? (
         <span ref={labelRef} className={labelClassName}>
           {children ?? status}

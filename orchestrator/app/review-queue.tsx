@@ -1,14 +1,5 @@
 import { useDetailQuery } from "./detail-query.ts";
 import { useVisibleRefresh } from "./change-listener.ts";
-// The CodeRabbit review queue's page (2026-11-18, from a contributor's public PR, redrawn on app/ui): one component,
-// ReviewQueueView, mounted as the CodeRabbit tab (app.tsx).
-// What it shows: the queued PRs in order (CI from required checks, unresolved threads, approvals on the head, the head
-// against CodeRabbit's last review, why each is or isn't next), Schedule and Auto (both off by default), the interval,
-// the next run, the cooldown and the last outcome. Dry-run (the reviewQueueDryRun plugin setting, on by default) is a
-// banner with what a live run would have posted; the page has no switch for it. With dry-run off, Run now first shows
-// a confirm naming the PR and the exact comment, and posts only on that click. Queue settings hold the GitHub machine and
-// the optional model picker (off until a provider is chosen); the status says who picked the last run's PR.
-// Every change is a page write (store.ts write to REVIEW_QUEUE_WRITE), never an RPC. Reorder: drag, or the ↑ ↓ buttons.
 import { useEffect, useState, type DragEvent } from "react";
 import { ChevronDown, ChevronUp, GripVertical, ListOrdered } from "lucide-react";
 import { useRealtime } from "@get-bb/plugin-sdk/app";
@@ -295,12 +286,10 @@ function Picker({ v, configure }: { v: QueueView; configure: (c: Partial<QueueCo
 
 function Toggle({ id, label, checked, onChange }: { id: string; label: string; checked: boolean; onChange: (on: boolean) => void }) {
   return (
-    <div className="flex items-center gap-2 [@media(pointer:coarse)]:min-h-11">
-      <Checkbox id={id} checked={checked} onCheckedChange={(c) => onChange(c === true)} className="relative after:absolute after:-inset-1 after:content-[''] [@media(pointer:coarse)]:after:-inset-[15px]" data-toggle={id} />
-      <Label htmlFor={id} className="text-sm font-normal [@media(pointer:coarse)]:self-stretch">
-        {label} {checked ? "on" : "off"}
-      </Label>
-    </div>
+    <Label htmlFor={id} className="flex items-center gap-2 text-sm font-normal [@media(pointer:coarse)]:min-h-11">
+      <Checkbox id={id} checked={checked} onCheckedChange={(c) => onChange(c === true)} data-toggle={id} />
+      {label} {checked ? "on" : "off"}
+    </Label>
   );
 }
 

@@ -1,6 +1,3 @@
-// Small shared pieces, built on shadcn/ui (app/ui, since 2026-11-17): buttons, badges for kinds, avatars for roles,
-// card sections, empty, error and loading states, and time formatting. Their props are unchanged, so no call site moved.
-// Colours for roles and kinds come from palette.ts; everything else is bb's own tokens.
 import { styleHref } from "./style-href.ts";
 import { motionCss } from "./motion.ts";
 import type { ButtonHTMLAttributes, ComponentProps, CSSProperties, ReactNode } from "react";
@@ -46,6 +43,8 @@ const LOOK = `
 [data-orch][data-phone] [data-slot="card"]:is([class~="p-4"], [class~="p-5"], [class~="p-6"]) { padding: 12px; }
 [data-orch][data-phone] [data-slot="card"]:is([class~="gap-4"], [class~="gap-5"], [class~="gap-6"]) { gap: 12px; }
 [data-orch][data-phone] :is([data-slot="card-header"], [data-slot="card-content"], [data-slot="card-footer"]):is([class~="px-4"], [class~="px-5"], [class~="px-6"]) { padding-inline: 12px; }
+[data-orch][data-phone] [data-slot="card"] [data-slot="card"] { background: transparent; border: 0; border-radius: 0; padding: 0; }
+[data-orch][data-phone] [data-slot="card"] [data-slot="card"] > :is([data-slot="card-header"], [data-slot="card-content"], [data-slot="card-footer"]) { padding-inline: 0; }
 [data-orch][data-phone] [data-legend] [data-slot="badge"] { white-space: normal; max-width: 100%; }
 [data-orch][data-phone] [data-multiplayer] { padding-inline: 0; padding-top: 0; }
 /* a card's asker when it is its project's lead says the project twice: a phone drops it */
@@ -62,7 +61,7 @@ const LOOK = `
  */
 @media (pointer: coarse) {
   :where([data-bb-plugin="orchestrator"] :is(button, a[href], label, input, textarea, select, [role="button"], [role="link"], [role="checkbox"], [role="switch"], [role="radio"], [role="tab"], summary):not([role^="menuitem"], [role="option"], [data-key], [class*="after:"], label *, [type="hidden"])):not([class~="absolute"], [class~="fixed"], [class~="sticky"]) { position: relative; }
-  :where([data-bb-plugin="orchestrator"] :is(button, a[data-slot="button"], a:has(> [data-pr]), [role="button"], [role="checkbox"], [role="switch"], [role="radio"], [role="tab"], summary):not([role^="menuitem"], [role="option"], [data-key], [class*="after:"], label *, [class*="-reverse"] *, [class*="overflow-x-auto"]:not([data-scroll-row]) *))::after { content: ""; position: absolute; top: 0; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translateX(-50%); }
+  :where([data-bb-plugin="orchestrator"] :is(button, a[data-slot="button"], a[data-pr-chip], [role="button"], [role="checkbox"], [role="switch"], [role="radio"], [role="tab"], summary):not([role^="menuitem"], [role="option"], [data-key], [class*="after:"], label *, [class*="-reverse"] *, [class*="overflow-x-auto"]:not([data-scroll-row]) *))::after { content: ""; position: absolute; top: 0; left: 50%; width: max(100%, 44px); height: max(100%, 44px); transform: translateX(-50%); }
   :where([data-bb-plugin="orchestrator"] :is([data-slot="dialog-footer"], [data-slot="alert-dialog-footer"]) > :is(button, a[href], [role="button"])) { min-height: 44px; }
   :where([data-bb-plugin="orchestrator"] :is([role^="menuitem"], [role="option"])) { min-height: 44px; }
   :where([data-bb-plugin="orchestrator"] :is([data-next-text], [data-changes-text])) { min-height: 44px; padding-block: 10px; }
@@ -105,24 +104,19 @@ export function Tag({ children, ...p }: { children: ReactNode; [data: `data-${st
   );
 }
 
-/**
- * A kind or state (a raw string from the server) as a badge in its kind's colour (its tint behind its word), with a dot.
- * Unknown kinds stay neutral. `group` picks the colour group directly (a PR chip's colour is worked out from several fields).
- */
 export function Kind({ of, group, children, ...p }: { of: string; group?: KindKey; children?: ReactNode; [data: `data-${string}`]: string | undefined }) {
   const kind = group ?? kindOf(of);
   const tone = kind ? KIND_TONES[kind] : null;
   const style = tone ? ({ background: tint(tone), color: css(tone) } as CSSProperties) : undefined;
   return (
     <Badge variant="secondary" style={style} {...p}>
-      {tone ? <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-current" /> : null}
       {children ?? of}
     </Badge>
   );
 }
 
 /** An address (or role or level) in its role's colour: an avatar (the role's initial, the owner's) and the words. */
-export function Who({ address, children, nowrap }: { address: string | null | undefined; children?: ReactNode; nowrap?: boolean }) {
+export function Who({ address, children, nowrap, avatar = true }: { address: string | null | undefined; children?: ReactNode; nowrap?: boolean; avatar?: boolean }) {
   const role = roleOf(address);
   const tone = role ? ROLE_TONES[role] : null;
   const color = tone ? css(tone) : undefined;
@@ -130,7 +124,7 @@ export function Who({ address, children, nowrap }: { address: string | null | un
   const initial = role === "person" ? ownerOnScreen(ownerName).Name.slice(0, 1) : tone ? tone.label.slice(0, 1).toUpperCase() : "";
   return (
     <span className={cx("orch-mono inline-flex min-w-0 items-center gap-1.5", nowrap ? "whitespace-nowrap" : "[overflow-wrap:anywhere]")} style={{ color }}>
-      {tone ? (
+      {avatar && tone ? (
         <Avatar size="20" aria-hidden>
           <AvatarFallback className="font-medium" style={{ background: tint(tone), color }}>
             {initial}
@@ -152,7 +146,7 @@ export function Section({ title, count, children, ...p }: { title: string; count
         </CardTitle>
         {count !== undefined ? (
           <CardAction>
-            <Tag>{count}</Tag>
+            <span className="text-xs tabular-nums text-muted-foreground">{count}</span>
           </CardAction>
         ) : null}
       </CardHeader>

@@ -589,17 +589,6 @@ export const threadFlowCss = `
 [data-thread-flow] .tf-node:hover {
   background: color-mix(in srgb, var(--foreground) 6%, var(--background));
 }
-[data-thread-flow] .tf-node[data-state="blocked"] {
-  border-color: color-mix(in oklch, var(--orch-danger) 48%, transparent);
-  background: color-mix(in oklch, var(--orch-danger) 10%, var(--background));
-}
-[data-thread-flow] .tf-node[data-state="waiting"] {
-  border-color: color-mix(in oklch, var(--warning-text) 42%, transparent);
-  background: color-mix(in oklch, var(--warning-text) 8%, var(--background));
-}
-[data-thread-flow] .tf-node[data-state="running"] {
-  border-color: color-mix(in srgb, var(--tf-done) 38%, transparent);
-}
 [data-thread-flow] .tf-node-top {
   display: flex;
   flex-wrap: wrap;
@@ -655,7 +644,7 @@ export const threadFlowCss = `
   align-items: center;
   gap: 4px 6px;
   min-width: 0;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 15px;
   color: var(--muted-foreground);
 }
@@ -663,12 +652,10 @@ export const threadFlowCss = `
   display: inline-flex;
   align-items: center;
   min-height: 20px;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 18px;
   font-weight: 500;
   padding: 0 6px;
-  border-radius: 9999px;
-  background: color-mix(in srgb, var(--foreground) 7%, transparent);
   color: var(--muted-foreground);
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -726,26 +713,6 @@ export const threadFlowCss = `
   min-width: min(64px, 100%);
   max-width: 100%;
   flex: 1 1 68px;
-}
-[data-thread-flow] .tf-out-btn[data-tone="merge"] {
-  border-color: color-mix(in srgb, var(--tf-merge) 35%, transparent);
-  background: color-mix(in srgb, var(--tf-merge) 10%, var(--background));
-}
-[data-thread-flow] .tf-out-btn[data-tone="ok"] {
-  border-color: color-mix(in srgb, var(--tf-done) 35%, transparent);
-  background: color-mix(in srgb, var(--tf-done) 9%, var(--background));
-}
-[data-thread-flow] .tf-out-btn[data-tone="warn"] {
-  border-color: color-mix(in oklch, var(--warning-text) 35%, transparent);
-  background: color-mix(in oklch, var(--warning-text) 9%, var(--background));
-}
-[data-thread-flow] .tf-out-btn[data-tone="bad"] {
-  border-color: color-mix(in oklch, var(--orch-danger) 40%, transparent);
-  background: color-mix(in oklch, var(--orch-danger) 10%, var(--background));
-}
-[data-thread-flow] .tf-out-btn[data-tone="asked"] {
-  border-color: color-mix(in srgb, var(--tf-asked) 35%, transparent);
-  background: color-mix(in srgb, var(--tf-asked) 10%, var(--background));
 }
 [data-thread-flow] .tf-v-rail,
 [data-thread-flow] .tf-v-elbow {
@@ -810,12 +777,6 @@ export const threadFlowCss = `
 }
 [data-thread-flow][data-phone="true"] .tf-foot-btn {
   min-height: 44px;
-}
-[data-thread-flow][data-phone="true"] .tf-node[data-state="blocked"] {
-  background: color-mix(in oklch, var(--orch-danger) 10%, transparent);
-}
-[data-thread-flow][data-phone="true"] .tf-node[data-state="waiting"] {
-  background: color-mix(in oklch, var(--warning-text) 8%, transparent);
 }
 @media (pointer: coarse) {
   [data-thread-flow] .tf-node,
@@ -1237,7 +1198,7 @@ export function ThreadFlow({
 
       {hasLeadOutputs ? (
         <div className="flex min-w-0 flex-col gap-1.5 pt-1" data-flow-row="lead-outputs">
-          <span className="text-[11px] font-medium text-muted-foreground">Project outputs ({leadOutputs.length})</span>
+          <span className="text-xs font-medium text-muted-foreground">Project outputs ({leadOutputs.length})</span>
           <div className="grid min-w-0 grid-cols-1 gap-1.5 sm:grid-cols-2">
             {visibleLeadOutputs.map((out) => (
               <OutputButton

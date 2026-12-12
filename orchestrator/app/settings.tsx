@@ -3,7 +3,6 @@ import { PLUGIN_SETTINGS_HREF, addonRows } from "./addons.ts";
 import { RulesView } from "./board.tsx";
 import { ProfilesView } from "./profiles.tsx";
 import { settingsSectionOf, type Route, type SettingsSection } from "./route.ts";
-import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "./ui/tabs.tsx";
 import { WakeRulesView } from "./wake-rules.tsx";
@@ -31,25 +30,19 @@ function AddonsView({
   const rows = addonRows(inUse, reviewQueueDryRun);
   return (
     <div className="flex min-w-0 flex-col gap-3" data-addons-page="">
-      <h2 className="m-0 text-sm font-semibold">Add-ons</h2>
-      <p className="m-0 text-sm text-muted-foreground">
-        Optional parts of the Orchestrator. Each stays out of the sidebar until it is on.
-      </p>
-      <div className="divide-y rounded-lg border bg-card">
+      <div className="divide-y">
         {rows.map((row) => (
           <div
             key={row.id}
             data-addon-row={row.id}
-            className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3"
+            className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3"
           >
             <div className="min-w-0 flex-1 basis-44">
               <div className="text-sm font-medium">{row.title}</div>
               <div className="text-xs text-muted-foreground">{row.description}</div>
             </div>
             <div className="flex shrink-0 items-center gap-2">
-              <Badge variant={row.on ? "default" : "secondary"} data-addon-status={row.on ? "on" : "off"}>
-                {row.status}
-              </Badge>
+              <span className={row.on ? "text-xs text-muted-foreground" : "sr-only"} data-addon-status={row.on ? "on" : "off"}>{row.status}</span>
               <Button
                 type="button"
                 variant="outline"
@@ -63,11 +56,11 @@ function AddonsView({
             </div>
           </div>
         ))}
-        <div data-addon-row="plugin-settings" className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-3">
+        <div data-addon-row="plugin-settings" className="flex flex-wrap items-center gap-x-3 gap-y-2 py-3">
           <div className="min-w-0 flex-1 basis-44">
             <div className="text-sm font-medium">All plugin settings</div>
             <div className="text-xs text-muted-foreground">
-              Names, folders, inbox timing, alarms, retention. Opens bb&apos;s settings for this plugin.
+              Names, folders, inbox timing, alarms and retention.
             </div>
           </div>
           <Button
@@ -112,7 +105,7 @@ export function SettingsView({
   return (
     <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 pb-8" data-settings-page="" data-settings-section={section}>
       <h1 className="m-0 text-base font-semibold">Settings</h1>
-      <Tabs value={section} onValueChange={(v) => onSection(settingsSectionOf(v))} className="min-w-0 gap-4">
+      <Tabs value={section} onValueChange={(v) => onSection(settingsSectionOf(v))} className="min-w-0 gap-3">
         <TabsList className="flex w-full max-w-md flex-nowrap justify-start group-data-[orientation=horizontal]/tabs:h-auto" data-settings-tabs="">
           {SETTINGS_TABS.map((t) => (
             <TabsTrigger

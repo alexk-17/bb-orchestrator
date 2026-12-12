@@ -53,7 +53,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { ago, when } from "./ui.tsx";
 import { ExtraSheetSkeleton, NeedsRailRowsSkeleton, RailActivityRowsSkeleton } from "./skeletons.tsx";
 import { useSkeletonDelay } from "./motion.ts";
-import { Activity, ArrowLeft, ChevronRight, Clock, ExternalLink, GitPullRequest, Hand, Maximize2, MessageSquare, Minimize2 } from "lucide-react";
+import { ArrowLeft, ChevronRight, Clock, ExternalLink, GitPullRequest, Maximize2, MessageSquare, Minimize2 } from "lucide-react";
 
 type Arming = ReturnType<typeof useArming>;
 
@@ -86,8 +86,6 @@ export const railCss = `
   width: max-content;
 }
 [data-desktop-projects] .p-chip {
-  border-radius: 9999px;
-  border: 1px solid var(--border);
   background: transparent;
   color: var(--muted-foreground);
   line-height: 1;
@@ -112,7 +110,6 @@ export const railCss = `
 [data-desktop-projects] .p-chip[data-active="true"] {
   background: var(--secondary);
   color: var(--foreground);
-  border-color: color-mix(in srgb, var(--foreground) 24%, var(--border));
 }
 [data-desktop-projects] .p-chip-n {
   font-variant-numeric: tabular-nums;
@@ -132,7 +129,7 @@ export const railCss = `
 [data-desktop-projects] .p-grp-head {
   width: 100%;
   height: auto;
-  min-height: 40px;
+  min-height: 44px;
   padding: 7px 2px;
   gap: 6px;
   display: flex;
@@ -167,7 +164,7 @@ export const railCss = `
   min-width: 0;
 }
 [data-desktop-projects] .p-grp-name {
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 17px;
   font-weight: 600;
   color: var(--foreground);
@@ -177,39 +174,22 @@ export const railCss = `
   min-width: 0;
   flex: 1;
 }
-[data-desktop-projects] .p-grp-urg {
-  font-weight: 600;
+[data-desktop-projects] .p-grp-urg,
+[data-desktop-projects] .p-grp-cnt {
+  font-size: 12px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
   flex: none;
-}
-[data-desktop-projects] .p-grp-urg[data-tone="bad"] {
-  border-color: color-mix(in oklch, var(--orch-danger) 34%, transparent);
-  background: color-mix(in oklch, var(--orch-danger) 12%, transparent);
-  color: var(--p-alarm);
-}
-[data-desktop-projects] .p-grp-urg[data-tone="warn"] {
-  border-color: color-mix(in oklch, var(--warning-text) 32%, transparent);
-  background: color-mix(in oklch, var(--warning-text) 12%, transparent);
-  color: var(--warning-text);
-}
-[data-desktop-projects] .p-grp-urg[data-tone="merge"] {
-  border-color: color-mix(in srgb, var(--p-merge) 35%, transparent);
-  background: color-mix(in srgb, var(--p-merge) 12%, transparent);
-  color: var(--p-merge);
-}
-[data-desktop-projects] .p-grp-cnt {
-  font-weight: 600;
-  font-variant-numeric: tabular-nums;
-  flex: none;
-  border-color: var(--border);
   color: var(--muted-foreground);
 }
+[data-desktop-projects] .p-grp-urg[data-tone="bad"] { color: var(--p-alarm); }
+[data-desktop-projects] .p-grp-urg[data-tone="warn"] { color: var(--warning-text); }
 [data-desktop-projects] .p-grp-meta {
   display: flex;
   align-items: center;
   gap: 5px;
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 15px;
   color: var(--p-subtle);
   min-width: 0;
@@ -298,13 +278,13 @@ export const railCss = `
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  color: var(--warning-text);
+  color: var(--foreground);
+  font-size: 13px;
 }
 [data-desktop-projects] .p-rail-cnt {
-  font-weight: 600;
-  border-color: transparent;
-  background: color-mix(in oklch, var(--warning-text) 16%, transparent);
-  color: var(--warning-text);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted-foreground);
 }
 [data-desktop-projects] .p-rail-list {
   border-top: 1px solid var(--border);
@@ -321,8 +301,7 @@ export const railCss = `
   min-width: 0;
 }
 [data-desktop-projects] .p-rail-ask[data-selected] {
-  outline: 2px solid var(--ring);
-  outline-offset: -2px;
+  background: var(--muted);
   border-radius: 6px;
 }
 [data-desktop-projects] .p-rail-ask-body {
@@ -333,12 +312,10 @@ export const railCss = `
   gap: 2px;
 }
 [data-desktop-projects] .p-rail-eyebrow {
-  font-size: 10.5px;
+  font-size: 12px;
   line-height: 14px;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--warning-text);
+  font-weight: 500;
+  color: var(--muted-foreground);
   display: flex;
   flex-wrap: wrap;
   gap: 4px 6px;
@@ -391,7 +368,7 @@ export const railCss = `
 [data-desktop-projects] .p-rail-mark {
   flex: none;
   align-self: center;
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   line-height: 14px;
   padding: 4px 6px;
@@ -406,7 +383,7 @@ export const railCss = `
   display: flex;
   flex-wrap: wrap;
   gap: 4px 10px;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--p-subtle);
 }
 [data-desktop-projects] .p-motion-row {
@@ -426,8 +403,8 @@ export const railCss = `
   flex: none;
   display: grid;
   place-items: center;
-  font-size: 10px;
-  font-weight: 700;
+  font-size: 12px;
+  font-weight: 600;
   color: var(--foreground);
   background: color-mix(in srgb, var(--orch-project-accent, var(--p-merge)) 20%, transparent);
 }
@@ -439,7 +416,7 @@ export const railCss = `
   height: auto;
   min-height: 0;
   padding: 0;
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 17px;
   font-weight: 600;
   color: var(--foreground);
@@ -451,7 +428,7 @@ export const railCss = `
   text-decoration: underline;
 }
 [data-desktop-projects] .p-motion-sub {
-  font-size: 11.5px;
+  font-size: 12px;
   line-height: 15px;
   color: var(--p-subtle);
   white-space: nowrap;
@@ -518,7 +495,7 @@ export const railCss = `
   flex: none;
 }
 [data-desktop-projects] .p-sheet-title {
-  font-size: 14px;
+  font-size: 13px;
   line-height: 19px;
   font-weight: 600;
   color: var(--foreground);
@@ -629,7 +606,8 @@ export function RailAskRow({
   const act = cardActions(arming, after);
   const policy = railAskPolicy(item);
   const kindLabel = railItemKindLabel(item);
-  const rec = itemRecommendation(item, now);
+  const recommendation = itemRecommendation(item, now);
+  const rec = policy.mode === "one-click-answer" && recommendation === `Rec: ${policy.label}` ? null : recommendation;
   const dueAt = itemDueAt(item);
   const due = dueAt !== null ? deadlineLabel(dueAt, now) : null;
   const projSlug = normalizeGroupProject(item.project);
@@ -747,9 +725,7 @@ export function RailAskRow({
         <Button type="button" variant="ghost" className="p-rail-q" onClick={() => onInspect(item.id)}>
           {item.title}
         </Button>
-        <div className="p-rail-rec" title={rec}>
-          {rec}
-        </div>
+        {rec && rec !== item.title ? <div className="p-rail-rec" title={rec}>{rec}</div> : null}
         <ActionError id={sentId} rev={rev} />
       </div>
       {rowMark ? (
@@ -976,7 +952,7 @@ export function NeedsWordSection({
                   onClick={() => selectFilter(c.id)}
                 >
                   <span>{c.label}</span>
-                  <span className="p-chip-n">{c.count}</span>
+                  {c.id !== "all" ? <span className="p-chip-n">{c.count}</span> : null}
                 </Button>
               );
             })}
@@ -1061,13 +1037,13 @@ export function NeedsWordSection({
                           {g.label}
                         </span>
                         {g.urgency ? (
-                          <Badge variant="outline" className="p-grp-urg" data-needs-urgency={g.urgency.kind} data-tone={g.urgency.tone}>
+                          <span className="p-grp-urg" data-needs-urgency={g.urgency.kind} data-tone={g.urgency.tone}>
                             {g.urgency.label}
-                          </Badge>
+                          </span>
                         ) : null}
-                        <Badge variant="outline" className="p-grp-cnt">
+                        <span className="p-grp-cnt">
                           {g.items.length}
-                        </Badge>
+                        </span>
                       </span>
                       <span className="p-grp-meta">
                         {g.leadLabel ? (
@@ -1170,23 +1146,21 @@ export function NeedsWordSection({
         >
           <span className="p-rail-head-warn">
             <ChevronRight className="p-rail-sec-chev size-3.5 shrink-0" data-fold-chevron="" data-open={sectionOpen ? "true" : "false"} aria-hidden />
-            <Hand className="size-3.5 shrink-0" aria-hidden />
             Needs a word
           </span>
-          <Badge variant="outline" className="p-rail-cnt">
+          <span className="p-rail-cnt">
             {items.length}
-          </Badge>
+          </span>
         </Button>
       ) : (
         <div className="p-rail-head">
           <span className="p-rail-head-warn">
-            <Hand className="size-3.5 shrink-0" aria-hidden />
             Needs a word
           </span>
           <span className="p-rail-head-end">
-            <Badge variant="outline" className="p-rail-cnt">
+            <span className="p-rail-cnt">
               {items.length}
-            </Badge>
+            </span>
             {railExpand ? (
               <Button
                 type="button"
@@ -1233,7 +1207,6 @@ export function AlsoInMotionSection({
     <section className="p-rail-sec" data-rail-motion="">
       <div className="p-rail-head">
         <span>Also in motion</span>
-        <Activity className="size-3.5 shrink-0" aria-hidden />
       </div>
       <div className="p-rail-list" data-skeleton-reveal={reveal ? "" : undefined}>
         {loading && items.length === 0 ? (

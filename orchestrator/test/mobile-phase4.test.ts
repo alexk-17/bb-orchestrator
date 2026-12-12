@@ -97,7 +97,8 @@ test("RulesView renders list first behind Add rule on touch (including loading a
 
   const board = read("app/board.tsx");
   assert.match(board, /<Input id=\{id\} className=\{cn\("\[@media\(pointer:coarse\)\]:h-11", className\)\}/);
-  assert.match(board, /\[@media\(pointer:coarse\)\]:after:-inset-\[15px\]/);
+  assert.match(board, /<Label key=\{k\}[^>]+:min-h-11[^>]+:min-w-11/);
+  assert.doesNotMatch(board, /after:-inset/);
 });
 
 test("Multiplayer filters wrap on touch with 44 px targets, and search and PR links are 44 px", () => {

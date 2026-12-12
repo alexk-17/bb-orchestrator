@@ -1,4 +1,3 @@
-// Why: the owner (2026-11-20) found "way too much empty space" on every phone view; web must keep its look
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -20,7 +19,7 @@ test("on a phone a card is 12 px in from its edge, not shadcn's 24, inside the p
   assert.match(rule('[data-orch][data-phone] [data-slot="card"]:is([class~="p-4"]'), /padding: 12px;/);
   assert.match(rule('[data-orch][data-phone] :is([data-slot="card-header"]'), /:is\(\[class~="px-4"\], \[class~="px-5"\], \[class~="px-6"\]\) \{ padding-inline: 12px; \}/, "a part with px-0..3 (a book card's rows) is untouched");
   assert.doesNotMatch(look, /\[data-orch\] \[data-slot="card"\]/, "no card rule outside the phone layout: web is unchanged");
-  assert.match(src("app/ui/card.tsx"), /gap-6 rounded-xl border bg-card py-6/, "the vendored Card itself stays shadcn's");
+  assert.match(src("app/ui/card.tsx"), /gap-6 rounded-lg border bg-card py-6/, "shared card retains its desktop padding");
 });
 
 test("a sideways row fades only on the side with more, so a row that fits (Projects' filters) shows whole", () => {
@@ -34,7 +33,7 @@ test("Reviews on a phone: its filters scroll with the fade, Post sits on the Sor
   assert.match(prs, /<ScrollRow>\s*<ToggleGroup type="single" variant="outline" size="sm" aria-label="Filter"/, "they ran off the right edge");
   assert.match(prs, /\{asked && !phone \? post : null\}/, "not on a line of its own");
   assert.match(prs, /<PrList prs=\{shown\} wide=\{wide\} action=\{asked && phone \? post : undefined\} \/>/);
-  assert.match(prs, /className=\{phone \? `\$\{NOTE\} truncate` : NOTE\} title=\{phone \? f\.means : undefined\}/, "it wrapped to 3 lines");
+  assert.match(prs, /className=\{phone \? `\$\{NOTE\} truncate` : NOTE\} title=\{f\.means\}/, "it wrapped to 3 lines");
 });
 
 test("Alerts on a phone: an alert's face is on the gutter, and Open never takes a row of its own", () => {

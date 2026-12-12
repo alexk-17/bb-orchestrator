@@ -89,12 +89,12 @@ test("an Open PRs checklist row is a 44 px target on touch: its checkbox has no 
 });
 
 test("every other checkbox row is a 44 px target on touch: a 16 px box in a 24 px row is what a thumb missed", () => {
-  assert.ok(read("../app/board.tsx").includes('className="min-h-6 cursor-pointer font-normal [@media(pointer:coarse)]:min-h-11"'), "a rule's kind ticks: the label is the target");
+  assert.ok(read("../app/board.tsx").includes('className="min-h-6 cursor-pointer font-normal [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"'), "a rule's kind ticks: the label is the target");
   assert.ok(read("../app/direct-line.tsx").includes('"min-h-6 cursor-pointer [@media(pointer:coarse)]:min-h-11'), "the composer's Follow-up tick");
   const queue = read("../app/review-queue.tsx");
-  for (const c of ['flex items-center gap-2 [@media(pointer:coarse)]:min-h-11', "[@media(pointer:coarse)]:after:-inset-[15px]", "[@media(pointer:coarse)]:self-stretch"]) assert.ok(queue.includes(c), `the code-review schedule toggles: ${c}`);
+  assert.match(queue, /<Label htmlFor=\{id\}[^>]*:min-h-11">\s*<Checkbox id=\{id\}/);
   const blocks = read("../app/blocks.tsx");
-  assert.ok(blocks.includes("[@media(pointer:coarse)]:min-h-11") && blocks.includes("[@media(pointer:coarse)]:after:-inset-[15px]"), "a selectable list's ticks: a 14 px padding box plus 15 px each way fills a 44 px row and stops at the next");
+  assert.match(blocks, /<Label className="[^"]*:size-11">\s*<Checkbox data-list-item/);
 });
 
 test("a scroll row leaves room below for the 44 px hit areas it would otherwise clip", () => {
@@ -110,8 +110,8 @@ test("an owner action's title keeps two lines on a wide touch screen, where a mo
 });
 
 test("PR chips keep their density while their touch hit boxes reach 44 px", () => {
-  assert.match(coarse, /a:has\(> \[data-pr\]\)/, "a 21 px PR chip needs the invisible hit area, not a taller row");
-  assert.doesNotMatch(coarse, /a:has\(> \[data-pr\]\)[^{]*\{[^}]*min-height/, "the chip itself keeps its compact height");
+  assert.match(coarse, /a\[data-pr-chip\]/, "a 21 px PR chip needs the invisible hit area, not a taller row");
+  assert.doesNotMatch(coarse, /a\[data-pr-chip\][^{]*\{[^}]*min-height/, "the chip itself keeps its compact height");
 });
 
 test("project titles keep their minimum reading width for either pointer and the 440 px rule agrees", () => {
@@ -124,7 +124,7 @@ test("project titles keep their minimum reading width for either pointer and the
 test("Delivered wraps lead addresses on touch in every card state", () => {
   const source = read("../app/deliverables.tsx");
   assert.match(source, /function DeliverableLead[\s\S]*?useCoarsePointer\(\)[\s\S]*?nowrap=\{!touch\}/);
-  assert.equal(source.match(/<DeliverableLead address=\{d\.lead\} \/>/g)?.length, 3, "whole, past and short cards use the same rule");
+  assert.equal(source.match(/<DeliverableLead d=\{d\} \/>/g)?.length, 3, "whole, past and short cards use the same rule");
 });
 
 test("sideways phones reclaim dock padding without shrinking 44 px controls", () => {

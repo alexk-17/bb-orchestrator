@@ -8,7 +8,6 @@ import { AgentFace, type Face } from "./face.tsx";
 import { MsgState, nameOf } from "./cos-messages.tsx";
 import { useIdentity } from "./identity.ts";
 import { useFoldPresence } from "./motion.ts";
-import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
 import { ago, cx } from "./ui.tsx";
 import { CosReplyRowsSkeleton } from "./skeletons.tsx";
@@ -20,6 +19,7 @@ function EntryRow({ e, now, faces, cosTitle, after }: { e: CosEntry; now: number
   const m = e.msg;
   const who = nameOf(m.who, cosTitle);
   const mine = e.kind === "owner";
+  const face = faces.get(m.who);
   return (
     <div
       className={cx("flex min-w-0 flex-col gap-1", mine ? "items-end" : "items-start")}
@@ -28,11 +28,11 @@ function EntryRow({ e, now, faces, cosTitle, after }: { e: CosEntry; now: number
       data-cos-reply={!mine ? m.id : undefined}
     >
       <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-        {!mine ? <AgentFace face={faces.get(m.who) ?? null} address={m.who} size={18} /> : null}
+        {!mine && (face?.mon || face?.persona) ? <AgentFace face={face} address={m.who} size={18} /> : null}
         <span className="font-medium text-foreground">{who.name}</span>
         <span>· {ago(m.at, now)}</span>
       </div>
-      <div className={cx("max-w-[85%] min-w-0 rounded-lg border px-3 py-2 text-sm", mine ? "bg-muted" : "bg-background")}>
+      <div className={cx("max-w-[85%] min-w-0 text-sm", mine && "rounded-lg bg-muted px-3 py-2")}>
         {e.re ? <p className="m-0 mb-1 truncate text-xs text-muted-foreground">Re: {e.re}</p> : null}
         <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{m.text}</p>
       </div>
@@ -94,11 +94,11 @@ export function CosReplies({ agents, refetchAll, trailing }: { agents: Board["ag
     return <div className="flex shrink-0 items-center justify-end px-3 pt-1">{trailing}</div>;
   }
 
-  const preview = latestReply ? `${cosTitle || "Chief of Staff"}: ${latestReply.text}` : latestOwner ? `You: ${latestOwner.text}` : null;
+  const preview = latestReply ? latestReply.text : latestOwner ? `You: ${latestOwner.text}` : null;
 
   return (
     <section className="shrink-0 border-b bg-background" aria-label="Tracked CoS replies" data-cos-replies="">
-      <div className="flex min-w-0 items-center gap-1 px-2">
+      <div className="mx-auto flex w-full max-w-[760px] min-w-0 items-center gap-1 px-2">
         <Button
           type="button"
           variant="ghost"
@@ -109,7 +109,7 @@ export function CosReplies({ agents, refetchAll, trailing }: { agents: Board["ag
         >
           <ChevronRight className="size-4 shrink-0 text-muted-foreground" data-fold-chevron="" data-open={open ? "true" : "false"} aria-hidden />
           <span className="shrink-0 text-sm font-medium">CoS replies</span>
-          <Badge variant="secondary" className="shrink-0 tabular-nums">{items.length}</Badge>
+          <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{items.length}</span>
           {!open && preview ? (
             <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" data-cos-replies-preview="">
               {preview}
@@ -121,8 +121,8 @@ export function CosReplies({ agents, refetchAll, trailing }: { agents: Board["ag
       {fold.mounted ? (
         <div ref={foldRef} className="orch-fold-grid" data-fold-state={fold.phase}>
           <div className="orch-fold-inner">
-            <div className="max-h-[42vh] overflow-x-hidden overflow-y-auto border-t px-4 py-3" role="log" aria-label="Tracked messages and CoS replies" data-cos-replies-log="">
-              <div className="mx-auto flex max-w-[760px] flex-col gap-3">
+            <div className="max-h-[42vh] overflow-x-hidden overflow-y-auto pb-4 pt-1" role="log" aria-label="Tracked messages and CoS replies" data-cos-replies-log="">
+              <div className="mx-auto flex max-w-[760px] flex-col gap-3 px-4">
                 {q.data?.more && earliest !== null ? <OlderEntries before={earliest} now={now} faces={faces} cosTitle={cosTitle} after={after} /> : null}
                 {items.map((e) => (
                   <EntryRow key={e.msg!.id} e={e} now={now} faces={faces} cosTitle={cosTitle} after={after} />

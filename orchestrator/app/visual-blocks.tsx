@@ -387,5 +387,5 @@ const visualCss = /* css */ `
 [data-orch] .orch-dg__head[data-change="added"] { fill: var(--orch-dg-added); }
 [data-orch] .orch-dg__head[data-change="changed"] { fill: var(--orch-dg-changed); }
 [data-orch] .orch-dg__head[data-change="removed"] { fill: var(--orch-dg-removed); }
-[data-orch] .orch-dg__edge-label { font-size: 11px; fill: var(--muted-foreground); paint-order: stroke; stroke: var(--card); stroke-width: 4px; }
+[data-orch] .orch-dg__edge-label { font-size: 12px; fill: var(--muted-foreground); paint-order: stroke; stroke: var(--card); stroke-width: 4px; }
 `;

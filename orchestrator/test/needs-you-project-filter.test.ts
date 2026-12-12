@@ -113,7 +113,8 @@ test("project filter chips count cards, deferred and prompts, hide other project
     const betaChip = view.container.querySelector('[data-needs-project="beta-sync"]');
     assert.ok(allChip && alphaChip && betaChip, "renders All and both project chips");
     assert.equal(view.container.querySelectorAll("[data-needs-project]").length, 2, "no chip for no-project items");
-    assert.match(allChip.textContent ?? "", /All\s*5/);
+    assert.equal(allChip.textContent, "All");
+    assert.equal(view.container.querySelector(".p-rail-cnt")?.textContent, "5");
     assert.match(alphaChip.textContent ?? "", /alpha-ledger\s*2/);
     assert.match(betaChip.textContent ?? "", /beta-sync\s*3/);
     assert.equal(allChip.getAttribute("data-active"), "true");

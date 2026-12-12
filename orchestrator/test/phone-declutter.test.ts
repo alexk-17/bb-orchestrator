@@ -1,11 +1,3 @@
-// Why: the owner, 2026-11-21, on the phone: "mobile view definitely needs a new pass. there's too much wasted space and
-// it's very cluttered", and "the feed is really just if you need just a quick scroll to see status updates but mostly
-// you're still living in 'needs you' and 'delivered'". The pass about doubled the cards per phone screen (measured at
-// 390x844 and 360x800 with the iPhone safe areas). What must not regress:
-// - every control a finger uses stays 44 px or more on a phone;
-// - nothing floats over a card (the "N new" pill);
-// - nothing is dropped: what a closed card hides is one tap away;
-// - the web keeps its look: every change is behind bb's touch phone (useTouchPhone / [data-phone]), never a pane's width.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
@@ -23,11 +15,11 @@ test("the 'N new' notice never covers an alert on a phone: it is a bar in the fl
   assert.doesNotMatch(alerts.match(/\.k-newbar \{[^}]*\}/)![0], /position: (sticky|absolute|fixed)/);
 });
 
-test("a Needs you card says its question once on a phone", () => {
+test("a Needs you card says its question once at any width", () => {
   assert.equal(sameText("Ship the example fix today?", "ship the example fix today"), true);
   assert.equal(sameText("  Merge   it now? ", "Merge it now"), true);
   assert.equal(sameText("Merge it now?", "Merge it tomorrow?"), false, "a question that adds something stays");
-  assert.match(src("app/needs-you.tsx"), /\{phone && sameText\(card\.question, card\.title\) \? null : \(\s*<p data-question-text=""/);
+  assert.match(src("app/needs-you.tsx"), /\{sameText\(card\.question, card\.title\) \? null : \(\s*<p data-question-text=""/);
 });
 
 test("a Needs you card on a phone: 44 px answers, More on the title, Defer in the corner, Other a tap away", () => {
@@ -60,15 +52,15 @@ test("a deliverable on a phone opens closed: title, project, state, a small shot
   assert.equal(d.match(/<DeliverableCard [^>]*\bclosed\b/g)?.length, 1, "Delivered's narrow list only");
   const c = fn(d, "CompactCard");
   assert.match(c, /line-clamp-2 text-sm leading-5 font-semibold/, "the title, two lines at most");
-  assert.match(c, /const projectName = useProjectName\(\);[\s\S]*\{projectName\(d\.project\)\} · <span data-compact-state=\{d\.state\}[^>]*>/, "the project and its state stay visible (the lead's condition)");
+  assert.match(c, /const projectName = useProjectName\(\);[\s\S]*\{projectName\(d\.project\)\}<\/span> · <span className="shrink-0" data-compact-state=\{d\.state\}[^>]*>/, "the project and its state stay visible (the lead's condition)");
   assert.equal(projectDisplayName("alpha", { alpha: "Alpha" }), "Alpha");
   assert.equal(projectDisplayName(null), "No project");
   assert.match(c, /className="size-14 shrink-0 overflow-hidden rounded-md border p-0"/, "the screenshot as a 56 px square beside the title");
   assert.match(c, /line-clamp-2 cursor-pointer text-sm text-muted-foreground/, "the summary in two lines");
   assert.match(c, /<Review d=\{d\} refetchAll=\{refetchAll\} compact \/>/);
   const r = fn(d, "Review");
-  assert.match(r, /<Btn className="h-11 w-full px-2 text-\[14px\]" data-changes=\{d\.id\}/, "44 px");
-  assert.match(r, /<Btn tone="primary" className="h-11 w-full px-2 text-\[14px\]" data-approve=\{d\.id\}/, "44 px, and still the button A presses");
+  assert.match(r, /<Btn className="h-11 w-full px-2 text-sm" data-changes=\{d\.id\}/, "44 px");
+  assert.match(r, /<Btn tone="primary" className="h-11 w-full px-2 text-sm" data-approve=\{d\.id\}/, "44 px, and still the button A presses");
   assert.equal(plainSummary("**Your ask:** see [the shot](https://example.com/x.png) and `code`"), "Your ask: see the shot and code");
 });
 

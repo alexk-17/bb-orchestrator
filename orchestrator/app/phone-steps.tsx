@@ -157,7 +157,7 @@ export function AskStep({ card, presets, arming, refetchAll, done, onBack, heade
             </p>
           ) : null}
           {sameText(card.question, card.title) ? null : (
-            <p data-question-text="" className="m-0 mt-2.5 text-[15px] leading-[22px] whitespace-pre-wrap [overflow-wrap:anywhere]">
+            <p data-question-text="" className="m-0 mt-2.5 text-base leading-[22px] whitespace-pre-wrap [overflow-wrap:anywhere]">
               {card.question}
             </p>
           )}

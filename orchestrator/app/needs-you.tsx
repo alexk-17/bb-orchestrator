@@ -253,7 +253,7 @@ export function CardView({ card, list, presets, isArmed, act, mon, monType = nul
             </p>
           ) : null}
           <Blocks blocks={card.blocks} prs={card.prs} prSize={card.prSize ?? null} only={order.lead} />
-          {phone && sameText(card.question, card.title) ? null : (
+          {sameText(card.question, card.title) ? null : (
             <p data-question-text="" className="m-0 mt-2 text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
               {card.question}
             </p>

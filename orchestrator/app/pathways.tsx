@@ -4,7 +4,7 @@ import { Fragment, useCallback, useContext, useEffect, useRef, useState, type Mo
 import { select } from "d3-selection";
 import { zoom, zoomIdentity, type ZoomBehavior } from "d3-zoom";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
-import { Check, ChevronDown, ChevronRight, Hourglass, Minus, Plus, UserRound, Waypoints } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Hourglass, Minus, Plus, UserRound } from "lucide-react";
 import { WRITES, rpcContract, type Pathways, type PathwaysErrorKind } from "../contract.ts";
 import type { PathwaysAheadRow, PathwaysDecisionDraft } from "../core/pathways.ts";
 import { layout } from "./diagram-layout.ts";
@@ -1127,7 +1127,7 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
           <Button
             variant="secondary"
             size="sm"
-            className="text-foreground [&:is(.dark_*)]:text-white"
+            className="text-foreground"
             onClick={() => {
               setRefresh(true);
             }}
@@ -1328,7 +1328,7 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
                   <span className="flex items-center gap-1">
                     <span
                       aria-hidden
-                      className="inline-flex size-3 items-center justify-center rounded-full text-[9px] text-white"
+                      className="inline-flex size-4 items-center justify-center rounded-full text-xs font-medium leading-none text-background"
                       style={{ background: pathwaysPathColor }}
                     >
                       1
@@ -1390,7 +1390,7 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
               <Separator className="mb-2" />
               <div className="relative">
               <div className="absolute right-2 top-2 z-10 flex items-center gap-1 rounded-md border bg-background/95 p-1 shadow-sm">
-                <span className="px-1.5 font-mono text-[11px] text-muted-foreground" data-pathways-zoom="">
+                <span className="px-1.5 font-mono text-xs text-muted-foreground" data-pathways-zoom="">
                   {Math.round(zoomBounds.k * 100)}%
                 </span>
                 <Button variant="outline" size="icon" aria-label="Zoom in" disabled={zoomBounds.k >= zoomBounds.max - 0.01} onClick={() => zoomAtCenter(1.4)}><Plus className="size-4" /></Button>
@@ -2040,7 +2040,7 @@ export function PathwaysSection({ slug, narrow }: { slug: string; narrow?: boole
                       >
                         {selected.identifier}
                       </PathwaysLink>
-                      <DialogTitle className="mt-1 text-lg [overflow-wrap:anywhere]">
+                      <DialogTitle className="mt-1 text-base [overflow-wrap:anywhere]">
                         {selected.title}
                       </DialogTitle>
                       <DialogDescription>
@@ -2229,9 +2229,6 @@ export function PathwaysPart({ slug, narrow, open: first = false, bar = false }:
                   data-open={open ? "true" : "false"}
                   aria-hidden
                 />
-                <span data-sec-icon="idle" aria-hidden="true">
-                  <Waypoints className="size-3" aria-hidden />
-                </span>
                 <span className="min-w-0 truncate [overflow-wrap:anywhere]">Pathways</span>
               </span>
             </Button>
@@ -2272,9 +2269,6 @@ export function PathwaysPart({ slug, narrow, open: first = false, bar = false }:
                 data-open={open ? "true" : "false"}
                 aria-hidden
               />
-              <span data-sec-icon="idle" aria-hidden="true">
-                <Waypoints className="size-3" aria-hidden />
-              </span>
               <span className="min-w-0 flex-1 text-start [overflow-wrap:anywhere]">Pathways</span>
             </Button>
           </CollapsibleTrigger>

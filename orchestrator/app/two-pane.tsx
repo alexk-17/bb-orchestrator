@@ -754,7 +754,7 @@ export function TwoPaneDelivered({
                     onClick={() => pick(d.id)}
                   >
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="line-clamp-1 text-[15px] leading-[22px] font-medium">{d.title}</span>
+                      <span className="line-clamp-1 text-base leading-[22px] font-medium">{d.title}</span>
                       <span className="text-xs text-muted-foreground">
                         {d.project ?? "No project"} · {when(d.updatedAt)}
                       </span>
@@ -790,7 +790,7 @@ export function TwoPaneDelivered({
                       onClick={() => pick(d.id)}
                     >
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="line-clamp-2 text-[15px] leading-[22px] font-medium [overflow-wrap:anywhere]">{d.title}</span>
+                        <span className="line-clamp-2 text-base leading-[22px] font-medium [overflow-wrap:anywhere]">{d.title}</span>
                         <span className="text-xs text-muted-foreground">
                           {d.project ?? "No project"} · {ago(d.updatedAt, now)}
                           {d.rev > 1 ? ` · rev ${d.rev}` : ""}
@@ -818,7 +818,7 @@ export function TwoPaneDelivered({
                     onClick={() => pick(d.id)}
                   >
                     <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span className="line-clamp-1 text-[15px] leading-[22px] font-medium">{d.title}</span>
+                      <span className="line-clamp-1 text-base leading-[22px] font-medium">{d.title}</span>
                       <span className="text-xs text-muted-foreground">
                         {d.project ?? "No project"} · {when(d.updatedAt)}
                       </span>

@@ -2,7 +2,6 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { useFoldPresence } from "./motion.ts";
 import { defaultSectionOpen, useProjectFold } from "./pr-groups.ts";
-import type { StatusKey } from "./status-badge.tsx";
 import { styleHref } from "./style-href.ts";
 import { Badge } from "./ui/badge.tsx";
 import { Button } from "./ui/button.tsx";
@@ -13,8 +12,6 @@ export interface FoldSectionProps {
   projectSlug: string;
   sectionId: string;
   title: ReactNode;
-  icon?: ReactNode;
-  iconStatus?: StatusKey;
   count?: number | null;
   badgeCount?: number | null;
   subtitle?: ReactNode;
@@ -45,11 +42,9 @@ export const foldBarCss = `
   min-width: 0;
   min-height: 34px;
   height: auto;
-  padding: 6px 10px;
+  padding: 6px 4px;
   border-radius: 7px;
-  border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
-  background: color-mix(in srgb, var(--foreground) 4.5%, var(--background));
-  font-size: 12.5px;
+  font-size: 13px;
   line-height: 18px;
   font-weight: 600;
   color: var(--foreground);
@@ -73,22 +68,15 @@ export const foldBarCss = `
 }
 [data-fold-bar="true"] .pe-fold-bar-phone {
   min-height: 44px;
-  padding: 8px 8px;
+  padding: 8px 4px;
 }
 [data-fold-bar="true"] .pe-bar-body {
   display: flex;
   flex-direction: column;
   gap: 6px;
   min-width: 0;
-  margin-left: 11px;
-  padding-left: 10px;
-  padding-top: 8px;
+  padding: 4px;
   padding-bottom: 2px;
-  border-left: 2px solid var(--border);
-}
-[data-fold-bar="true"] .pe-bar-body[data-phone="true"] {
-  margin-left: 8px;
-  padding-left: 8px;
 }
 [data-fold-bar="true"] .pe-bar-body[data-fold-capped="true"] {
   max-height: min(60vh, 560px);
@@ -136,8 +124,6 @@ export function FoldSection({
   projectSlug,
   sectionId,
   title,
-  icon,
-  iconStatus = "idle",
   count,
   badgeCount,
   subtitle,
@@ -257,11 +243,6 @@ export function FoldSection({
                 data-open={open ? "true" : "false"}
                 aria-hidden
               />
-              {icon ? (
-                <span data-sec-icon={iconStatus} aria-hidden="true">
-                  {icon}
-                </span>
-              ) : null}
               <span className="min-w-0 truncate [overflow-wrap:anywhere]">{title}</span>
               {shownCount !== undefined && shownCount !== null ? (
                 <Badge

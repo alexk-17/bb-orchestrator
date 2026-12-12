@@ -274,7 +274,7 @@ test("hairline loaders and progress sheens respect MOTION_CAPS and are absent on
     }),
   ).replace(/<style[\s\S]*?<\/style>/g, "");
   assert.equal((deskHtml.match(/data-hairline-live=""/g) ?? []).length, MOTION_CAPS.pulse.desktop);
-  assert.equal((deskHtml.match(/data-hairline-loop=""/g) ?? []).length, MOTION_CAPS.pulse.desktop, "running project cards get the full border loop");
+  assert.equal((deskHtml.match(/data-hairline-loop=""/g) ?? []).length, MOTION_CAPS.pulse.desktop, "running project avatars get the full border loop");
 
   const phoneHtml = renderToStaticMarkup(
     h(DesktopProjects, {
@@ -291,7 +291,7 @@ test("hairline loaders and progress sheens respect MOTION_CAPS and are absent on
     }),
   ).replace(/<style[\s\S]*?<\/style>/g, "");
   assert.equal((phoneHtml.match(/data-hairline-live=""/g) ?? []).length, MOTION_CAPS.pulse.phone);
-  assert.equal((phoneHtml.match(/data-hairline-loop=""/g) ?? []).length, MOTION_CAPS.pulse.phone, "phone running project cards get the capped full border loop");
+  assert.equal((phoneHtml.match(/data-hairline-loop=""/g) ?? []).length, MOTION_CAPS.pulse.phone, "phone running project avatars get the capped full border loop");
 
   const idleOnlyHtml = renderToStaticMarkup(
     h(DesktopProjects, {
@@ -306,8 +306,8 @@ test("hairline loaders and progress sheens respect MOTION_CAPS and are absent on
       onPick() {},
     }),
   ).replace(/<style[\s\S]*?<\/style>/g, "");
-  assert.equal((idleOnlyHtml.match(/data-hairline-live=""/g) ?? []).length, 0, "idle project card draws no hairline loader");
-  assert.equal((idleOnlyHtml.match(/data-hairline-loop=""/g) ?? []).length, 0, "idle project card draws no border loop");
+  assert.equal((idleOnlyHtml.match(/data-hairline-live=""/g) ?? []).length, 0, "idle project avatar draws no hairline loader");
+  assert.equal((idleOnlyHtml.match(/data-hairline-loop=""/g) ?? []).length, 0, "idle project avatar draws no border loop");
 
   const tfHtml = renderToStaticMarkup(
     h(ThreadFlow, {

@@ -115,7 +115,7 @@ test("projectCallout returns at most one callout with blocker priority over asks
 
   const cAsk = projectCallout(makeProject(), [ask], NOW);
   assert.equal(cAsk?.tone, "warn");
-  assert.match(cAsk?.title ?? "", /Choose the layout\?/);
+  assert.equal(cAsk?.title, ask.title);
   assert.match(cAsk?.detail ?? "", /Rec: Go/);
 
   assert.equal(projectCallout(makeProject(), [], NOW), null);

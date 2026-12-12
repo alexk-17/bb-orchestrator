@@ -1,9 +1,3 @@
-// The command center's lines (2026-11-16, the v2 row), shared by the Projects row and the project page: the CSS and a
-// wait line. Three type sizes (16 / 14 / 12), two weights (400 / 600), spacing in steps of 4, colour only on three dots:
-// green (moving), red (blocked), amber (a wait older than 4 h). Every line starts on one left edge; dots hang in a 16 px
-// gutter. 2026-11-17 (the shadcn pass): the dots are bb's success, destructive and warning tokens, and the tab's buttons,
-// filters and confirm are app/ui's. On a narrow panel (a phone) every line wraps and nothing is cut; on a wide one a shortened line carries its
-// full text as a title.
 import { useRef, useState } from "react";
 import { ChevronRight, Info } from "lucide-react";
 import { styleHref } from "./style-href.ts";
@@ -26,11 +20,10 @@ export const ccCss = /* css */ `
   --cc-old: var(--warning);
   --cc-edge: color-mix(in srgb, var(--foreground) 16%, transparent);
   container: orchcc / inline-size;
-  font-size: 14px; line-height: 20px; font-weight: 400;
+  font-size: 13px; line-height: 20px; font-weight: 400;
 }
 [data-orch] .orch-cc * { box-sizing: border-box; }
 [data-orch] .orch-cc b, [data-orch] .orch-cc strong { font-weight: 600; }
-/* the tab's own buttons start bare; a shadcn one (data-slot, 2026-11-17) keeps its look */
 [data-orch] .orch-cc button:where(:not([data-slot])) { font: inherit; color: inherit; background: none; border: 0; padding: 0; margin: 0; cursor: pointer; text-align: start; }
 [data-orch] .orch-cc ul { list-style: none; margin: 0; padding: 0; }
 [data-orch] .orch-cc .muted { color: var(--orch-muted); }
@@ -54,20 +47,19 @@ export const ccCss = /* css */ `
 [data-orch] .orch-cc .proj.headed > .face { flex: none; width: 32px; height: 24px; display: flex; justify-content: center; align-items: center; }
 [data-orch] .orch-cc .proj.headed > .face button { display: inline-flex; }
 [data-orch] .orch-cc .proj.headed { padding-left: 8px; }
-/* no left bar on a loud row (2026-11-16, the owner: "remove the vertical line"): its pill or red dot says it */
 [data-orch] .orch-cc .who { color: var(--orch-muted); margin-left: 8px; }
-[data-orch] .orch-cc .title { font-size: 16px; line-height: 24px; }
+[data-orch] .orch-cc .title { font-size: 15px; line-height: 24px; }
 [data-orch] .orch-cc .title .tx { max-width: none; flex: 1 1 auto; }
 /* under the contentWidth setting a project's lines run as wide as the column, not 576 px */
 [data-orch][data-content-width] .orch-cc .ln .tx { max-width: none; }
 [data-orch] .orch-cc .name { font-weight: 600; }
 [data-orch] .orch-cc .name:hover { text-decoration: underline; text-underline-offset: 4px; }
 [data-orch] .orch-cc .now { margin-left: 8px; }
-[data-orch] .orch-cc .acts { display: flex; gap: 4px; flex: none; font-size: 14px; line-height: 20px; align-self: center; }
+[data-orch] .orch-cc .acts { display: flex; gap: 4px; flex: none; font-size: 13px; line-height: 20px; align-self: center; }
 [data-orch] .orch-cc .unread { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--orch-ink); margin-left: 4px; vertical-align: 1px; }
 [data-orch] .orch-cc .warn { color: var(--orch-ink); font-weight: 600; }
 [data-orch] .orch-cc .quiet .proj { padding-block: 8px; }
-[data-orch] .orch-cc .quiet .title { font-size: 14px; line-height: 20px; }
+[data-orch] .orch-cc .quiet .title { font-size: 13px; line-height: 20px; }
 [data-orch] .orch-cc .quiet .now { color: var(--orch-muted); }
 @container orchcc (max-width: 640px) {
   [data-orch] .orch-cc .bar .right { margin-left: 0; flex-basis: 100%; }
@@ -303,7 +295,7 @@ export function FoldedStaleWaits({
 
 export function StaleWaitRule() {
   return (
-    <p className="m-0 flex min-w-0 items-start gap-1.5 pt-0.5 text-[11px] leading-4 text-muted-foreground" data-stale-wait-rule="" title={STALE_WAIT_RULE}>
+    <p className="m-0 flex min-w-0 items-start gap-1.5 pt-0.5 text-xs leading-4 text-muted-foreground" data-stale-wait-rule="" title={STALE_WAIT_RULE}>
       <Info className="mt-0.5 size-3 shrink-0" aria-hidden />
       <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{STALE_WAIT_RULE}</span>
     </p>

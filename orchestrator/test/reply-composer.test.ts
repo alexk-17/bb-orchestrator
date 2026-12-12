@@ -211,7 +211,7 @@ test("every field is a boxed ReplyField, never a controlled textarea, and there 
   const c = classes(field);
   // shadcn's Textarea as it is (border, rounding, padding, shadow, its dark fill and focus ring), one 36 px line when
   // empty (1 + 6 + 22 + 6 + 1), growing to about eight lines; 16 px on a phone (no zoom on focus), 15 px from md
-  for (const want of ["border", "border-input", "rounded-md", "px-3", "shadow-xs", "[&:is(.dark_*)]:bg-input/30", "focus-visible:ring-[3px]", "field-sizing-content", "resize-none", "min-h-9", "max-h-44", "min-w-0", "py-1.5", "leading-[22px]", "text-base", "md:text-[15px]"]) assert.ok(c.includes(want), want);
+  for (const want of ["border", "border-input", "rounded-md", "px-3", "shadow-xs", "[&:is(.dark_*)]:bg-input/30", "focus-visible:ring-[3px]", "field-sizing-content", "resize-none", "min-h-9", "max-h-44", "min-w-0", "py-1.5", "leading-[22px]", "text-base", "md:text-base"]) assert.ok(c.includes(want), want);
   for (const want of ["[@media(pointer:coarse)]:min-h-11", "[@media(pointer:coarse)]:placeholder-shown:h-11", "[@media(pointer:coarse)]:py-2.5"]) assert.ok(c.includes(want), want);
   // the X-style field's look is gone: no borderless, unfilled, ringless field
   for (const gone of ["border-0", "rounded-none", "shadow-none", "focus-visible:ring-0", "[&:is(.dark_*)]:bg-transparent", "px-0", "min-h-16", "md:text-sm", "py-2"]) assert.ok(!c.includes(gone), gone);

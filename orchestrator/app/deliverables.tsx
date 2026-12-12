@@ -2,10 +2,6 @@ import { matchesAction } from "./action-cache.ts";
 import { useActionDraft } from "./action-draft.ts";
 import { ActionError, Sent } from "./action-feedback.tsx";
 import { useDetailQuery } from "./detail-query.ts";
-// Deliverables (docs/deliverables-plan.md): what leads hand the owner, each with its proof shown inline, newest first. The owner
-// approves one, or requests changes in their own words and the lead re-delivers. Decided and withdrawn ones move to the
-// past list below (past.ts, past-view.tsx), with the outputs that aren't any deliverable's proof under its Files filter. Writes go through the page's one write gate (store.ts): one at a time, every button off while one is in
-// flight, and each write carries the revision the owner is looking at (a newer one is refused, never approved blind).
 import { createContext, type ReactNode, useCallback, useContext, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Markdown, useBbNavigate, useSdk } from "@get-bb/plugin-sdk/app";
 import { ArrowUpRight, FileText, GitPullRequest, Link2, X } from "lucide-react";
@@ -48,9 +44,16 @@ import { useCardRead, useDeliverableIndex } from "./deliverable-prefetch.tsx";
 import { isWide } from "./source.ts";
 import { expand, isPartial } from "./deliverable-data.ts";
 
-function DeliverableLead({ address }: { address: string }) {
+function DeliverableLead({ d }: { d: Deliverable }) {
   const touch = useCoarsePointer();
-  return <Who address={address} nowrap={!touch} />;
+  return (
+    <>
+      {d.leadMon || d.leadPersona ? <AgentFace face={{ mon: d.leadMon, persona: d.leadPersona }} address={d.lead} size={28} /> : null}
+      {d.lead !== `lead:${d.project}` ? <Who address={d.lead} nowrap={!touch} avatar={false} /> : null}
+      {d.leadPersona ? <span data-lead-persona="">{personaName(d.leadPersona)}</span> : null}
+      <span title={d.lead}>{when(d.updatedAt)}</span>
+    </>
+  );
 }
 
 type Deliverable = Deliverables[number];
@@ -214,13 +217,13 @@ function ProofFileRow({ p, flat }: { p: Proof; flat: boolean }) {
   const fallback = p.kind === "text" ? proofSrc(p.id) : undefined;
   const rowClass = cn(
     "flex h-auto min-h-11 w-full max-w-full min-w-0 shrink items-center justify-start gap-2.5 rounded-none py-2.5 text-start font-normal whitespace-normal no-underline",
-    flat ? "px-4" : "px-3",
+    flat ? "px-4" : "px-1",
   );
   const inner = (
     <>
       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-[13px] leading-[18px] font-medium text-foreground [overflow-wrap:anywhere]">{label}</span>
+        <span className="text-sm leading-[18px] font-medium text-foreground [overflow-wrap:anywhere]">{label}</span>
         {sub ? <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{sub}</span> : null}
       </span>
       <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium whitespace-nowrap text-muted-foreground">
@@ -243,7 +246,7 @@ function ProofFileRow({ p, flat }: { p: Proof; flat: boolean }) {
         </Button>
       )}
       {unopened ? (
-        <span role="alert" className={cn("orch-danger block pb-2 text-xs", flat ? "px-4" : "px-3")}>
+        <span role="alert" className={cn("orch-danger block pb-2 text-xs", flat ? "px-4" : "px-1")}>
           bb couldn't open this file here.
         </span>
       ) : null}
@@ -254,25 +257,12 @@ function ProofFileRow({ p, flat }: { p: Proof; flat: boolean }) {
 export function ProofFileList({ files }: { files: readonly Proof[] }) {
   const flat = useContext(FlatBlocks);
   if (files.length === 0) return null;
-  if (flat) {
-    return (
-      <section aria-label="Files" data-proof-files="" className="mt-3 min-w-0">
-        <div className="divide-y border-y">
-          {files.map((p) => (
-            <ProofFileRow key={p.id} p={p} flat />
-          ))}
-        </div>
-      </section>
-    );
-  }
   return (
-    <Card role="region" aria-label="Files" data-proof-files="" className="mt-3 gap-0 overflow-hidden py-0">
-      <div className="divide-y">
-        {files.map((p) => (
-          <ProofFileRow key={p.id} p={p} flat={false} />
-        ))}
-      </div>
-    </Card>
+    <section aria-label="Files" data-proof-files="" className="mt-3 min-w-0 divide-y border-y">
+      {files.map((p) => (
+        <ProofFileRow key={p.id} p={p} flat={flat} />
+      ))}
+    </section>
   );
 }
 
@@ -333,10 +323,10 @@ function Review({ d, refetchAll, compact = false, onDone }: { d: Deliverable; re
     return (
       <div className="mt-2 grid gap-2">
         <div className="grid grid-cols-2 gap-2" data-review-row="">
-          <Btn className="h-11 w-full px-2 text-[14px]" data-changes={d.id} disabled={busy} onClick={() => setAsking(true)}>
+          <Btn className="h-11 w-full px-2 text-sm" data-changes={d.id} disabled={busy} onClick={() => setAsking(true)}>
             Request changes
           </Btn>
-          <Btn tone="primary" className="h-11 w-full px-2 text-[14px]" data-approve={d.id} disabled={busy} onClick={() => void approve()}>
+          <Btn tone="primary" className="h-11 w-full px-2 text-sm" data-approve={d.id} disabled={busy} onClick={() => void approve()}>
             Done, nothing more
           </Btn>
         </div>
@@ -490,7 +480,7 @@ function Head({ d, settling = false }: { d: Deliverable; settling?: boolean }) {
       <CardTitle role="heading" aria-level={3} className="text-base leading-6 [overflow-wrap:anywhere]">
         {d.title}
       </CardTitle>
-      <CardDescription>{projectName(d.project)}</CardDescription>
+      <CardDescription className="[overflow-wrap:anywhere]">{projectName(d.project)}</CardDescription>
       <CardAction>
         <StateChip d={d} settling={settling} />
       </CardAction>
@@ -588,10 +578,7 @@ function WholeCard({ d, refetchAll, outputs, outputsAfter, closed = false, onOpe
       <Head d={d} settling={settling} />
       <CardContent className="px-5" data-skeleton-reveal={reveal ? "" : undefined}>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <AgentFace face={{ mon: d.leadMon, persona: d.leadPersona }} address={d.lead} size={28} />
-          <DeliverableLead address={d.lead} />
-          {d.leadPersona ? <span data-lead-persona="">{personaName(d.leadPersona)}</span> : null}
-          <span>{when(d.updatedAt)}</span>
+          <DeliverableLead d={d} />
         </div>
         <div className="mt-2 min-w-0 [overflow-wrap:anywhere]"><Markdown content={d.summary} /></div>
         {media.length > 0 ? (
@@ -635,8 +622,8 @@ function CompactCard({ d, summary, shot, refetchAll, onOpen, settling = false }:
           <span role="heading" aria-level={3} className="line-clamp-2 text-sm leading-5 font-semibold [overflow-wrap:anywhere]">
             {d.title}
           </span>
-          <span className="mt-0.5 block truncate text-xs text-muted-foreground" data-meta-line="">
-            {projectName(d.project)} · <span data-compact-state={d.state} data-settle={settling ? "badge" : undefined}>{d.state === "review" ? (d.rev > 1 ? `in review · rev ${d.rev}` : "in review") : STATE_WORD[d.state]}</span> · {age(d.updatedAt, Date.now())} ago
+          <span className="mt-0.5 flex min-w-0 items-center gap-1 text-xs text-muted-foreground" data-meta-line="">
+            <span className="truncate">{projectName(d.project)}</span> · <span className="shrink-0" data-compact-state={d.state} data-settle={settling ? "badge" : undefined}>{d.state === "review" ? (d.rev > 1 ? `in review · rev ${d.rev}` : "in review") : STATE_WORD[d.state]}</span><span className="shrink-0">· {age(d.updatedAt, Date.now())} ago</span>
           </span>
         </Button>
         {shot ? (
@@ -682,10 +669,7 @@ function PastWhole({ d, files, folders, refetchAll, outputsAfter, reveal = false
       <Head d={d} settling={settling} />
       <CardContent className="grid gap-3 px-5" data-skeleton-reveal={reveal ? "" : undefined}>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <AgentFace face={{ mon: d.leadMon, persona: d.leadPersona }} address={d.lead} size={28} />
-          <DeliverableLead address={d.lead} />
-          {d.leadPersona ? <span data-lead-persona="">{personaName(d.leadPersona)}</span> : null}
-          <span>{when(d.updatedAt)}</span>
+          <DeliverableLead d={d} />
         </div>
         <div className="min-w-0 [overflow-wrap:anywhere]">
           <Markdown content={rev?.summary ?? d.summary} />
@@ -777,10 +761,7 @@ function ShortCard({ d, rev, layout, media, files, refetchAll, outputs, outputsA
       <Head d={d} settling={settling} />
       <CardContent className="px-5" data-skeleton-reveal={reveal ? "" : undefined}>
         <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
-          <AgentFace face={{ mon: d.leadMon, persona: d.leadPersona }} address={d.lead} size={28} />
-          <DeliverableLead address={d.lead} />
-          {d.leadPersona ? <span data-lead-persona="">{personaName(d.leadPersona)}</span> : null}
-          <span>{when(d.updatedAt)}</span>
+          <DeliverableLead d={d} />
         </div>
         {layout.parts.map(part)}
         <FoldedOutputs outputs={outputs} after={outputsAfter} />
@@ -994,7 +975,7 @@ export function DeliverablesView({ q, refetchAll, item, onItem, onBoard, files =
   const reviewAction = gate.lock?.action?.kind === "approve" || gate.lock?.action?.kind === "changes" ? gate.lock.action : null;
   const filesState = { loaded: outputs.data !== undefined, error: outputs.error?.message ?? null };
   const foldersState: FoldersState = { data: folders.data, error: folders.error?.message ?? null };
-  const empty = <EmptyState title="Nothing to review" text="Leads deliver finished work here with proof (orch_deliver). You approve it or send it back." />;
+  const empty = <EmptyState title="Nothing to review" text="Finished work will appear here for approval." />;
   const nothing = <p className="m-0 text-sm text-muted-foreground">Nothing to review.</p>;
   const off = OFF_PAGE.includes(view.filter);
   const heading = off ? "Files and withdrawn" : view.filter === "decided" ? "Decided" : "Past deliverables";
@@ -1071,7 +1052,7 @@ export function DeliverablesView({ q, refetchAll, item, onItem, onBoard, files =
                       >
                         <span className="text-sm leading-5 font-semibold [overflow-wrap:anywhere]">{d.title}</span>
                         <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                          {projectName(d.project)} · {d.lead} · {age(d.updatedAt, Date.now())} ago{d.rev > 1 ? ` · rev ${d.rev}` : ""}
+                          {projectName(d.project)}{d.lead !== `lead:${d.project}` ? ` · ${d.lead}` : ""} · {age(d.updatedAt, Date.now())} ago{d.rev > 1 ? ` · rev ${d.rev}` : ""}
                         </span>
                       </Btn>
                     </li>

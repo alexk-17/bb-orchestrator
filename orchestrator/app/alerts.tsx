@@ -287,7 +287,7 @@ function AlertRow({ p, now, faces, cosTitle, opened, phone, onOpen }: { p: FeedP
           {p.project ? <span className="text-muted-foreground">{projectName(p.project)}</span> : null}
         </div>
         {p.title ? (
-          <Button type="button" variant="link" className={cx("mt-1 block h-auto w-full p-0 text-left font-semibold whitespace-normal text-foreground [overflow-wrap:anywhere]", compact ? "min-h-11 py-1 text-sm leading-snug" : "text-[15px] leading-snug")} onClick={onOpen} data-open-alert={p.key}>
+          <Button type="button" variant="link" className={cx("mt-1 block h-auto w-full p-0 text-left font-semibold whitespace-normal text-foreground [overflow-wrap:anywhere]", compact ? "min-h-11 py-1 text-sm leading-snug" : "text-base leading-snug")} onClick={onOpen} data-open-alert={p.key}>
             {p.title}
           </Button>
         ) : null}
@@ -336,7 +336,7 @@ function MsgRow({ m, now, faces, cosTitle, after }: { m: FeedMsg; now: number; f
           {who.sub ? <span className="text-muted-foreground">{who.sub}</span> : null}
           <span className="text-muted-foreground">· {ago(m.at, now)}</span>
         </div>
-        <p className="m-0 text-[15px] leading-snug whitespace-pre-wrap [overflow-wrap:anywhere]">{m.text}</p>
+        <p className="m-0 text-base leading-snug whitespace-pre-wrap [overflow-wrap:anywhere]">{m.text}</p>
         {m.who === "person" ? <MsgState m={m} where="alerts" after={after} /> : null}
       </div>
     </div>
@@ -477,8 +477,8 @@ function AlertPane({ p, now, faces, cosTitle, after, onClose, onOpenProject, pho
       </header>
       <div className="min-h-0 flex-1 overflow-y-auto px-4 pt-3 pb-6">
         <div className="flex flex-col gap-1">
-          {p.title ? <h2 className="m-0 text-lg font-semibold [overflow-wrap:anywhere]">{p.title}</h2> : null}
-          {p.text ? <p className="m-0 text-[15px] whitespace-pre-wrap [overflow-wrap:anywhere]">{p.text}</p> : null}
+          {p.title ? <h2 className="m-0 text-base font-semibold [overflow-wrap:anywhere]">{p.title}</h2> : null}
+          {p.text ? <p className="m-0 text-base whitespace-pre-wrap [overflow-wrap:anywhere]">{p.text}</p> : null}
         </div>
         {p.project ? (
           <div className="mt-3">

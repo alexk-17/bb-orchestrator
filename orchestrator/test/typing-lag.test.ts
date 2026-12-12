@@ -143,18 +143,12 @@ test("the check catches an ancestor :has() written by hand, and lets a :has() th
   assert.deepEqual(ancestorHas('[data-a="x"]:has(.b) [data-c="y"] {}'), ['[data-a="x"]:has(.b) [data-c="y"]'], "quotes inside an attribute's [ ] are still a selector");
 });
 
-// One was in the plugin before this check read handwritten CSS. It is named, with why it stays for now; a new one fails.
-// The pane header's grip lights on hover only. (accent.ts colours bb's own sidebar group labels with one too, but it
-// builds the selector from parts in code, which a reading of the source can't see: a selector put together in code is
-// beyond this check, so review one by hand.)
-const KNOWN_ANCESTOR_HAS = [{ file: "../app/panes.tsx", has: "[data-orch] [data-pane-header]:hover:not(:has(button:hover)) [data-pane-grip]" }];
-
 test("no handwritten CSS in the plugin has a :has() anchored above what it styles", () => {
   const files = (dir: string): string[] => readdirSync(new URL(dir, import.meta.url)).flatMap((n) => (statSync(new URL(dir + n, import.meta.url)).isDirectory() ? files(`${dir}${n}/`) : /\.(tsx?|css)$/.test(n) ? [`${dir}${n}`] : []));
   const offenders: string[] = [];
   for (const f of [...files("../app/"), "../app.tsx"]) {
     const found = ancestorHas(readFileSync(new URL(f, import.meta.url), "utf8"));
-    for (const sel of found) if (!KNOWN_ANCESTOR_HAS.some((k) => k.file === f && sel.includes(k.has))) offenders.push(`${f}: ${sel}`);
+    for (const sel of found) offenders.push(`${f}: ${sel}`);
   }
   assert.deepEqual(offenders, [], "an ancestor :has() makes every element added or removed on bb's page restyle; give the element an explicit class or attribute");
 });

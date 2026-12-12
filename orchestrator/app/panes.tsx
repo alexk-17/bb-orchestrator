@@ -522,7 +522,7 @@ export const paneCss = /* css */ `
 /* a forced layout inside one pane (the picker opening, a page's own measuring) does not walk the others */
 [data-orch] .orch-pane { contain: layout paint; }
 /* a pane header lit as a handle: the grip, when the pointer is on the header but not on one of its buttons */
-[data-orch] [data-pane-header]:hover:not(:has(button:hover)) [data-pane-grip] { background: var(--accent); color: var(--foreground); }
+[data-orch] [data-pane-header] [data-pane-grip]:hover { background: var(--accent); color: var(--foreground); }
 /* the Sidebar opens to the rail and back at once: a width that animated would move every pane beside it for 200 ms */
 [data-orch] [data-page-sidebar], [data-orch] [data-page-sidebar] * { transition-property: color, background-color, border-color, text-decoration-color, fill, stroke, opacity !important; }
 `;

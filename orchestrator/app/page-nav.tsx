@@ -215,7 +215,7 @@ function MoreRows({ items, counts, onGo, topBorder = true }: { items: NavLink[];
   return (
     <div className={cn("divide-y border-b", topBorder && "border-t")}>
       {items.map((item) => (
-        <Button key={item.id} type="button" variant="ghost" data-more-item={item.id} onClick={() => onGo(item.id)} className="h-auto min-h-11 w-full justify-start gap-3 rounded-none px-4 py-3 text-left text-[15px] font-medium">
+        <Button key={item.id} type="button" variant="ghost" data-more-item={item.id} onClick={() => onGo(item.id)} className="h-auto min-h-11 w-full justify-start gap-3 rounded-none px-4 py-3 text-left text-base font-medium">
           <span className="shrink-0 text-muted-foreground [&_svg]:size-4" aria-hidden>
             {ICONS[item.id] ?? <SlidersHorizontal />}
           </span>

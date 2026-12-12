@@ -1,8 +1,4 @@
 import { useActionDraft } from "./action-draft.ts";
-// Generative UI: draws an agent's typed blocks (blocks.ts) as components, on Needs you cards (and deliverables).
-// Requested 2026-11-13: "different cards for like login codes and flows and also better generative ui components".
-// On shadcn/ui since 2026-11-17: the sign-in is a muted Card, its code field an Input, a list's ticks Checkboxes, and
-// every colour one of bb's tokens.
 import { useContext, useEffect, useState, type ReactNode } from "react";
 import { UrlLink, experimental_SourceCode as SourceCode } from "@get-bb/plugin-sdk/app";
 import type { Block } from "../blocks.ts";
@@ -14,6 +10,7 @@ import { Changes, Checks, Decisions, Diagram, Facts, FlatBlocks, Rca, Verdicts }
 import { buttonVariants } from "./ui/button.tsx";
 import { Card as Frame } from "./ui/card.tsx";
 import { Checkbox } from "./ui/checkbox.tsx";
+import { Label } from "./ui/label.tsx";
 import { Input } from "./ui/input.tsx";
 import { cn } from "./ui/utils.ts";
 import { Btn, Tag } from "./ui.tsx";
@@ -75,7 +72,7 @@ function Login({ b, onPaste, busy, draftKey }: { b: Extract<Block, { kind: "logi
       </div>
       {b.code ? (
         <div className="flex flex-wrap items-center gap-3">
-          <code data-code="" className="orch-mono rounded-md border bg-background px-3 py-1.5 text-xl font-bold tracking-[.18em]">
+          <code data-code="" className="orch-mono rounded-md border bg-background px-3 py-1.5 text-base font-semibold tracking-[.18em]">
             {b.code}
           </code>
           <Copy text={b.code} label="Copy code" />
@@ -183,10 +180,14 @@ function List({ b, off, toggle }: { b: Extract<Block, { kind: "list" }>; off: Re
         {b.title ? <span className={LABEL}>{b.title}</span> : null}
         <span className="ml-auto text-muted-foreground">{b.selectable ? `${n} of ${b.items.length} selected` : `${b.items.length} items`}</span>
       </div>
-      <ul className="m-0 grid max-h-64 list-none gap-0 divide-y overflow-y-auto rounded-lg border p-0">
+      <ul className="m-0 grid max-h-64 list-none gap-0 divide-y overflow-y-auto border-y p-0">
         {b.items.map((it, i) => (
           <li key={i} className={cn("flex min-h-9 items-center [@media(pointer:coarse)]:min-h-11 gap-2 px-3 py-1.5 text-sm", off.has(i) && "text-muted-foreground line-through")}>
-            {b.selectable && toggle ? <Checkbox data-list-item={i} checked={!off.has(i)} onCheckedChange={() => toggle(i)} aria-label={it.label} className="relative after:absolute after:-inset-1 after:content-[''] [@media(pointer:coarse)]:after:-inset-[15px]" /> : null}
+            {b.selectable && toggle ? (
+              <Label className="shrink-0 justify-center [@media(pointer:coarse)]:size-11">
+                <Checkbox data-list-item={i} checked={!off.has(i)} onCheckedChange={() => toggle(i)} aria-label={it.label} />
+              </Label>
+            ) : null}
             <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{it.url ? <UrlLink href={it.url}>{it.label}</UrlLink> : it.label}</span>
             {it.meta ? <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{it.meta}</span> : null}
           </li>

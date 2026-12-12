@@ -28,7 +28,7 @@ export const tellLeadCss = `
 }
 [data-desktop-projects] .p-cmd-kbd {
   margin-left: auto;
-  font-size: 11px;
+  font-size: 12px;
 }
 @media (pointer: coarse) {
   [data-desktop-projects] .p-cmd-btn {

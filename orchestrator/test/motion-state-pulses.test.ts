@@ -1,4 +1,3 @@
-// Why: pin Motion 2 state-to-pulse mapping, rail flow routing, MOTION_CAPS priority, and reduced-motion/pause stops.
 import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { createElement as h } from "react";
@@ -217,6 +216,26 @@ test("workstream rail flows only toward active child threads and idle children h
   const manyRunning = Array.from({ length: 6 }, (_, i) => makeWs(`r${i + 1}`, { running: true }));
   assert.equal(pickFlowWorkstreamIds([manyRunning], false).size, MOTION_CAPS.pulse.desktop);
   assert.equal(pickFlowWorkstreamIds([manyRunning], true).size, MOTION_CAPS.pulse.phone);
+});
+
+test("phone pulse caps leave running and needs-you dots intact and idle building stages unmarked", () => {
+  const count = MOTION_CAPS.pulse.phone + 1;
+  const workstreams = [
+    ...Array.from({ length: count }, (_, i) => makeWs(`run-${i}`)),
+    ...Array.from({ length: count }, (_, i) => makeWs(`ask-${i}`, { running: false, needsYou: true, condition: "needs you", conditionTone: "warn" })),
+    makeWs("idle", { running: false, idle: true, condition: "idle", conditionTone: "muted" }),
+  ];
+  const html = renderToStaticMarkup(h(WorkstreamRowList, { slug: "cedar-app", workstreams, phone: true, limit: workstreams.length })).replace(/<style[\s\S]*?<\/style>/g, "");
+  for (const status of ["running", "needs you"]) {
+    const badges = [...html.matchAll(new RegExp(`data-status-badge="${status}"([^>]*)>(<span class="sb-dot")?`, "g"))];
+    assert.equal(badges.length, count);
+    assert.equal(badges.filter(([, attrs]) => attrs!.includes("data-pulse=")).length, MOTION_CAPS.pulse.phone);
+    assert.ok(badges.every(([, , dot]) => dot), status);
+  }
+  const stages = [...html.matchAll(/data-stage-chip="building"[^>]*>(<span class="sb-dot")?/g)];
+  assert.equal(stages.length, workstreams.length);
+  assert.ok(stages[0]![1]);
+  assert.equal(stages.at(-1)![1], undefined);
 });
 
 test("needs-you and blocked badges pulse amber within cap while ready, merged, and done stay steady", () => {

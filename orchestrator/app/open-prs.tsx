@@ -1,43 +1,4 @@
 import { useDetailQuery } from "./detail-query.ts";
-// The Open PRs tab (2026-11-16): every open PR the owner authored, with its project and lead, state and a plain summary;
-// a Needs review filter; the running review ask (one block of text, one click copies it); and Post, which shows the
-// exact text with a tick per PR, then copies it and opens the code-review channel (with a Slack token: posts it, below).
-// The text in all three places is core/open-prs.ts buildPrompt's, so what you see is what is copied.
-// Rev 2 (2026-11-16): a repo#n link on every row, coloured state chips (prChips, PR_CHIP_TONES), the summary as a
-// bullet, and the review ask drawn as the Slack message it becomes: SlackMessage takes only the copied string and
-// draws it through core's slackLines, the same tokens the clipboard's HTML flavour is written from.
-// shadcn (2026-11-17): app/ui's parts on bb's tokens and type scale (text-xs/sm/base = 12/13/15, 400 body, 500 controls
-// and badges, 600 titles): the filters a ToggleGroup, the chips Badges in
-// PR_CHIP_TONES, the ticks Checkboxes, and the Slack preview a Card with an Avatar. Colour only for meaning (CI failing
-// red, approved green), no uppercase labels, one column on a phone.
-// Cards (2026-11-17, the owner: "each pr in a collapsible card that we can expand to make it look cleaner"): one Card
-// per PR that folds (Collapsible), the same cards at every width, and the table's sorts in a Select.
-// Fast first paint (2026-11-17): after a restart the server answers with the kept snapshot at once; the line says how old
-// it is and that a check runs. A skeleton shows only when there has never been a read. Ages tick on one shared minute
-// clock (useMinute), so neither the clock nor a refetch that changes nothing redraws the cards (PrCard is memoised).
-// Post really posts (2026-11-17, the owner: "Post as me"): with the slackToken setting, Post sends from the server after a
-// preview and a confirm that shows the message exactly as it will appear; without it, Post copies and opens, as before.
-// Review states and "since your last copy" (2026-11-18, folded in from a contributor's public PR #4): First review,
-// Re-review and Approved on head filters beside Needs review, each card's state chip, and the ask and Post following the
-// selected filter (Re-review asks the earlier reviewers). A copy or a post that succeeds keeps what it held as that
-// filter's baseline; the next ask lists what changed since, above the copied text unless unticked. The Post confirm
-// names who gets pinged.
-// Layout (2026-11-18, the owner: "it's still really jank and wonky … it still shows way too much text and when you click
-// 'post a code review,' the checkboxes come up … it's just too much to scroll"): the page measures its own width. Wide
-// (a full or a stacked pane): one table row per PR, the title on one line, then PR, state, CI, reviewers and age in
-// columns. Narrow (a side-by-side pane, a phone): a card with the title on up to two lines and the same few facts under
-// it. The summary and the rest open behind the row's or the card's expand. The review ask, its ticks, "since your last
-// copy", the pings and Copy and Post moved into one Dialog, so opening Post never moves the list.
-// Resizable columns (2026-11-18, the owner: "the columns aren't individually adjustable in width"): every column of the
-// wide table has a handle on its header's right edge (column-widths.ts). Drag sizes that column alone, double-click
-// resets it, and the widths are kept per viewer. Title fills what the others leave until it is dragged; wider than the
-// tab, the table scrolls inside its box.
-// The table fills the tab (2026-11-18, the owner: "on a wider screen it fills more of the space, so the columns get more
-// room"): the tab is no longer capped at 1024 px. Past today's box every column grows in proportion, and a resize is
-// kept as shares of the box, so it holds at any width (column-widths.ts).
-// Grouped by project (2026-11-18, the owner: easy to see which project each PR belongs to): one group per project the PR
-// already carries, by name, then Unassigned, each with its count and a collapse kept per viewer (pr-groups.ts). In the
-// table a group's header is a row spanning the drawn columns, so every group shares the one header and its handles.
 import { Fragment, memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import { ChevronRight } from "lucide-react";
 import { useBbNavigate, useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
@@ -147,7 +108,12 @@ function Ago({ at }: { at: number }) {
   return <>{age(at, Math.max(now, at))}</>;
 }
 
-/** A state chip: a Badge in its tone's colour (PR_CHIP_TONES), cut short with an ellipsis in a narrow column. */
+function PrLabel({ pr }: { pr: OpenPr }) {
+  const label = prRef(pr);
+  const split = label.lastIndexOf("#");
+  return <><span className="truncate">{label.slice(0, split)}</span><span className="shrink-0">{label.slice(split)}</span></>;
+}
+
 function PrChip({ c, title, live = false }: { c: Chip; title?: string; live?: boolean }) {
   const tone = PR_CHIP_TONES[c.tone];
   return (
@@ -258,8 +224,6 @@ const PrCard = memo(function PrCard({ pr, ciLive = false }: { pr: OpenPr; ciLive
   const chips = prChips(pr);
   const state = stateChip(chips);
   const who = reviewersOf(pr);
-  // a phone (2026-11-21, the owner: "too much wasted space"): the title on one line and the facts on one line, cut
-  // rather than wrapped; the whole title opens on a tap
   const phone = useTouchPhone();
   return (
     <li data-pr={pr.url} data-needs={pr.needsReview ? "true" : "false"} data-open={open ? "true" : "false"}>
@@ -270,10 +234,9 @@ const PrCard = memo(function PrCard({ pr, ciLive = false }: { pr: OpenPr; ciLive
               <ChevronRight aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
               <span className={phone ? "line-clamp-1 [overflow-wrap:anywhere]" : "line-clamp-2 [overflow-wrap:anywhere]"}>{pr.title}</span>
             </CollapsibleTrigger>
-            {/* the facts wrap rather than squeeze a chip to "R…" beside a long repo name (a phone) */}
             <div className={phone ? "flex min-w-0 flex-nowrap items-center gap-x-1.5 overflow-hidden pl-5.5 text-xs" : "flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-5.5 text-xs"} data-card-facts="">
-              <ProofLink open={{ url: pr.url }} className="inline-flex min-h-6 shrink-0 items-center font-medium underline underline-offset-2" style={LINK} data-pr-link={pr.url} title={pr.url}>
-                {prRef(pr)}
+              <ProofLink open={{ url: pr.url }} className="inline-flex min-h-6 min-w-0 max-w-[42%] items-center font-medium underline underline-offset-2 [@media(pointer:coarse)]:min-h-11" style={LINK} data-pr-link={pr.url} title={pr.url}>
+                <PrLabel pr={pr} />
               </ProofLink>
               <PrChip c={state} title={state.text} />
               {/* a phone: CI as its colour, its words as the label and title, so the state keeps its words on one line */}
@@ -317,8 +280,8 @@ const PrRow = memo(function PrRow({ pr, span, filler, ciLive = false }: { pr: Op
           </Button>
         </TableCell>
         <TableCell className="max-w-0 text-xs">
-          <ProofLink open={{ url: pr.url }} className="inline-flex min-h-6 max-w-full items-center truncate font-medium underline underline-offset-2" style={LINK} data-pr-link={pr.url} title={pr.url}>
-            {prRef(pr)}
+          <ProofLink open={{ url: pr.url }} className="inline-flex min-h-6 max-w-full min-w-0 items-center font-medium underline underline-offset-2 [@media(pointer:coarse)]:min-h-11" style={LINK} data-pr-link={pr.url} title={pr.url}>
+            <PrLabel pr={pr} />
           </ProofLink>
         </TableCell>
         <TableCell className="max-w-0">
@@ -355,9 +318,9 @@ function GroupToggle({ g, open, onToggle }: { g: PrGroup<OpenPr>; open: boolean;
     <Button variant="ghost" size="xs" aria-expanded={open} data-state={open ? "open" : "closed"} onClick={onToggle} className="group h-auto min-h-6 max-w-full min-w-0 justify-start gap-1.5 rounded-sm px-0 text-left text-xs font-semibold hover:bg-transparent [&:is(.dark_*)]:hover:bg-transparent" data-group-toggle="">
       <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground transition-transform group-data-[state=open]:rotate-90" />
       <span className="truncate">{g.name}</span>
-      <Badge variant="secondary" className="shrink-0 tabular-nums" aria-label={`${n} PR${n === 1 ? "" : "s"}`} data-group-count="">
+      <span className="shrink-0 font-normal tabular-nums text-muted-foreground" aria-label={`${n} PR${n === 1 ? "" : "s"}`} data-group-count="">
         {n}
-      </Badge>
+      </span>
     </Button>
   );
 }
@@ -366,7 +329,7 @@ const groupData = (g: PrGroup<OpenPr>, open: boolean) => ({ "data-group": g.key 
 /** A group's header in the table: one row spanning the drawn columns, so the groups share the one header and its handles. */
 function GroupRow({ g, open, span, onToggle }: { g: PrGroup<OpenPr>; open: boolean; span: number; onToggle: () => void }) {
   return (
-    <TableRow className="cursor-pointer bg-muted/50 hover:bg-muted/50" onClick={(e) => ((e.target as Element).closest("a, button") ? null : onToggle())} data-group-head="" {...groupData(g, open)}>
+    <TableRow className="cursor-pointer bg-muted/30 hover:bg-muted/50" onClick={(e) => ((e.target as Element).closest("a, button") ? null : onToggle())} data-group-head="" {...groupData(g, open)}>
       <TableCell colSpan={span} className="max-w-0 py-1.5">
         <GroupToggle g={g} open={open} onToggle={onToggle} />
       </TableCell>
@@ -406,8 +369,8 @@ function PrList({ prs, wide, action }: { prs: OpenPr[]; wide: boolean; action?: 
           Sort
         </Label>
         <Select value={sort} onValueChange={setSort}>
-          <SelectTrigger id="open-prs-sort" size="sm" className="text-xs" data-sort-select="">
-            <SelectValue />
+          <SelectTrigger id="open-prs-sort" size="sm" className="min-w-0 text-xs [@media(pointer:coarse)]:min-h-11" data-sort-select="">
+            <SelectValue>{s.label}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             {SORTS.map((o) => (
@@ -870,12 +833,10 @@ function OpenPrsBody({ wide }: { wide: boolean }) {
           </ScrollRow>
           {asked && !phone ? post : null}
         </div>
-        {/* a phone: one line, the filter's meaning in its title (it wrapped to 3 lines) */}
-        <p className={phone ? `${NOTE} truncate` : NOTE} title={phone ? f.means : undefined} data-prs-note="">
-          {phone ? null : `${v.login}'s open PRs, checked `}
-          {phone ? "Checked " : null}
+        <p className={phone ? `${NOTE} truncate` : NOTE} title={f.means} data-prs-note="">
+          {phone ? "" : `${v.login} · `}Checked{" "}
           {v.fetchedAt === null ? "never" : <span title={when(v.fetchedAt)} data-checked-ago=""><Ago at={v.fetchedAt} /> ago</span>}
-          {v.checking ? <span data-checking="">, checking GitHub now</span> : v.pollMinutes > 0 && !phone ? `, again after ${v.pollMinutes} min` : ""}.{phone ? null : ` ${f.means}`}
+          {v.checking ? <span data-checking=""> · Checking GitHub…</span> : v.pollMinutes > 0 && !phone ? ` · Every ${v.pollMinutes} min` : ""}
           {v.more ? " More open PRs than one read lists; the oldest are left out." : ""}
         </p>
         {v.error ? <p className={NOTE}>Last check failed, showing the one before: {v.error}</p> : null}

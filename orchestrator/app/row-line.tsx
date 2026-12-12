@@ -61,7 +61,7 @@ export function RowLine({ a, live = false }: { a: Agent; live?: boolean }) {
   const dotState = rosterDotState(a.status);
   return (
     // indented as far as the sprite moved off the sidebar edge (useRowIcons), so the chips stay clear of it
-    <span title={tip} style={{ display: "inline-flex", alignItems: "center", gap: 6, marginLeft: 8, fontSize: 11, lineHeight: "18px", whiteSpace: "nowrap", ...(p ? FIT : {}) }}>
+    <span title={tip} style={{ display: "inline-flex", alignItems: "center", gap: 6, marginLeft: 8, fontSize: 12, lineHeight: "18px", whiteSpace: "nowrap", ...(p ? FIT : {}) }}>
       {dotState ? (
         <span
           className="orch-roster-dot"
@@ -71,12 +71,12 @@ export function RowLine({ a, live = false }: { a: Agent; live?: boolean }) {
         />
       ) : null}
       {tone ? (
-        <span style={{ ...(markInChip ? { display: "inline-flex", alignItems: "center" } : {}), color: css(tone), background: tint(tone), borderRadius: 999, padding: "0 7px", fontWeight: 600 }}>
+        <span style={{ ...(markInChip ? { display: "inline-flex", alignItems: "center" } : {}), color: css(tone), background: tint(tone), borderRadius: 999, padding: "0 7px", fontWeight: 500 }}>
           {ROLE_LABEL[a.role] ?? a.role}
           {markInChip ? <PriorityMark priority={priority!} /> : null}
         </span>
       ) : null}
-      <span style={{ fontWeight: 700 }}>Lv {a.level}</span>
+      <span style={{ fontWeight: 500 }}>Lv {a.level}</span>
       {/* a lead's and its threads' Pokémon in their project's accent, so the family reads as one; with a personas pack
           the person's name alone (faces.ts rowName) */}
       {name ? (

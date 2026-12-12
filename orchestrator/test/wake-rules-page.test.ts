@@ -179,8 +179,7 @@ test("WakeRulesView uses shadcn components, 44px coarse touch targets, no left b
   assert.doesNotMatch(src, /border-l|borderLeft/, "no left border or accent bar");
   assert.match(src, /\[@media\(pointer:coarse\)\]:min-h-11/, "44px coarse touch targets");
   assert.match(src, /Always high/, "shows fixed always-high section");
-  assert.match(src, /Low-urgency batch window/, "shows window length editor");
-  // UI review fixes: local decided set, noValidate on window form, AlertDialog confirm for Reset
+  assert.match(src, /data-wake-window-input=""/, "shows window length editor");
   assert.match(src, /decided/, "tracks locally decided proposal ids to prevent double-tap errors");
   assert.match(src, /\bnoValidate\b/, "disables native number validation so custom 1-240 check runs");
   assert.match(src, /AlertDialog/, "confirms Reset defaults with an AlertDialog");

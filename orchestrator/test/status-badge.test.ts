@@ -60,15 +60,16 @@ test("every status badge colour meets >= 4.5:1 WCAG AA contrast on dark and ligh
   assert.doesNotMatch(statusBadgeCss, /:has\(/);
 });
 
-test("StatusBadge renders compact shadcn badge with leading dot for all required statuses", () => {
+test("StatusBadge renders compact shadcn badge with stable dots for running, needs you and blocked", () => {
   for (const status of STATUS_KEYS) {
     const html = renderToStaticMarkup(h(StatusBadge, { status }));
     assert.match(html, new RegExp(`data-status-badge="${status}"`));
     assert.match(html, /data-slot="badge"/);
-    assert.match(html, /class="sb-dot"/);
+    assert.equal(html.includes('class="sb-dot"'), ["running", "needs you", "blocked"].includes(status), status);
     assert.match(html, /min-h-5/);
-    assert.match(html, /text-\[11px\]/);
+    assert.match(html, /text-xs/);
   }
+  assert.match(renderToStaticMarkup(h(StatusBadge, { status: "running", "data-pulse": "live" })), /class="sb-dot"/);
 });
 
 test("status mappers keep the same hue family across workstreams, headers, PRs, flow, and deliverables", () => {

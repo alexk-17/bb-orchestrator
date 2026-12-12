@@ -1,6 +1,6 @@
 import { Fragment, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import type { z } from "zod";
-import { ChevronDown, Lock, RotateCcw } from "lucide-react";
+import { ChevronDown } from "lucide-react";
 import {
   WRITES,
   type WakeRulesViewData,
@@ -47,7 +47,7 @@ export function WakeRulesView({
   useGate();
   const data = q.data;
   const busy = gate.lock !== null;
-  const [windowInput, setWindowInput] = useState("");
+  const [windowInput, setWindowInput] = useState(() => data ? String(data.rules.lowWindowMinutes) : "");
   const [windowError, setWindowError] = useState<string | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
@@ -110,12 +110,12 @@ export function WakeRulesView({
   return (
     <div className={embedded ? "flex w-full min-w-0 flex-col gap-4" : "mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-4 pb-8"} data-wake-rules-page="">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        {embedded ? <h2 className="m-0 text-sm font-semibold">Wake rules</h2> : <h1 className="m-0 text-base font-semibold">Wake rules</h1>}
+        {embedded ? <h2 className="m-0 text-sm font-semibold">Delivery timing</h2> : <h1 className="m-0 text-base font-semibold">Wake rules</h1>}
         <AlertDialog open={resetOpen} onOpenChange={setResetOpen}>
           <AlertDialogTrigger asChild>
             <Btn
               size="sm"
-              icon={<RotateCcw className="size-3.5" />}
+              tone="ghost"
               data-wake-rules-reset=""
               className="[@media(pointer:coarse)]:min-h-11"
               disabled={busy || !data}
@@ -205,14 +205,14 @@ export function WakeRulesView({
             </Section>
           ) : null}
 
-          <Section title="Low-urgency batch window" data-wake-window-section="">
+          <Section title="Low-urgency mail" data-wake-window-section="">
             <form
               noValidate
               onSubmit={(e) => void saveWindow(e)}
               className="flex flex-wrap items-end gap-2"
               data-wake-window-form=""
             >
-              <div className="grid w-full min-w-0 gap-1 sm:w-44">
+              <div className="grid min-w-0 flex-1 gap-1 sm:max-w-44">
                 <Label htmlFor={windowId} className="text-xs font-normal text-muted-foreground">
                   Max wait (minutes)
                 </Label>
@@ -242,7 +242,7 @@ export function WakeRulesView({
             </form>
             {windowError ? <p className="m-0 mt-1.5 text-xs text-(--orch-danger)">{windowError}</p> : null}
             <p className="m-0 mt-2 text-xs text-muted-foreground">
-              Low-urgency mail rides the next high wake or delivers once this window ends.
+              Sent with the next high-priority message or when this timer ends.
             </p>
           </Section>
 
@@ -272,7 +272,7 @@ export function WakeRulesView({
                             data-wake-kind-select={k.id}
                             className="w-28 [@media(pointer:coarse)]:min-h-11"
                           >
-                            <SelectValue />
+                            <SelectValue>{tier === "high" ? "High" : "Low"}</SelectValue>
                           </SelectTrigger>
                           <SelectContent>
                             <SelectItem value="high">High</SelectItem>
@@ -299,12 +299,6 @@ export function WakeRulesView({
                       </ItemTitle>
                       <p className="m-0 text-xs text-muted-foreground [overflow-wrap:anywhere]">{k.description}</p>
                     </ItemContent>
-                    <ItemActions className="shrink-0">
-                      <Tag>
-                        <Lock className="mr-1 inline size-3" aria-hidden />
-                        High · fixed
-                      </Tag>
-                    </ItemActions>
                   </Item>
                 </Fragment>
               ))}
