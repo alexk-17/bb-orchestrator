@@ -1,6 +1,6 @@
 import type { Roster } from "../contract.ts";
 import { rowIconCss } from "./faces.ts";
-import { sectionCss, type SidebarSection } from "./accent.ts";
+import { sectionColor, sectionCss, sidebarProjectTypes, type SidebarSection } from "./accent.ts";
 import { rosterMotionCss } from "./motion.ts";
 
 export type RowData = Map<string, Roster[number]>;
@@ -167,7 +167,14 @@ export function mountRowIcons(
     ensureObserver();
     const el = getOrAttachStyle();
     const sections = roots.length > 0 ? readSidebarSections(doc, roots) : [];
+    const projectTypes = sidebarProjectTypes(current.values());
+    const rowAccents = [...current.values()].flatMap(a => {
+      if (!a.project || !/^[\w-]+$/.test(a.threadId)) return [];
+      const color = sectionColor(a.project, projectTypes.get(a.project));
+      return [`a[data-sidebar-thread-id="${a.threadId}"] + span { border-inline-start: 3px solid ${color}; padding-inline-start: 4px; }`];
+    });
     const next = rowIconCss(current.values())
+      .concat(rowAccents)
       .concat(sectionCss(current.values(), sections))
       .concat(rosterMotionCss())
       .join("\n");

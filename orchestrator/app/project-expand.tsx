@@ -1,3 +1,4 @@
+import { sectionColor } from "./accent.ts";
 import { memo, useCallback, useMemo, useRef } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { useDetailQuery } from "./detail-query.ts";
@@ -1088,6 +1089,9 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
       >
         {() => (
           <ThreadFlow
+            key={project.slug}
+            project={project.slug}
+            projectColor={sectionColor(project.slug, roster?.find(a => a.threadId === project.lead?.threadId)?.monType ?? project.monType)}
             model={flow}
             phone={phone}
             loading={(histQuery.data === undefined && !histQuery.error) || (roster === undefined && lanes === undefined)}

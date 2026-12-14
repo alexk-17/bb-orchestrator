@@ -1,3 +1,5 @@
+import { OrderHandle } from "./order-handle.tsx";
+import { moveItem } from "./project-reorder-model.ts";
 import { useRef, useState, type CSSProperties } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
 import { ChevronRight, CircleAlert, Clock, GitMerge, GitPullRequest, PackageCheck, RotateCcw } from "lucide-react";
@@ -568,6 +570,7 @@ export const threadFlowCss = `
   min-width: 0;
   width: 100%;
 }
+[data-thread-flow] .tf-v-line[data-reorderable] { grid-template-columns: auto minmax(0, 1fr); }
 [data-thread-flow] .tf-node {
   position: relative;
   display: grid;
@@ -582,7 +585,8 @@ export const threadFlowCss = `
   padding: 6px 9px;
   border-radius: 8px;
   border: 1px solid var(--border);
-  background: color-mix(in srgb, var(--foreground) 2.5%, var(--background));
+  border-inline-start: 3px solid var(--orch-project-accent, var(--border));
+  background: color-mix(in srgb, var(--orch-project-accent, var(--foreground)) 5%, var(--background));
   text-align: start;
   font-weight: 400;
   white-space: normal;
@@ -748,6 +752,7 @@ export const threadFlowCss = `
     align-items: stretch;
     gap: 0;
   }
+  [data-thread-flow] .tf-v-line[data-reorderable] { grid-template-columns: auto 18px minmax(0, 1fr); }
   [data-thread-flow] .tf-v-rail {
     position: relative;
     display: block;
@@ -778,6 +783,9 @@ export const threadFlowCss = `
 }
 [data-thread-flow][data-phone="true"] .tf-foot-btn {
   min-height: 44px;
+}
+[data-thread-flow][data-phone="true"] .tf-node {
+  border-inline-start: 3px solid var(--orch-project-accent, var(--border));
 }
 @media (pointer: coarse) {
   [data-thread-flow] .tf-node,
@@ -867,12 +875,16 @@ function OutputButton({ out, pulseAmber = false, ciLive = false, settling = fals
 }
 
 export function ThreadFlow({
+  project,
+  projectColor,
   model,
   phone = false,
   loading = false,
   expectedRows,
 }: {
   model: ThreadFlowModel;
+  project?: string;
+  projectColor?: string;
   phone?: boolean;
   loading?: boolean;
   expectedRows?: number;
@@ -886,7 +898,22 @@ export function ThreadFlow({
   const resolvedFoldRef = useRef<HTMLDivElement>(null);
   const resolvedFold = useFoldPresence(showResolved && model.resolvedRecent.length > 0, resolvedFoldRef, { phone });
 
-  const visibleThreads = showAll ? model.threads : model.threads.slice(0, FLOW_DEFAULT_SHOWN);
+  const storageKey = `orch:thread-order:${project}`;
+  const [order, setOrder] = useState<string[]>(() => {
+    if (!project) return [];
+    try {
+      const saved: unknown = JSON.parse(localStorage.getItem(storageKey) ?? "[]");
+      return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : [];
+    } catch { return []; }
+  });
+  const rank = new Map(order.map((id, i) => [id, i]));
+  const ordered = order.length ? [...model.threads].sort((a, b) => (rank.get(a.threadId) ?? Infinity) - (rank.get(b.threadId) ?? Infinity)) : model.threads;
+  const visibleThreads = showAll ? ordered : ordered.slice(0, FLOW_DEFAULT_SHOWN);
+  function moveThread(from: number, to: number) {
+    const next = moveItem(ordered.map(thread => thread.threadId), from, to);
+    setOrder(next);
+    try { localStorage.setItem(storageKey, JSON.stringify(next)); } catch { /* Keep the session order when storage is unavailable. */ }
+  }
   const liveDots = pickLiveThreadDotKeys(model.lead?.state === "running", visibleThreads, phone);
   const hiddenCount = Math.max(0, model.threads.length - visibleThreads.length);
   const leadOutputs = model.lead?.outputs ?? [];
@@ -939,7 +966,7 @@ export function ThreadFlow({
   const styleText = motionCss + statusBadgeCss + threadFlowCss;
 
   return (
-    <div ref={rootRef} data-thread-flow="" data-phone={phone ? "true" : undefined} className="min-w-0">
+    <div ref={rootRef} data-thread-flow="" style={{ "--orch-project-accent": projectColor } as CSSProperties} data-phone={phone ? "true" : undefined} className="min-w-0">
       <style href={styleHref("orch-thread-flow", styleText)} precedence="default">
         {styleText}
       </style>
@@ -1075,8 +1102,9 @@ export function ThreadFlow({
 
             <div className="tf-rows">
               {visibleThreads.map((t, idx) => (
-                <div key={t.address} className="tf-row" data-no-out={!anyRowHasOutput ? "true" : undefined} data-flow-row={t.address}>
-                  <div className="tf-v-line">
+                <div key={t.address} className="tf-row" data-reorder-row="" data-no-out={!anyRowHasOutput ? "true" : undefined} data-flow-row={t.address}>
+                  <div className="tf-v-line" data-reorderable={project && visibleThreads.length > 1 ? "" : undefined}>
+                    {project && <OrderHandle label={t.title || t.address} index={idx} count={visibleThreads.length} onMove={moveThread} />}
                     <span className="tf-v-rail" aria-hidden="true">
                       <svg className="tf-v-elbow" width={18} aria-hidden="true">
                         <line x1={6} y1={-6} x2={6} y2={idx === visibleThreads.length - 1 ? "50%" : "100%"} stroke="currentColor" strokeWidth={1.5} />

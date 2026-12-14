@@ -69,6 +69,8 @@ import {
 import type { NeedsFilter } from "./needs-you-groups.ts";
 import { AlsoInMotionSection, DockedSheet, NeedsWordSection, TodaySection, railCss, type DockSheet } from "./projects-rail.tsx";
 import { TellLeadDialog, TellLeadTrigger, tellLeadCss } from "./tell-lead.tsx";
+import { OrderHandle } from "./order-handle.tsx";
+import { moveItem } from "./project-reorder-model.ts";
 import { ProjectReorderButton, ProjectReorderDialog } from "./project-reorder.tsx";
 import { gate, gone, handledHere, pruneGone, useGate, write } from "./store.ts";
 import { ixKey } from "./question-card.tsx";
@@ -319,8 +321,9 @@ export const desktopCss = TONE_VARS + `
 }
 [data-desktop-projects] .p-card {
   position: relative;
-  background: var(--p-surface);
+  background: color-mix(in srgb, var(--orch-project-accent) 4%, var(--p-surface));
   border-color: var(--border);
+  border-inline-start: 3px solid var(--orch-project-accent);
   border-radius: 10px;
   padding: 12px 14px 10px;
   display: flex;
@@ -432,7 +435,7 @@ export const desktopCss = TONE_VARS + `
   font-size: 13px;
   line-height: 20px;
   font-weight: 600;
-  color: var(--foreground);
+  color: var(--orch-project-accent, var(--foreground));
   justify-content: flex-start;
   white-space: normal;
   text-align: start;
@@ -640,6 +643,7 @@ export function ProjectAvatar({
 }
 
 function ProjectCard({
+  orderHandle,
   project,
   items,
   lead,
@@ -678,6 +682,7 @@ function ProjectCard({
   onInspectItem,
   after,
 }: {
+  orderHandle?: React.ReactNode;
   project: Project;
   items: OwnerItem[];
   lead: Roster[number] | undefined;
@@ -776,6 +781,8 @@ function ProjectCard({
   return (
     <Card
       ref={cardRef}
+      style={{ [ACCENT_VAR]: color } as CSSProperties}
+      data-reorder-row={orderHandle ? "" : undefined}
       className="p-card gap-2 shadow-none"
       data-project-item={project.slug}
       data-move-row={project.slug}
@@ -787,6 +794,7 @@ function ProjectCard({
       onKeyDown={onCardKeyDown}
     >
       <div className="p-head">
+        {orderHandle}
         <ProjectAvatar hairlineLive={hairlineLive} slug={project.slug} face={face} color={color} dotTone={dotTone} live={dotLive} />
         <div className="p-title-wrap">
           <Button
@@ -1721,7 +1729,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
     () => (
       <>
         <div ref={cardsListRef} className="p-cards-list">
-        {active.map((p) => {
+        {active.map((p, index) => {
           const lead = p.lead ? props.roster?.find((a) => a.threadId === p.lead!.threadId) : undefined;
           const expanded = !inTwoPane && expandedSlug === p.slug;
           const ws = workstreamsByProject.get(p.slug) ?? [];
@@ -1731,6 +1739,10 @@ export function DesktopProjects(live: DesktopProjectsProps) {
           return (
             <ProjectCard
               key={p.slug}
+              orderHandle={<OrderHandle label={projectDisplayName(p, identity.projectNames)} index={index} count={active.length} disabled={cardsBusy}
+                onMove={(from, to) => void write(WRITES.projectOrder, { mode: "custom", slugs: moveItem(activeSlugs, from, to) }, {
+                  kind: "other", where: "projects-reorder", after: props.after,
+                })} />}
               project={p}
               items={pItems}
               lead={lead}
@@ -1830,7 +1842,7 @@ export function DesktopProjects(live: DesktopProjectsProps) {
           : null}
       </>
     ),
-    [active, inTwoPane, expandedSlug, expandedNeedsFirst, workstreamsByProject, liveWorkstreamIds, flowWorkstreamIds, amberWorkstreamIds, liveProjectDotSlugs, amberNeedsPillSlugs, liveHairlineSlugs, liveBarKeys, liveStagesByProject, projectItemsByProject, scopeOpenedAtByProject, scopeTaskNames, props.roster, props.lanes, props.needs, props.deliverables, props.boardData, props.boardTasksByProject, props.unfiledByProject, props.boardLoading, props.now, props.cos, props.selected, props.after, props.onSelectProject, props.projects, phone, cardsBusy, toggleExpand, toggleNeedsExpand, collapseExpand, openTalk, inspectItem, openInline],
+    [active, activeSlugs, identity.projectNames, inTwoPane, expandedSlug, expandedNeedsFirst, workstreamsByProject, liveWorkstreamIds, flowWorkstreamIds, amberWorkstreamIds, liveProjectDotSlugs, amberNeedsPillSlugs, liveHairlineSlugs, liveBarKeys, liveStagesByProject, projectItemsByProject, scopeOpenedAtByProject, scopeTaskNames, props.roster, props.lanes, props.needs, props.deliverables, props.boardData, props.boardTasksByProject, props.unfiledByProject, props.boardLoading, props.now, props.cos, props.selected, props.after, props.onSelectProject, props.projects, phone, cardsBusy, toggleExpand, toggleNeedsExpand, collapseExpand, openTalk, inspectItem, openInline],
   );
 
   const activityNode = useMemo(

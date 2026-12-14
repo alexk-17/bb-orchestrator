@@ -42,6 +42,9 @@ export function startListDrag(
 ): void {
   const { list, row, fromIndex } = opts;
   if (!list || !row || (e.pointerType === "mouse" && e.button !== 0)) return;
+  let scrollPane: HTMLElement | null = list;
+  while (scrollPane && !/^(auto|scroll)$/.test(getComputedStyle(scrollPane).overflowY)) scrollPane = scrollPane.parentElement;
+  const scroller = scrollPane ?? document.scrollingElement ?? list;
   const x0 = e.clientX;
   const y0 = e.clientY;
   let y = y0;
@@ -54,7 +57,7 @@ export function startListDrag(
   let indicator: HTMLDivElement | null = null;
   let rowHeight = row.getBoundingClientRect().height || 44;
 
-  const readRows = () => Array.from(list.querySelectorAll<HTMLElement>("[data-reorder-row]"));
+  const readRows = () => Array.from(list.querySelectorAll<HTMLElement>(":scope > [data-reorder-row]"));
 
   const computeTarget = (): { index: number; indicatorY: number; left: number; width: number } => {
     const listRect = list.getBoundingClientRect();
@@ -81,12 +84,13 @@ export function startListDrag(
     frame = 0;
     if (!active || cancelled || !ghost || !indicator) return;
     const listRect = list.getBoundingClientRect();
-    const delta = autoScrollDelta(y, listRect.top, listRect.bottom);
+    const bounds = scroller.getBoundingClientRect();
+    const delta = autoScrollDelta(y, Math.max(0, bounds.top), Math.min(window.innerHeight, bounds.bottom));
     let scrolled = false;
     if (delta !== 0) {
-      const before = list.scrollTop;
-      list.scrollTop = before + delta;
-      scrolled = list.scrollTop !== before;
+      const before = scroller.scrollTop;
+      scroller.scrollTop = before + delta;
+      scrolled = scroller.scrollTop !== before;
     }
     const { index, indicatorY, left, width } = computeTarget();
     targetIndex = index;

@@ -522,3 +522,12 @@ test("Should 7: overlapping unmount keeps #orch-row-icons attached and sync re-a
   c2.dispose();
   assert.equal(f.doc.getElementById(STYLE_ID), null, "final unmount removes style element");
 });
+
+test("the lead sets the sidebar section color even when its worker is listed first", () => {
+  const section: SidebarSection = { kind: "section", id: "demo", title: "Demo" };
+  const lead = { role: "lead", project: "demo", sectionId: "demo", monType: "ice" };
+  const worker = { ...lead, role: "thread", monType: "fire" };
+  const expected = resolveSectionTone(section, [lead]);
+  assert.deepEqual(resolveSectionTone(section, [worker, lead]), expected);
+  assert.deepEqual(resolveSectionTone(section, [lead, worker]), expected);
+});

@@ -1089,3 +1089,27 @@ test("Workstreams, Open PRs, and Deliverables bodies carry the height cap while 
     else delete (globalThis as { localStorage?: unknown }).localStorage;
   }
 });
+
+test("Thread flow restores only this project's order and appends newly discovered workers", (t) => {
+  const model = {
+    lead: null, resolvedCount: 0, resolvedRecent: [],
+    threads: ["a", "b", "c"].map(threadId => ({
+      threadId, address: threadId, num: threadId, title: threadId, tooltip: null,
+      state: "idle" as const, waitLabel: null, model: null, outputs: [], threadDeps: [],
+    })),
+  };
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+    getItem: (key: string) => key === "orch:thread-order:demo" ? '["b","retired","a"]' : null,
+  } });
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  });
+  const rows = (project: string) => Array.from(
+    renderToStaticMarkup(h(ThreadFlow, { project, model })).matchAll(/data-flow-row="([^"]+)"/g),
+    match => match[1],
+  );
+  assert.deepEqual(rows("demo"), ["b", "a", "c"]);
+  assert.deepEqual(rows("other"), ["a", "b", "c"]);
+});

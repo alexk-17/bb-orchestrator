@@ -515,6 +515,7 @@ export function TwoPaneProjects({
       const pill = projectFlagPill(p, items);
       const canSend = !!p.lead && !["archived", "stopped"].includes(p.lead.status);
       const detailRunning = isProjectRunning(p);
+      const projectColor = sectionColor(p.slug, lead?.monType ?? p.monType);
       return (
         <RefsContext.Provider value={refs}>
           <div className="relative flex min-h-0 flex-1 flex-col" data-desktop-projects="" data-in-two-pane="" data-project-detail={p.slug}>
@@ -527,13 +528,13 @@ export function TwoPaneProjects({
                 <ProjectAvatar
                   slug={p.slug}
                   face={lead ? sidebarFace(lead) : null}
-                  color={sectionColor(p.slug, lead?.monType ?? p.monType)}
+                  color={projectColor}
                   dotTone={dotTone}
                   live={isProjectLive(p, lead)}
                 />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="text-sm font-semibold text-foreground [overflow-wrap:anywhere]">{projectDisplayName(p, projectNames)}</span>
+                    <span className="text-sm font-semibold [overflow-wrap:anywhere]" style={{ color: projectColor }}>{projectDisplayName(p, projectNames)}</span>
                     {p.mode === "scoping" ? (
                       <StatusBadge status="scoping" className="p-pill" data-project-scoping={p.slug}>
                         Scoping

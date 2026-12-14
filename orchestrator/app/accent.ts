@@ -14,6 +14,7 @@ export interface SidebarSection {
 }
 
 export interface SectionAgent {
+  role?: string;
   project: string | null;
   monType?: string | null;
   threadId?: string;
@@ -54,7 +55,17 @@ export function matchedType(text: string): TypeFamily | null {
   return best;
 }
 
-export function resolveSectionTone(section: SidebarSection, agents: readonly SectionAgent[]): { color: string; accent: boolean } {
+/** Workers keep their project's lead color even in a different sidebar section. */
+export function sidebarProjectTypes(agents: Iterable<SectionAgent>): Map<string | null, string | null> {
+  const types = new Map<string | null, string | null>();
+  for (const agent of agents) {
+    if (!types.get(agent.project) || (agent.role === "lead" && agent.monType))
+      types.set(agent.project, agent.monType ?? null);
+  }
+  return types;
+}
+
+export function resolveSectionTone(section: SidebarSection, agents: readonly SectionAgent[], projectTypes = sidebarProjectTypes(agents)): { color: string; accent: boolean } {
   const pokemonOn = agents.some((a) => !!a.monType);
   const threads = section.threadIds?.length ? new Set(section.threadIds) : null;
   const bySlug = new Map<string | null, string | null>();
@@ -64,7 +75,7 @@ export function resolveSectionTone(section: SidebarSection, agents: readonly Sec
       (threads !== null && !!a.threadId && threads.has(a.threadId)) ||
       (ownerId !== undefined ? ownerId === section.id : sectionTitle(a.project) === section.title);
     if (!belongs) continue;
-    if (!bySlug.get(a.project)) bySlug.set(a.project, a.monType ?? null);
+    bySlug.set(a.project, projectTypes.get(a.project) ?? null);
   }
   const realSlugs = [...bySlug.entries()].filter(([s]) => s !== null).sort(([a], [b]) => (a! < b! ? -1 : a! > b! ? 1 : 0));
   const backing: [string | null, string | null][] = realSlugs.length ? realSlugs : bySlug.has(null) ? [[null, null]] : [];
@@ -112,6 +123,7 @@ function sectionRules(section: string, head: string, label: string, color: strin
 
 export function sectionCss(agents: Iterable<SectionAgent>, sections?: Iterable<SidebarSection>): string[] {
   const list = [...agents];
+  const types = sidebarProjectTypes(list);
   const live = sections ? [...sections] : [];
   if (live.length > 0) {
     const rules: string[] = [];
@@ -122,15 +134,14 @@ export function sectionCss(agents: Iterable<SectionAgent>, sections?: Iterable<S
       if (seen.has(key)) continue;
       seen.add(key);
       const safeId = s.id.replace(/["\\]/g, "");
-      const { color, accent } = resolveSectionTone(s, list);
+      const { color, accent } = resolveSectionTone(s, list, types);
       const sel = s.kind === "project" ? `[data-sidebar-project-id="${safeId}"]` : `[data-sidebar-section-id="${safeId}"]`;
       const head = s.kind === "project" ? `${sel} > [data-sidebar-sticky-group] > [data-sidebar="group-label"]` : `${sel} > [data-sidebar="group-label"]`;
       rules.push(...sectionRules(sel, head, `${head} :is(span[title], span.truncate)`, color, accent));
     }
     return rules;
   }
-  const types = new Map<string | null, string | null>([[null, null]]);
-  for (const a of list) if (!types.get(a.project)) types.set(a.project, a.monType ?? null);
+  types.set(null, null);
   return [...types].flatMap(([slug, monType]) => {
     const title = sectionTitle(slug).replace(/["\\]/g, "");
     const accent = slug ? accentTone(monType) : null;
