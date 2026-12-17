@@ -2358,6 +2358,17 @@ export class Engine {
     });
   }
 
+  /**
+   * One line from the orchestrator itself to the CoS (the review inbox's notices): the same notice path as the other
+   * automatic lines, keyed so a repeated write is the same notice. Nothing is written when there is no CoS; the caller
+   * gets false and tries again next pass.
+   */
+  cosNotice(body: string, key: string): boolean {
+    if (!this.agentByAddress("cos")) return false;
+    this.put({ recipient: "cos", sender: "orchestrator", kind: "notice", body, key, needsAck: false });
+    this.ports.changed();
+    return true;
+  }
 
   send(from: Agent, to: string, text: string, key: string | null, ref: string | null = null, policy: MailPolicy = {}): Item {
     const body = text.trim();

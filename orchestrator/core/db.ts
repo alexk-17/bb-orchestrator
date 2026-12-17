@@ -670,6 +670,10 @@ export const MIGRATIONS: string[] = [
   `CREATE INDEX IF NOT EXISTS spawns_task ON spawns (task)`,
   `ALTER TABLE job_profile_map ADD COLUMN fallbacks_json TEXT`,
   `CREATE INDEX IF NOT EXISTS events_pr_ref_nocase_at ON events (ref COLLATE NOCASE, at DESC, seq DESC) WHERE kind = 'pr'`,
+  // Appended last, so every existing migration keeps its index (an upgraded database has already applied them).
+  // The owner review inbox's own state and its pass lease, kept apart from the CodeRabbit queue's.
+  `CREATE TABLE pr_inbox_state (id INTEGER PRIMARY KEY CHECK (id = 1), json TEXT NOT NULL);
+   CREATE TABLE pr_inbox_lease (id INTEGER PRIMARY KEY CHECK (id = 1), token TEXT NOT NULL, expires INTEGER NOT NULL)`,
 ];
 
 /** better-sqlite3 says `open`, node:sqlite `isOpen`; a Db that says neither counts as open. */

@@ -53,6 +53,30 @@ export type ReadOnlyResolution =
   | { kind: "sessionOption"; id: string; value: string | boolean; label: string }
   | { kind: "permissionMode"; mode: string };
 
+/**
+ * The value set that means "no tools at all". Deliberately narrow: a read-only tool policy ("tools=read-only") or a
+ * read-only permission mode still lets a session read the machine and run read-only commands, which is more access than
+ * a caller that only needs to reason over evidence should have. A model that declares neither of these offers no
+ * enforceable no-tools route, and callers that need one must refuse rather than accept "read-only" in its place.
+ */
+const NO_TOOLS_VALUES = new Set(["none", "no-tools", "notools", "no_tools", "off", "disabled", "without-tools"]);
+const NO_TOOLS_BOOL_OPTION_IDS = new Set(["noTools", "no_tools", "toolsDisabled", "tools_disabled", "disableTools", "tools_off"]);
+const TOOL_POLICY_OPTION_IDS = new Set(["tools", "toolMode", "tool_mode", "toolPolicy", "tool_policy"]);
+
+export type NoToolsResolution = { kind: "sessionOption"; id: string; value: string | boolean; label: string };
+
+/** The model's own enforceable "no tools" policy, or null. A read-only option or permission mode is never this. */
+export function noToolsOption(model: { sessionOptions?: readonly ModelSessionOptionLike[] } | null | undefined): NoToolsResolution | null {
+  for (const o of model?.sessionOptions ?? []) {
+    if (o.type === "boolean" && NO_TOOLS_BOOL_OPTION_IDS.has(o.id)) return { kind: "sessionOption", id: o.id, value: true, label: o.label };
+    if (o.type === "select" && Array.isArray(o.values) && (TOOL_POLICY_OPTION_IDS.has(o.id) || o.category?.toLowerCase() === "tools")) {
+      const hit = o.values.find((v) => NO_TOOLS_VALUES.has(v.id.toLowerCase()));
+      if (hit) return { kind: "sessionOption", id: o.id, value: hit.id, label: `${o.label}=${hit.id}` };
+    }
+  }
+  return null;
+}
+
 export function readOnlyOption(
   provider: { capabilities?: { permissionModes?: readonly string[] } } | null | undefined,
   model: { sessionOptions?: readonly ModelSessionOptionLike[] } | null | undefined,
@@ -100,6 +124,8 @@ export type SelectionOptions = {
   permissionSource?: string;
   cachePolicy?: string | null;
   readOnly?: boolean;
+  /** Require the model's own enforceable no-tools policy; a provider without one is refused. */
+  noTools?: boolean;
   dropUnlistedReasoning?: boolean;
 };
 
@@ -253,7 +279,7 @@ export async function checked(
   providers: Providers,
   target: Target,
   choice: Choice,
-  { configuredReasoning, modelDefaultReasoning, permissionMode, permissionSource = "threadPermissionMode", cachePolicy, readOnly, dropUnlistedReasoning, warn }: SelectionOptions = {},
+  { configuredReasoning, modelDefaultReasoning, permissionMode, permissionSource = "threadPermissionMode", cachePolicy, readOnly, noTools, dropUnlistedReasoning, warn }: SelectionOptions = {},
 ) {
   const c = norm(choice);
   if (!c.provider) throw new EngineError("invalid", "provider must not be empty");
@@ -307,6 +333,15 @@ export async function checked(
       }
       effectivePermissionMode = checkedMode;
     }
+  }
+  if (noTools) {
+    // A read-only policy is NOT enough here: it still allows reading the machine and read-only commands. Only the
+    // model's own explicit no-tools option counts, so a caller that must not have shell or credentials can rely on it.
+    const nt = noToolsOption(selected);
+    if (!nt) {
+      throw new EngineError("bad_state", `provider ${providerId}/${model ?? selected.model} offers no enforceable no-tools policy; a read-only policy is not one`);
+    }
+    sessionOptions = { ...(sessionOptions ?? {}), [nt.id]: nt.value };
   }
   return {
     providerId,

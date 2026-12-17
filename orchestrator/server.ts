@@ -134,6 +134,7 @@ import { ensureLooks, keptPrefsSchema, lookReceipts, shownLooks, snapshotLooks, 
 import { registerBoardSince, sinceRead } from "./board-since.ts";
 import { FILE_KINDS, TIDY_ACTIONS } from "./core/board-tidy.ts";
 import { OPEN_PRS_COPIED, OPEN_PRS_POST, openPrsCopiedBody, openPrsPostBody } from "./open-prs/contract.ts";
+import { registerPrInbox } from "./pr-inbox/server.ts";
 import { registerReviewQueue } from "./review-queue/server.ts";
 import { queueSetUp } from "./core/review-queue.ts";
 import { shownUntilUsed } from "./app/hidden-tabs.ts";
@@ -279,6 +280,25 @@ export default async function plugin(bb: BbPluginApi) {
     reviewExcludedProjects: { type: "string", label: "Open PRs: projects left out of Post", description: "Project slugs, separated by commas or spaces. Their PRs start unticked in the Post preview.", default: "" },
     slackHandleMap: { type: "string", label: "Open PRs: GitHub login to Slack handle", description: "A JSON object, e.g. {\"some-login\": \"slackname\"}. Only mapped logins are tagged @handle; anyone else is shown by plain name, never guessed.", default: "", experimental_multiline: true },
     // A secret: kept by bb in a 0600 file, read only by the server, never sent to the page.
+    // The owner's review inbox (2026-12-17): a separate, default-off watcher (core/pr-inbox.ts, pr-inbox/). Its
+    // reviewer only reads the evidence it is given and answers a verdict; the only GitHub write is one commit-pinned
+    // review, and only with dry-run turned off here.
+    prInboxEnabled: { type: "boolean", label: "review pull requests that ask you by name", description: "On: every prInboxMinutes, Monday to Friday inside prInboxHours in prInboxTimezone, the inbox reads the repositories in prInboxRepos for open pull requests where your review is directly requested, and starts one restricted reviewer per pull request that is new or that follows up your standing change request. Each reviewer answers one structured verdict from bounded evidence; it has no tools, no shell and no GitHub access. Off by default: nothing is read and nothing started.", default: false },
+    prInboxDryRun: { type: "boolean", label: "dry-run: propose the review, post nothing", description: "On (the default): a pass goes as far as the GitHub writer's last recheck and tells the CoS what it WOULD do, in a line that says dry-run. Turning this off is the explicit opt-in for reviews posted to GitHub as you: one approval or change request per pull request and head, pinned to the commit that was read, and only when every condition holds. Leave it on until you have watched the proposals.", default: true },
+    prInboxRepos: { type: "string", label: "repositories to watch (owner/name, comma-separated)", description: "Only these repositories are searched, and nothing outside them can be reviewed or written. Empty (a new install): the inbox reads nothing and says so.", default: "" },
+    prInboxOwner: { type: "string", label: "the GitHub login reviews are posted as", description: "The account the machine's gh is signed in to. Empty: the inbox reads nothing. A pass whose gh login is a different account reads nothing and posts nothing.", default: "" },
+    prInboxMinutes: { type: "number", label: "minutes between checks", experimental_schema: z.number().int().min(5).max(240), default: 15 },
+    prInboxHours: { type: "string", label: "hours it runs (weekdays)", description: "\"from-to\" in 24-hour time in the time zone below, Monday to Friday only; the end hour is not included. \"8-19\" runs 8:00 to 18:59. A malformed value runs nothing.", experimental_schema: z.string().regex(/^\s*\d{1,2}\s*-\s*\d{1,2}\s*$/), default: "8-19" },
+    prInboxTimezone: { type: "string", label: "time zone for the hours", description: "An IANA time zone, such as Europe/London. A zone this machine cannot read runs nothing; it is never guessed.", default: "UTC" },
+    prInboxMaxConcurrent: { type: "number", label: "most reviews in one check", experimental_schema: z.number().int().min(1).max(5), default: 2 },
+    prInboxMaxPerHour: { type: "number", label: "most reviews started in any hour", description: "A reviewer reviews one pull request and submits at most one review, so this also caps the reviews posted as you per rolling hour.", experimental_schema: z.number().int().min(1).max(20), default: 5 },
+    prInboxApproveMaxLines: { type: "number", label: "largest diff it may approve (changed lines)", description: "An approval needs the whole diff, read and under this many changed lines; a larger pull request comes to you as \"Needs you\". Never applies to sensitive diffs (migrations or RLS, auth, billing, secrets, production infrastructure or deploys): those always come to you. Crew's default.", experimental_schema: z.number().int().min(100).max(3000), default: 800 },
+    prInboxProvider: { type: "string", label: "reviewer provider", default: "codex" },
+    prInboxModel: { type: "string", label: "reviewer model", description: "Empty: the provider's default.", default: "gpt-6.2-sol" },
+    prInboxReasoning: { type: "string", label: "reviewer reasoning", default: "high" },
+    prInboxProjectId: { type: "string", label: "bb project the reviewer threads start in", description: "Reviewer threads run in a personal folder on the GitHub machine and read only the evidence in their prompt. Empty: the inbox starts no reviewer and says so.", default: "" },
+    prInboxHostId: { type: "string", label: "GitHub machine (empty: the only connected one)", description: "The connected machine whose gh login reads the pull requests and submits the review. Empty: exactly one persistent machine must be connected.", default: "" },
+    prInboxBotLogins: { type: "string", label: "bot logins to skip (comma-separated)", description: "Besides the accounts GitHub itself marks as bots and logins ending in [bot].", default: "" },
     reviewQueueDryRun: { type: "boolean", label: "Review queue: dry-run (nothing is posted to GitHub)", description: "On: the queue checks and picks a PR and shows what it would post, and posts nothing. Keep it on while another CodeRabbit scheduler runs; turn it off only once you've decided the queue should post \"@coderabbitai review\" for you.", default: true },
     slackToken: { type: "string", secret: true, label: "Open PRs: Slack token for Post", description: "Empty: Post copies the text and opens reviewChannel. Set: Post sends it to reviewChannel after a preview and a confirm. To post as yourself, use a user token: create a Slack app (api.slack.com/apps), add the User Token Scopes chat:write, channels:read, groups:read (for a private channel) and users:read (to turn @handles into mentions), install it to your workspace, and paste its User OAuth Token (xoxp-…). A bot token (xoxb-…) with the same scopes works too; invite the bot to the channel." },
     aiPlayerEndpoint: { type: "string", label: "Game Boy AI player: decision API endpoint", description: "The full URL the server POSTs each turn to: the game screen (a PNG) and a compact game state, with one typed choice question for the next input. See gameboy/README.md for what it must accept. Empty: the AI player is off and its toggle hidden.", default: "" },
@@ -485,6 +505,7 @@ export default async function plugin(bb: BbPluginApi) {
     return save;
   };
   const reviewQueue = registerReviewQueue(bb, { db, dryRun: () => cfg.reviewQueueDryRun !== false });
+  const prInbox = registerPrInbox(bb, { db, settings: () => cfg, notice: (body, key) => engine.cosNotice(body, key) });
   const multiplayer = registerMultiplayer(bb, { db, engine, dir: join(dataDir, "multiplayer"), settings: () => cfg, routes: effectiveRoutes });
   slackWatch = registerSlackWatch(bb, {
     db, dir: join(dataDir, "slack-watch"), legacyRoutes: () => integrationRoutes(cfg.integrationRoutes),
