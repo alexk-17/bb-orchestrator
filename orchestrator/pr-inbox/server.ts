@@ -19,7 +19,6 @@ import {
   PR_INBOX_MAX_CONCURRENT_DEFAULT,
   PR_INBOX_MAX_PER_HOUR_DEFAULT,
   PR_INBOX_MINUTES_DEFAULT,
-  PR_INBOX_MODEL_DEFAULT,
   PR_INBOX_PROVIDER_DEFAULT,
   PR_INBOX_REASONING_DEFAULT,
   PR_INBOX_TIMEZONE_DEFAULT,
@@ -112,22 +111,38 @@ export function registerPrInbox(bb: BbPluginApi, deps: PrInboxDeps) {
     return hosts[0]!.id;
   };
   let runHost = "";
+  /** The machine of this pass, resolved once and reused; a later call (a reconciliation after a reload) resolves it again. */
+  const ensureHost = async (): Promise<string> => {
+    if (runHost !== "") return runHost;
+    runHost = await hostIdOf(configOf(deps.settings()));
+    return runHost;
+  };
 
   const runner = new PrInboxRunner(store, {
     now,
     config: () => configOf(deps.settings()),
     identity: async (signal) => {
-      runHost = await hostIdOf(configOf(deps.settings()));
-      return host.call("prInbox.identity", null, { hostId: runHost, signal });
+      const hostId = await ensureHost();
+      return host.call("prInbox.identity", null, { hostId, signal });
     },
-    discover: (a, signal) => host.call("prInbox.discover", a, { hostId: runHost, signal }),
-    inspect: (a, signal) => host.call("prInbox.inspect", a, { hostId: runHost, signal }),
-    reviews: (a, signal) => host.call("prInbox.reviews", a, { hostId: runHost, signal }),
-    // The live settings are read AGAIN here: a pass can never post with dry-run on, or to a repository that was just
-    // taken out of the configuration.
-    submit: (a, signal) => {
+    discover: async (a, signal) => host.call("prInbox.discover", a, { hostId: await ensureHost(), signal }),
+    inspect: async (a, signal) => host.call("prInbox.inspect", a, { hostId: await ensureHost(), signal }),
+    reviews: async (a, signal) => host.call("prInbox.reviews", a, { hostId: await ensureHost(), signal }),
+    // The EFFECTIVE settings are read AGAIN here, and the write goes to none of them backwards: a cap the owner just
+    // lowered, dry-run turned back on, the watcher turned off, or a changed owner or GitHub machine all refuse the
+    // write rather than transfer a verdict formed under the old configuration to a new one.
+    submit: async (a, signal) => {
       const live = configOf(deps.settings());
-      return host.call("prInbox.submit", { ...a, repos: live.repos, dryRun: a.dryRun || live.dryRun }, { hostId: runHost, signal });
+      if (!live.enabled) return { outcome: "refused", reviewId: null, note: "the inbox was turned off before the write; nothing posted", transient: false };
+      if (live.owner.toLowerCase() !== a.login.toLowerCase()) return { outcome: "refused", reviewId: null, note: "the configured owner changed before the write; nothing posted", transient: false };
+      let liveHost: string;
+      try {
+        liveHost = await hostIdOf(live);
+      } catch {
+        liveHost = "";
+      }
+      if (liveHost !== runHost) return { outcome: "refused", reviewId: null, note: "the configured GitHub machine changed before the write; nothing posted", transient: false };
+      return host.call("prInbox.submit", { ...a, repos: live.repos, dryRun: a.dryRun || live.dryRun, maxLines: live.approveMaxLines }, { hostId: runHost, signal });
     },
     review: (input, signal) => {
       const live = configOf(deps.settings());

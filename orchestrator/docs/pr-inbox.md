@@ -61,9 +61,12 @@ An **approval** needs all of:
 
 - the pull request open, not a draft, authored by another human, with a current direct request naming you;
 - the read whole (reviews, threads, checks and the diff), and the head unchanged since the review;
+- **the evidence the reviewer was given whole**: nothing in its bounded block was cut — the 60 000-character diff bound,
+  and on a follow-up the earlier change request's points unclipped — however whole the writer's own read was;
 - no review of yours at this head;
-- no merge conflicts, every required check green, zero unresolved review threads, no other reviewer's standing change
-  request on this head;
+- a merge state GitHub has itself computed conflict-free (a `mergeable: null` answer is "unknown", not "clean", whatever
+  the field beside it says), no merge conflicts, every required check green, zero unresolved review threads, no other
+  reviewer's standing change request on this head;
 - the **entire diff** read and under `prInboxApproveMaxLines` changed lines (default 800);
 - no file matching the sensitive list: database migrations or `.sql`, schema/RLS/policies, auth/authz/permissions/roles,
   billing/payments, secrets/credentials/keys/tokens, terraform/k8s/helm/infra, `.github/workflows`, Dockerfiles, deploy
@@ -74,13 +77,19 @@ A **change request** needs an evidenced `file:line` finding at the head, and non
 thread or another reviewer's standing change request (then it is `wait`, not a new request).
 
 Everything else becomes `ask` — one `Needs you` line with the reason — or `wait`, which is retried later without a line.
-The reviewer is told never to construct an exploit or a reproduction, never to post, and never to guess: uncertainty is
-`ask`.
+A refusal whose reason can change without a new commit (checks still pending, threads another reviewer can resolve, a
+standing request that can be withdrawn, a read that was not whole this time, a mergeability GitHub has not computed
+yet) retries on the `wait` schedule, silently; a final refusal (a draft, a sensitive diff, a moved head, evidence that
+was cut) comes to you once and never retries the same head. A no-tools capability gap is its own case, retried once a
+day. The reviewer is told never to construct an exploit or a reproduction, never to post, and never to guess:
+uncertainty is `ask`.
 
 ## Writing a review
 
 The only GitHub write is `POST /repos/{owner}/{repo}/pulls/{number}/reviews` with `commit_id` pinned to the inspected
-head and `event=APPROVE` (no body) or `event=REQUEST_CHANGES` (the findings, as bullets). The writer:
+head and `event=APPROVE` (never a body) or `event=REQUEST_CHANGES`. The change-request text is built by the writer
+itself, from the verdict's validated findings, as bullets; no arbitrary text crosses the boundary to the machine that
+writes. The writer:
 
 1. refuses if the machine's `gh` login is not `prInboxOwner`, if the repository is not in `prInboxRepos`, if the head
    moved, if your review at that head already exists, or if any eligibility rule no longer holds;
@@ -89,7 +98,10 @@ head and `event=APPROVE` (no body) or `event=REQUEST_CHANGES` (the findings, as 
    login, on that commit, at that state, submitted since the write began. Found: it was posted (the id is reported).
    Not found: the write did not land, and it is held for three hours before any retry. Unreadable: recorded as uncertain
    and left alone;
-4. records the intent **before** the write, so a crash or reload reconciles against GitHub instead of repeating it.
+4. records the intent **before** the write — what is about to be submitted, to which repository, pull request and commit
+   — so a crash, a reload, or a write that came back with no definite answer is settled by the next pass against
+   GitHub's own review list (by identity, repository, pull request, commit and verdict) instead of ever repeating it.
+   A list that cannot be read settles nothing and schedules nothing: the write stays unsettled until it can be read.
 
 Nothing else is ever written: no comments, labels, re-requests, thread replies, merges, pushes, PR edits or bot commands.
 It does not execute pull request code, does not clone a repository, and does not touch the CodeRabbit queue's scheduling,
@@ -105,7 +117,12 @@ One line per pull request to the CoS, in the existing notice path (`[pr-inbox] �
 [pr-inbox] Needs you · #9 add RLS policy (someone) — sensitive files: db/policies.sql · <url>
 ```
 
-The title gives way first, then the reason; the link is never cut.
+The title gives way first, then the reason; the link is never cut. A line that cannot be delivered (no CoS, a failed
+write) is kept with its own delivery key and retried on later passes until it reaches the CoS — the review or the write
+is never redone for it.
+
+Its state is its own two tables. Settled attempt records are dropped after 30 days; an unsettled write and an undelivered
+line are kept until they are settled.
 
 ## Settings
 
@@ -180,7 +197,7 @@ This port is a separate change from the PR-feedback loop and from the CodeRabbit
 |---|---|
 | `orchestrator/review-queue/host.ts` (`post`, identity/head/eligibility recheck, dry-run return, ambiguous-write reconciliation) | the same shape for the one review write |
 | `orchestrator/review-queue/runner.ts` (durable lease, intent before a write, deterministic recheck) | the pass and the write intent |
-| `orchestrator/core/provider.ts` (`spawnSelection`, `readOnlyOption`) | the enforceable read-only reviewer |
+| `orchestrator/core/provider.ts` (`spawnSelection`, `noToolsOption`) | the enforceable no-tools reviewer |
 | `orchestrator/core/open-prs.ts` (`reviewState`) | who approved on this head |
 | `orchestrator/core/engine.ts` (`put` notices) | the `[pr-inbox]` line to the CoS |
 | `orchestrator/review-queue/store.ts` (SQLite JSON row + lease) | the inbox's own state, in its own tables |

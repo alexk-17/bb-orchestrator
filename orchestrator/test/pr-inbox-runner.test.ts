@@ -74,7 +74,9 @@ const facts = (over: Partial<Facts> = {}): Facts => ({
 });
 const approval: Verdict = { head: "head1", decision: "approved", reason: "nothing wrong, all checks green", findings: [], earlier: [] };
 
-function setup(over: { config?: Partial<InboxConfig>; identity?: string; prs?: InboxPr[]; verdict?: Verdict | null; gap?: string; submit?: (a: SubmitCall) => SubmitOutcome } = {}) {
+function setup(
+  over: { config?: Partial<InboxConfig>; identity?: string; prs?: InboxPr[]; verdict?: Verdict | null; gap?: string; submit?: (a: SubmitCall) => SubmitOutcome; notice?: () => boolean } = {},
+) {
   const db = new DatabaseSync(":memory:");
   migrate(db);
   const store = new PrInboxStore(db);
@@ -98,7 +100,7 @@ function setup(over: { config?: Partial<InboxConfig>; identity?: string; prs?: I
     submit: async (a) => {
       calls.submit.push(a);
       if (over.submit) return over.submit(a);
-      return a.dryRun ? { outcome: "dry_run", reviewId: null, note: "dry-run: would post one review" } : { outcome: "posted", reviewId: 42, note: "posted" };
+      return a.dryRun ? { outcome: "dry_run", reviewId: null, note: "dry-run: would post one review", transient: false } : { outcome: "posted", reviewId: 42, note: "posted", transient: false };
     },
     review: async (input): Promise<ReviewerResult> => {
       calls.review++;
@@ -109,7 +111,7 @@ function setup(over: { config?: Partial<InboxConfig>; identity?: string; prs?: I
     },
     notice: (body, key) => {
       calls.notices.push({ body, key });
-      return true;
+      return over.notice?.() ?? true;
     },
     changed: () => {},
   };
@@ -185,7 +187,7 @@ test("a dry run reviews once and tells the CoS what it WOULD do; the same head i
   assert.equal(t.calls.notices.length, 1);
   assert.match(t.calls.notices[0]!.body, /^\[pr-inbox\] Would approve \(dry-run\) · #7 /);
   assert.ok(t.calls.notices[0]!.body.endsWith(PR_URL));
-  const a = t.store.get().attempts[keyOf(7, "head1", "new")]!;
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
   assert.deepEqual([a.outcome, a.dryRun, a.reportedAt !== null], ["dry_run", true, true]);
   await t.go(16 * MIN);
   assert.equal(t.calls.review, 1, "already reviewed at this head");
@@ -198,12 +200,15 @@ test("with dry-run explicitly off a live review is submitted once, and the line 
   assert.equal(t.calls.submit.length, 1);
   assert.equal(t.calls.submit[0]!.dryRun, false);
   assert.equal(t.calls.submit[0]!.decision, "approved");
-  assert.equal(t.calls.submit[0]!.body, "", "an approval carries no body");
   assert.match(t.calls.notices[0]!.body, /^\[pr-inbox\] Approved · #7 /);
   assert.doesNotMatch(t.calls.notices[0]!.body, /dry-run|Would/);
-  const a = t.store.get().attempts[keyOf(7, "head1", "new")]!;
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
   assert.deepEqual([a.outcome, a.reviewId], ["posted", 42]);
-  assert.deepEqual(t.store.get().attempts[keyOf(7, "head1", "new")]!.intent, { at: now, decision: "approved", head: "head1" }, "the intent is kept with the outcome");
+  assert.deepEqual(
+    t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!.intent,
+    { at: now, decision: "approved", head: "head1", repo: "acme/app", number: 7 },
+    "the intent is kept with the outcome",
+  );
   t.db.close();
 });
 
@@ -213,7 +218,7 @@ test("a provider that cannot be restricted starts nothing and asks the owner to 
   assert.equal(t.calls.submit.length, 0, "never a write with an unrestricted reviewer");
   assert.match(t.calls.notices[0]!.body, /^\[pr-inbox\] Needs you · #7 /);
   assert.match(t.calls.notices[0]!.body, /cannot be restricted/);
-  const a = t.store.get().attempts[keyOf(7, "head1", "new")]!;
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
   assert.equal(a.outcome, "none");
   assert.ok(a.retryAt !== undefined, "tried again much later, not every 15 minutes");
   t.db.close();
@@ -228,7 +233,7 @@ test("a wait verdict is retried at the same head only after its retry time, at m
   assert.equal(t.calls.review, 1, "inside the retry window");
   await t.go(PR_INBOX_RETRY_MS);
   assert.equal(t.calls.review, 2, "after it, the same head is reviewed again");
-  const a = t.store.get().attempts[keyOf(7, "head1", "new")]!;
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
   assert.equal(a.tries, 2);
   t.db.close();
 });
@@ -240,7 +245,7 @@ test("an approval that cannot be evidenced as eligible is downgraded to Needs yo
   assert.equal(t.calls.submit.length, 0);
   assert.match(t.calls.notices[0]!.body, /^\[pr-inbox\] Needs you · #7 /);
   assert.match(t.calls.notices[0]!.body, /unresolved review threads/);
-  assert.equal(t.store.get().attempts[keyOf(7, "head1", "new")]!.outcome, "none");
+  assert.equal(t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!.outcome, "none");
   t.db.close();
 });
 
@@ -333,19 +338,19 @@ test("an interrupted write is recorded as unknown and told to the owner, not ret
   await t.go();
   assert.match(t.calls.notices[0]!.body, /^\[pr-inbox\] Needs you · #7 /);
   assert.match(t.calls.notices[0]!.body, /no definite answer/);
-  const a = t.store.get().attempts[keyOf(7, "head1", "new")]!;
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
   assert.equal(a.outcome, "unknown");
   assert.ok(a.intent !== null, "the intent is kept, so the write can be reconciled");
   t.db.close();
 });
 
 test("a host refusal is told as Needs you with its reason, and nothing is written", async () => {
-  const t = setup({ config: { dryRun: false }, submit: () => ({ outcome: "refused", reviewId: null, note: "the head moved since the review; nothing posted" }) });
+  const t = setup({ config: { dryRun: false }, submit: () => ({ outcome: "refused", reviewId: null, note: "the head moved since the review; nothing posted", transient: false }) });
   await t.go();
   assert.equal(t.calls.submit.length, 1);
   assert.match(t.calls.notices[0]!.body, /Needs you/);
   assert.match(t.calls.notices[0]!.body, /head moved/);
-  assert.equal(t.store.get().attempts[keyOf(7, "head1", "new")]!.outcome, "refused");
+  assert.equal(t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!.outcome, "refused");
   t.db.close();
 });
 
@@ -354,7 +359,7 @@ test("a host refusal is told as Needs you with its reason, and nothing is writte
 function pending(t: ReturnType<typeof setup>, intent: { at: number; decision: "approved" | "changes"; head: string }) {
   t.store.mutate((s) => {
     const a: Attempt = {
-      key: keyOf(7, "head1", "new"),
+      key: keyOf("acme/app", 7, "head1", "new"),
       repo: "acme/app",
       number: 7,
       url: PR_URL,
@@ -367,7 +372,8 @@ function pending(t: ReturnType<typeof setup>, intent: { at: number; decision: "a
       threadId: null,
       dryRun: false,
       verdict: approval,
-      intent,
+      intent: { ...intent, repo: "acme/app", number: 7 },
+      notice: null,
       outcome: "pending",
       reviewId: null,
       note: "submitting one review",
@@ -385,7 +391,7 @@ test("an unsettled write GitHub did post is reconciled by its review id and told
   // The pass's own reconciliation read finds the review; the runner never writes again.
   (t.runner as unknown as { ports: PrInboxPorts }).ports.reviews = async () => [{ id: 77, state: "APPROVED", commit_id: "head1", submitted_at: new Date(now).toISOString(), user: { login: "owner", type: "User" } }];
   await t.go();
-  const a = t.store.get().attempts[keyOf(7, "head1", "new")]!;
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
   assert.deepEqual([a.outcome, a.reviewId], ["posted", 77]);
   assert.match(t.calls.notices[0]!.body, /^\[pr-inbox\] Approved · #7 /);
   assert.equal(t.calls.submit.length, 0, "the reconciled write is never repeated");
@@ -397,7 +403,7 @@ test("an unsettled write with no review at that commit is held, and the pass doe
   pending(t, { at: now - MIN, decision: "approved", head: "head1" });
   (t.runner as unknown as { ports: PrInboxPorts }).ports.reviews = async () => [];
   await t.go();
-  const a = t.store.get().attempts[keyOf(7, "head1", "new")]!;
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
   assert.equal(a.outcome, "none");
   assert.ok(a.retryAt !== undefined && a.retryAt > now, "held before any retry");
   assert.equal(t.calls.submit.length, 0);
@@ -411,8 +417,184 @@ test("an unsettled write whose review list cannot be read stays pending", async 
     throw new Error("network down");
   };
   await t.go();
-  const a = t.store.get().attempts[keyOf(7, "head1", "new")]!;
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
   assert.equal(a.outcome, "pending", "never guessed from a failed read");
   assert.equal(t.calls.submit.length, 0);
+  t.db.close();
+});
+
+// --- unknown writes, refusals, notices and retention --------------------------------------------------------------------------
+
+test("an interrupted write is settled on the next pass by GitHub's review list, never by repeating it", async () => {
+  const t = setup({
+    config: { dryRun: false },
+    submit: () => {
+      throw new Error("connection reset");
+    },
+  });
+  await t.go();
+  assert.equal(t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!.outcome, "unknown");
+  (t.runner as unknown as { ports: PrInboxPorts }).ports.reviews = async () => [
+    { id: 88, state: "APPROVED", commit_id: "head1", submitted_at: new Date(now).toISOString(), user: { login: "owner", type: "User" } },
+  ];
+  await t.go(16 * MIN);
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
+  assert.deepEqual([a.outcome, a.reviewId], ["posted", 88], "GitHub's own list settles what the answer did not");
+  assert.equal(t.calls.review, 1, "the head is not re-reviewed while the write is unsettled");
+  assert.equal(t.calls.submit.length, 1, "and never written twice");
+  assert.match(t.calls.notices[t.calls.notices.length - 1]!.body, /^\[pr-inbox\] Approved · #7 /);
+  t.db.close();
+});
+
+test("an interrupted write that left no review is held before any retry, longer than a wait", async () => {
+  const t = setup({
+    config: { dryRun: false },
+    submit: () => {
+      throw new Error("connection reset");
+    },
+  });
+  await t.go();
+  await t.go(16 * MIN); // the review list ([]) is read whole: the write did not land
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
+  assert.equal(a.outcome, "none");
+  assert.ok(a.retryAt !== undefined && a.retryAt > t.clock.t, "held before any retry");
+  await t.go(PR_INBOX_RETRY_MS); // a wait's retry window is still inside the hold
+  assert.equal(t.calls.review, 1, "not re-reviewed inside the hold");
+  assert.equal(t.calls.submit.length, 1);
+  t.db.close();
+});
+
+test("an interrupted write whose review list cannot be read stays unsettled, with no blind retry", async () => {
+  const t = setup({
+    config: { dryRun: false },
+    submit: () => {
+      throw new Error("connection reset");
+    },
+  });
+  await t.go();
+  (t.runner as unknown as { ports: PrInboxPorts }).ports.reviews = async () => {
+    throw new Error("network down");
+  };
+  await t.go(16 * MIN);
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
+  assert.equal(a.outcome, "unknown", "an unreadable list settles nothing");
+  assert.equal(a.retryAt, undefined, "and schedules nothing");
+  assert.equal(t.calls.submit.length, 1);
+  t.db.close();
+});
+
+test("a transient refusal (checks still pending at the writer) retries on the wait schedule, silently", async () => {
+  const t = setup({ config: { dryRun: false }, submit: () => ({ outcome: "refused", reviewId: null, note: "required checks: pending; nothing posted", transient: true }) });
+  await t.go();
+  assert.deepEqual(t.calls.notices, [], "a transient refusal is not the owner's business yet");
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
+  assert.equal(a.outcome, "refused");
+  assert.ok(a.retryAt !== undefined && a.retryAt > now, "retried later, on the bounded schedule");
+  assert.equal(a.tries, 1, "one reviewer run consumed exactly one try");
+  await t.go(PR_INBOX_RETRY_MS);
+  assert.equal(t.calls.review, 2, "the same head is reviewed again once the wait is over");
+  t.db.close();
+});
+
+test("a terminal refusal comes to the owner once and never retries the same head", async () => {
+  const t = setup({ config: { dryRun: false }, submit: () => ({ outcome: "refused", reviewId: null, note: "the owner already reviewed this head; nothing posted", transient: false }) });
+  await t.go();
+  assert.match(t.calls.notices[0]!.body, /Needs you/);
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
+  assert.equal(a.retryAt, undefined);
+  assert.equal(a.tries, 1, "the refused submit consumed no second try");
+  await t.go(24 * 60 * MIN);
+  assert.equal(t.calls.review, 1, "a terminal refusal is never re-reviewed at this head");
+  t.db.close();
+});
+
+test("an oversized diff under the line cap is never approved: the reviewer saw a cut evidence block", async () => {
+  const t = setup({ config: { dryRun: false } });
+  t.state.facts = facts({ diff: { complete: true, changedLines: 2, files: ["app/x.py"], text: `+${"x".repeat(70_000)}` } });
+  await t.go();
+  assert.equal(t.calls.review, 1, "the reviewer did run");
+  assert.equal(t.calls.submit.length, 0, "no write from cut evidence");
+  assert.match(t.calls.notices[0]!.body, /Needs you/);
+  assert.match(t.calls.notices[0]!.body, /evidence .* cut/);
+  const a = t.store.get().attempts[keyOf("acme/app", 7, "head1", "new")]!;
+  assert.equal(a.outcome, "none");
+  assert.equal(a.retryAt, undefined, "a cut evidence block is final at this head");
+  t.db.close();
+});
+
+test("two repositories sharing a pull request number and even a commit are both reviewed: the record is repo-scoped", async () => {
+  const twin = (repo: string): InboxPr => ({ ...pr(), repo, url: `https://github.com/${repo}/pull/7` });
+  const t = setup({ prs: [twin("acme/app"), twin("acme/api")] });
+  await t.go();
+  assert.equal(t.calls.review, 2, "both are reviewed");
+  const keys = Object.keys(t.store.get().attempts);
+  assert.equal(keys.length, 2);
+  assert.ok(keys.includes(keyOf("acme/app", 7, "head1", "new")), keys.join(","));
+  assert.ok(keys.includes(keyOf("acme/api", 7, "head1", "new")), keys.join(","));
+  assert.deepEqual([...new Set(t.calls.submit.map((a) => a.repo))].sort(), ["acme/api", "acme/app"], "each write goes to its own repository");
+  t.db.close();
+});
+
+test("a line the CoS never received is redelivered with its own key, without reviewing or writing again", async () => {
+  let down = true;
+  const t = setup({ notice: () => !down });
+  await t.go();
+  const key = keyOf("acme/app", 7, "head1", "new");
+  let a = t.store.get().attempts[key]!;
+  assert.equal(a.reportedAt, null);
+  assert.ok(a.notice !== null, "the line is durable until it is told");
+  const line = a.notice.body;
+  down = false;
+  await t.go(16 * MIN);
+  a = t.store.get().attempts[key]!;
+  assert.ok(a.reportedAt !== null && a.notice === null, "told on a later pass");
+  const delivered = t.calls.notices.filter((n) => n.body === line);
+  assert.equal(delivered.length, 2, "retried with the same line");
+  assert.equal(delivered[0]!.key, delivered[1]!.key, "and the same delivery key");
+  assert.equal(t.calls.review, 1, "no second review");
+  assert.equal(t.calls.submit.length, 1, "no second write");
+  t.db.close();
+});
+
+test("retention drops only settled records a month old; an unsettled write and an untold line stay", async () => {
+  const t = setup({ notice: () => false });
+  (t.runner as unknown as { ports: PrInboxPorts }).ports.reviews = async () => {
+    throw new Error("network down");
+  };
+  const old = t.clock.t - 40 * 24 * 3_600_000;
+  const seed = (key: string, over: Partial<Attempt> = {}) =>
+    t.store.mutate((s) => {
+      s.attempts[key] = {
+        key,
+        repo: "acme/app",
+        number: 7,
+        url: PR_URL,
+        title: "Add the tenant filter",
+        author: "someone",
+        head: "old",
+        kind: "new",
+        startedAt: old,
+        tries: 1,
+        threadId: null,
+        dryRun: false,
+        verdict: null,
+        intent: null,
+        notice: null,
+        outcome: "none",
+        reviewId: null,
+        note: "",
+        reportedAt: 1,
+        archived: false,
+        ...over,
+      };
+    });
+  seed("settled");
+  seed("pending", { intent: { at: old, decision: "approved", head: "old", repo: "acme/app", number: 7 }, outcome: "pending" });
+  seed("untold", { notice: { body: "[pr-inbox] a line", key: "untold:posted" }, reportedAt: null });
+  await t.go();
+  const left = Object.keys(t.store.get().attempts);
+  assert.ok(!left.includes("settled"), "the settled month-old record is dropped");
+  assert.ok(left.includes("pending"), "an unsettled write is kept");
+  assert.ok(left.includes("untold"), "an untold line is kept");
   t.db.close();
 });

@@ -35,6 +35,7 @@ import {
   reviewerPrompt,
   sensitiveFiles,
   shortTitle,
+  transientRefusal,
   startsLeft,
   timezoneOk,
   type Facts,
@@ -194,7 +195,7 @@ test("a new request is due once; a head the owner already reviewed is not", () =
   const one = pickCandidates([pr()], { login: "owner", botLogins: [], now, seen });
   assert.equal(one.due.length, 1);
   assert.equal(one.due[0]!.kind, "new");
-  assert.equal(one.due[0]!.key, keyOf(7, "head1", "new"));
+  assert.equal(one.due[0]!.key, keyOf("acme/app", 7, "head1", "new"));
 
   const reviewed = pickCandidates([pr({ ownerReviews: [review({ state: "APPROVED", commit: "head1" })] })], { login: "owner", botLogins: [], now, seen });
   assert.equal(reviewed.due.length, 0);
@@ -230,7 +231,7 @@ test("the latest counting review decides, and the seen record bounds repeats of 
   assert.equal(latestCounting([review({ state: "CHANGES_REQUESTED" }), review({ state: "DISMISSED" })])!.state, "DISMISSED");
   assert.equal(latestCounting([review({ state: "COMMENTED" })]), null);
 
-  const key = keyOf(7, "head1", "new");
+  const key = keyOf("acme/app", 7, "head1", "new");
   const seen = { [key]: { at: now - HOUR, tries: 1 } };
   assert.equal(pickCandidates([pr()], { login: "owner", botLogins: [], now, seen }).due.length, 0, "already reviewed at this head");
   const waiting = { [key]: { at: now - HOUR, tries: 1, retryAt: now + PR_INBOX_RETRY_MS } };
@@ -297,8 +298,8 @@ const change = (over: Partial<Verdict> = {}): Verdict => ({
   earlier: [],
   ...over,
 });
-const write = (f: Facts, verdict: Verdict, over: Partial<{ login: string; decision: "approved" | "changes"; maxLines: number }> = {}) =>
-  assessWrite(f, { login: "owner", decision: verdict.decision === "approved" ? "approved" : "changes", verdict, maxLines: 800, ...over });
+const write = (f: Facts, verdict: Verdict, over: Partial<{ login: string; decision: "approved" | "changes"; maxLines: number; evidenceComplete: boolean }> = {}) =>
+  assessWrite(f, { login: "owner", decision: verdict.decision === "approved" ? "approved" : "changes", verdict, maxLines: 800, evidenceComplete: true, ...over });
 
 test("an approval needs every condition: whole diff under the cap, green, clean, threads closed, no sensitive file", () => {
   assert.equal(write(facts(), approval()), null);
@@ -319,6 +320,21 @@ test("an approval needs every condition: whole diff under the cap, green, clean,
   assert.equal(write(facts({ diff: { ...facts().diff, files: ["supabase/migrations/001.sql"] } }), approval()), "sensitive files: supabase/migrations/001.sql");
   assert.equal(write(facts(), approval({ findings: change().findings })), "an approval carrying findings");
   assert.equal(write(facts(), approval(), { decision: "changes" }), "the verdict and the decision differ");
+  assert.equal(write(facts({ mergeState: "UNKNOWN" }), approval()), "merge state unknown", "a mergeability GitHub has not computed is not conflict-free evidence");
+  assert.equal(write(facts(), approval(), { evidenceComplete: false }), "the evidence given to the reviewer was cut", "what the host read whole is not what the reviewer saw");
+});
+
+test("a change request is the conservative outcome: it does not need the whole evidence", () => {
+  assert.equal(write(facts(), change(), { evidenceComplete: false }), null);
+});
+
+test("only genuinely transient refusals retry; terminal ones come to the owner once", () => {
+  for (const why of ["required checks: pending", "required checks: unknown", "merge state unknown", "unresolved review threads", "unresolved review threads already cover this", "another reviewer's change request stands on this head", "the read was not whole (reviews, threads, checks or the diff)", "the diff was not read whole"]) {
+    assert.equal(transientRefusal(why), true, why);
+  }
+  for (const why of ["draft", "merged", "closed", "the owner's own pull request", "bot author", "no current review request for the owner", "the head moved since the review", "the owner already reviewed this head", "merge conflicts", "the evidence given to the reviewer was cut", "sensitive files: db/migrations/001.sql", "the diff has 900 changed lines (cap 800)"]) {
+    assert.equal(transientRefusal(why), false, why);
+  }
 });
 
 test("a change request needs one evidenced finding and must not repeat an open thread or another request", () => {
@@ -337,6 +353,14 @@ test("the verdict is one strict object: nothing else gets through", () => {
   assert.ok("verdict" in parseVerdict(JSON.stringify(change({ findings: [] }))));
   for (const bad of ["", "no", JSON.stringify({ ...approval(), extra: 1 }), JSON.stringify({ ...change(), findings: [{ path: "x" }] }), JSON.stringify({ ...change(), head: "" })])
     assert.ok("problem" in parseVerdict(bad), bad);
+});
+
+test("a follow-up whose earlier change request was clipped is not whole evidence", () => {
+  const input = { repo: "acme/app", number: 7, url: "https://github.com/acme/app/pull/7", title: "A change", author: "someone", base: "dev", head: "head1", kind: "follow-up" as const, facts: facts() };
+  const earlier = (over: Partial<OwnerReview>): OwnerReview => ({ id: 1, state: "CHANGES_REQUESTED", commit: "old", submittedAt: now - DAY, body: "fix it", comments: [{ path: "a.ts", line: 3, body: "here" }], ...over });
+  assert.equal(evidenceText({ ...input, earlier: earlier({}) }).complete, true);
+  assert.equal(evidenceText({ ...input, earlier: earlier({ body: "x".repeat(4_001) }) }).complete, false, "a clipped body is a point the reviewer never saw");
+  assert.equal(evidenceText({ ...input, earlier: earlier({ comments: [{ path: "a.ts", line: 3, body: "y".repeat(601) }] }) }).complete, false, "a clipped comment likewise");
 });
 
 test("the reviewer sees bounded evidence marked as data, and is told it has no tools", () => {

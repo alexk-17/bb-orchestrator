@@ -12,9 +12,6 @@
 import { z } from "zod";
 import { LOGIN_RE, REPO_RE } from "./open-prs.ts";
 
-/** The watcher's own record format; a state row from another shape is dropped, never guessed. */
-export const PR_INBOX_KV = "pr-inbox:v1";
-
 /** Crew's defaults, kept: every 15 minutes, weekdays 08:00-18:59, at most two reviewers at once, five an hour. */
 export const PR_INBOX_MINUTES_DEFAULT = 15;
 export const PR_INBOX_HOURS_DEFAULT = "8-19";
@@ -304,7 +301,8 @@ export interface SeenRec {
   retryAt?: number;
 }
 
-export const keyOf = (n: number, head: string, kind: InboxKind) => `${n}:${head}:${kind}`;
+/** The record of a reviewed head: repo-scoped, because two repositories can share a number and even a commit. */
+export const keyOf = (repo: string, n: number, head: string, kind: InboxKind) => `${repo}:${n}:${head}:${kind}`;
 const COUNTING = new Set(["APPROVED", "CHANGES_REQUESTED", "DISMISSED"]);
 const SKIP_TITLE = /do not merge|\[remote-qa\]/i;
 
@@ -365,7 +363,7 @@ export function pickCandidates(
       skipped.push({ repo: pr.repo, number: pr.number, why: "no review requested and no change request to follow up" });
       continue;
     }
-    const key = keyOf(pr.number, pr.head, kind);
+    const key = keyOf(pr.repo, pr.number, pr.head, kind);
     const rec = o.seen[key];
     if (rec !== undefined && (rec.retryAt === undefined || o.now < rec.retryAt || rec.tries >= PR_INBOX_MAX_TRIES)) {
       skipped.push({ repo: pr.repo, number: pr.number, why: "already reviewed at this head" });
@@ -508,7 +506,7 @@ export function changesBody(verdict: Verdict): string {
 /** Why this pull request may not be reviewed by the owner now: null when every rule holds. */
 export function assessWrite(
   f: Facts,
-  o: { login: string; decision: "approved" | "changes"; verdict: Verdict; maxLines: number },
+  o: { login: string; decision: "approved" | "changes"; verdict: Verdict; maxLines: number; evidenceComplete: boolean },
 ): string | null {
   const v = o.verdict;
   if (f.state !== "open") return f.state === "merged" ? "merged" : "closed";
@@ -527,20 +525,47 @@ export function assessWrite(
     return null;
   }
   if (v.findings.length > 0) return "an approval carrying findings";
+  if (!f.diff.complete) return "the diff was not read whole";
+  // What the reviewer SAW, not only what the host read: with the diff itself whole, an approval may still never rest
+  // on evidence that was cut — the 60 000-character bound on the block it was given, or a clipped follow-up context.
+  if (!o.evidenceComplete) return "the evidence given to the reviewer was cut";
+  // And it needs GitHub's own word that the head merges cleanly: a mergeability it has not computed yet is not
+  // conflict-free evidence.
   if (f.mergeState === "DIRTY") return "merge conflicts";
+  if (f.mergeState === "UNKNOWN") return "merge state unknown";
   if (f.requiredChecks !== "pass") return `required checks: ${f.requiredChecks}`;
   if (f.threads > 0) return "unresolved review threads";
   if (f.otherOpenChanges > 0) return "another reviewer's change request stands on this head";
-  if (!f.diff.complete) return "the diff was not read whole";
   if (f.diff.changedLines > o.maxLines) return `the diff has ${f.diff.changedLines} changed lines (cap ${o.maxLines})`;
   const sensitive = sensitiveFiles(f.diff.files);
   if (sensitive.length > 0) return `sensitive files: ${sensitive.slice(0, 3).join(", ")}`;
   return null;
 }
 
+/**
+ * The refusal reasons that can change without a new commit — checks still running, threads another reviewer can
+ * resolve, a standing request that can be withdrawn, a read that was not whole this time, a mergeability GitHub has
+ * not computed yet. These retry on the wait schedule; every other refusal (a draft, a sensitive diff, a moved head,
+ * evidence that was cut) is final for this head and comes to the owner once.
+ */
+const TRANSIENT_REFUSALS: readonly RegExp[] = [
+  /^required checks: (pending|unknown)$/,
+  /^merge state unknown$/,
+  /^unresolved review threads( already cover this)?$/,
+  /^another reviewer's change request stands on this head$/,
+  /^the read was not whole/,
+  /^the diff was not read whole$/,
+];
+export const transientRefusal = (why: string): boolean => TRANSIENT_REFUSALS.some((re) => re.test(why));
+
 // --- the reviewer's prompt ----------------------------------------------------------------------------------------------------
 
 const clip = (s: string, n: number) => (s.length <= n ? s : `${s.slice(0, n)} [... cut]`);
+
+/** The follow-up context's own bounds: an earlier change request clipped to these is not "read whole" either. */
+export const EARLIER_BODY_MAX = 4_000;
+export const EARLIER_COMMENTS_MAX = 20;
+export const EARLIER_COMMENT_MAX = 600;
 
 export interface ReviewerInput {
   repo: string;
@@ -559,6 +584,7 @@ export interface ReviewerInput {
 export function evidenceText(a: ReviewerInput): { text: string; complete: boolean } {
   const f = a.facts;
   const parts: string[] = [];
+  let earlierCut = false;
   parts.push(`pull request: ${a.repo}#${a.number}`);
   parts.push(`title: ${a.title}`);
   parts.push(`author: ${a.author}`);
@@ -573,10 +599,15 @@ export function evidenceText(a: ReviewerInput): { text: string; complete: boolea
   parts.push(`changed lines: ${f.diff.changedLines}${f.diff.complete ? "" : " (the diff was not read whole)"}`);
   parts.push(`files: ${f.diff.files.slice(0, 80).join(", ")}`);
   if (a.kind === "follow-up" && a.earlier !== null) {
+    // A clipped point is a point the reviewer never saw: the follow-up's "read whole" flag must say so.
+    earlierCut =
+      a.earlier.body.trim().length > EARLIER_BODY_MAX ||
+      a.earlier.comments.length > EARLIER_COMMENTS_MAX ||
+      a.earlier.comments.some((c) => c.body.trim().replace(/\s+/g, " ").length > EARLIER_COMMENT_MAX);
     parts.push("");
     parts.push("the owner's earlier change request (points to check at the head):");
-    parts.push(clip(a.earlier.body.trim() === "" ? "(no body)" : a.earlier.body.trim(), 4_000));
-    for (const c of a.earlier.comments.slice(0, 20)) parts.push(`- ${c.path}${c.line !== null ? `:${c.line}` : ""} — ${clip(c.body.trim().replace(/\s+/g, " "), 600)}`);
+    parts.push(clip(a.earlier.body.trim() === "" ? "(no body)" : a.earlier.body.trim(), EARLIER_BODY_MAX));
+    for (const c of a.earlier.comments.slice(0, EARLIER_COMMENTS_MAX)) parts.push(`- ${c.path}${c.line !== null ? `:${c.line}` : ""} — ${clip(c.body.trim().replace(/\s+/g, " "), EARLIER_COMMENT_MAX)}`);
   }
   parts.push("");
   parts.push("the diff:");
@@ -585,7 +616,7 @@ export function evidenceText(a: ReviewerInput): { text: string; complete: boolea
   const diff = a.facts.diff.text;
   const cut = diff.length > room;
   parts.push(cut ? `${diff.slice(0, room)}\n[... the diff was cut here]` : diff);
-  return { text: parts.join("\n"), complete: !cut && a.facts.diff.complete };
+  return { text: parts.join("\n"), complete: !cut && !earlierCut && a.facts.diff.complete };
 }
 
 /** The reviewer's whole prompt: a defensive code reviewer that only decides, and only from the evidence below. */

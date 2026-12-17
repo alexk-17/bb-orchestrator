@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { migrate } from "../core/db.ts";
 import { configOf, registerPrInbox, type PrInboxSettings } from "../pr-inbox/server.ts";
 import { makePrInboxGitHub, type Run } from "../pr-inbox/host.ts";
-import { PR_INBOX_KV } from "../core/pr-inbox.ts";
+import { PR_INBOX_MODEL_DEFAULT } from "../core/pr-inbox.ts";
 
 const now = Date.UTC(2026, 11, 17, 12, 0); // Thursday 12:00 UTC, inside 8-19
 const PR_URL = "https://github.com/acme/app/pull/7";
@@ -26,12 +26,12 @@ const configured: PrInboxSettings = {
   prInboxDryRun: true,
 };
 
-function fakeGh() {
+function fakeGh(opts: { diff?: string } = {}) {
   const argv: string[][] = [];
   const run: Run = async (args) => {
     argv.push(args);
     const path = args.find((a) => a.startsWith("repos/"));
-    if (path === "repos/acme/app/pulls/7" && args.includes("Accept: application/vnd.github.diff")) return { stdout: DIFF, stderr: "", code: 0 };
+    if (path === "repos/acme/app/pulls/7" && args.includes("Accept: application/vnd.github.diff")) return { stdout: opts.diff ?? DIFF, stderr: "", code: 0 };
     if (path === "repos/acme/app/pulls/7")
       return ok({ title: "Add the tenant filter", state: "open", merged: false, draft: false, head: { sha: "head1" }, base: { ref: "dev" }, user: { login: "someone", type: "User" }, mergeable: true, mergeable_state: "clean", changed_files: 1 });
     if (path?.startsWith("repos/acme/app/pulls/7/requested_reviewers")) return ok({ users: [{ login: "owner", type: "User" }], teams: [] });
@@ -121,10 +121,10 @@ function fakeReviewer(opts: { answer?: string; restricted?: boolean; modelsFail?
 }
 
 /** registerPrInbox alone, with its service tick in the test's hands. */
-function inboxAlone(settings: PrInboxSettings, reviewer = fakeReviewer(), opts: { now?: () => number } = {}) {
+function inboxAlone(settings: PrInboxSettings, reviewer = fakeReviewer(), opts: { now?: () => number; diff?: string } = {}) {
   const db = new DatabaseSync(":memory:");
   migrate(db);
-  const gh = fakeGh();
+  const gh = fakeGh({ diff: opts.diff });
   const logs: string[] = [];
   const notices: { body: string; key: string }[] = [];
   const services = new Map<string, { start: (s: AbortSignal) => Promise<void> }>();
@@ -170,7 +170,8 @@ test("the settings declare the watcher off and dry-run on, with the port's gener
   assert.match(src, /prInboxDryRun: \{ type: "boolean",[^\n]*default: true \}/, "a dry run until the owner says otherwise");
   assert.match(src, /prInboxMinutes: \{ type: "number",[^\n]*default: 15 \}/);
   assert.match(src, /prInboxHours: \{ type: "string",[^\n]*default: "8-19" \}/);
-  assert.match(src, /prInboxModel: \{ type: "string",[^\n]*default: "gpt-6.2-sol" \}/);
+  assert.match(src, /prInboxModel: \{ type: "string",[^\n]*default: PR_INBOX_MODEL_DEFAULT \}/);
+  assert.equal(PR_INBOX_MODEL_DEFAULT, "gpt-6.2-sol");
   assert.match(src, /prInboxProvider: \{ type: "string",[^\n]*default: "codex" \}/);
   assert.match(src, /prInboxApproveMaxLines: \{ type: "number",[^\n]*default: 800 \}/);
   const c = configOf({});
@@ -311,7 +312,67 @@ test("the inbox keeps its own state: it does not touch the CodeRabbit queue's ro
   assert.equal(t.db.prepare("SELECT COUNT(*) AS n FROM review_queue_state").get() !== undefined, true);
   assert.equal((t.db.prepare("SELECT COUNT(*) AS n FROM review_queue_state").get() as { n: number }).n, 0);
   assert.equal((t.db.prepare("SELECT COUNT(*) AS n FROM pr_inbox_state").get() as { n: number }).n, 1);
-  assert.ok(PR_INBOX_KV.length > 0);
+  t.stop.abort();
+  t.db.close();
+});
+
+// --- the effective settings at the moment of the write -------------------------------------------------------------------------
+
+/** A settings holder the pass's own reviewer flips mid-flight: what the writer dispatches against is what counts. */
+function flipped(when: "owner" | "off" | "host" | "cap", settings: PrInboxSettings, diff?: string) {
+  const reviewer = fakeReviewer();
+  const flip = () => {
+    if (when === "owner") settings.prInboxOwner = "someone-else";
+    if (when === "off") settings.prInboxEnabled = false;
+    if (when === "host") settings.prInboxHostId = "m2";
+    if (when === "cap") settings.prInboxApproveMaxLines = 100;
+  };
+  reviewer.threads.wait = async () => {
+    flip();
+    return {};
+  };
+  return inboxAlone(settings, reviewer, diff === undefined ? {} : { diff });
+}
+
+test("a write is refused when the owner the reviews would be posted as changed mid-pass", async () => {
+  const settings = { ...configured, prInboxDryRun: false };
+  const t = flipped("owner", settings);
+  await t.settle();
+  assert.deepEqual(t.gh.writes(), []);
+  assert.equal(t.notices.length, 1);
+  assert.match(t.notices[0]!.body, /Needs you/);
+  assert.match(t.notices[0]!.body, /configured owner changed/);
+  t.stop.abort();
+  t.db.close();
+});
+
+test("a write is refused when the inbox was turned off mid-pass", async () => {
+  const settings = { ...configured, prInboxDryRun: false };
+  const t = flipped("off", settings);
+  await t.settle();
+  assert.deepEqual(t.gh.writes(), []);
+  assert.match(t.notices[0]!.body, /turned off/);
+  t.stop.abort();
+  t.db.close();
+});
+
+test("a write is refused when the configured GitHub machine changed mid-pass", async () => {
+  const settings = { ...configured, prInboxDryRun: false };
+  const t = flipped("host", settings);
+  await t.settle();
+  assert.deepEqual(t.gh.writes(), []);
+  assert.match(t.notices[0]!.body, /machine changed/);
+  t.stop.abort();
+  t.db.close();
+});
+
+test("a line cap the owner lowered mid-pass is honored at the write", async () => {
+  const settings = { ...configured, prInboxDryRun: false };
+  const big = ["diff --git a/app/x.py b/app/x.py", "--- a/app/x.py", "+++ b/app/x.py", ...Array.from({ length: 150 }, (_, i) => `+line ${i}`)].join("\n");
+  const t = flipped("cap", settings, big);
+  await t.settle();
+  assert.deepEqual(t.gh.writes(), [], "150 changed lines over a cap just lowered to 100 is never posted");
+  assert.match(t.notices[0]!.body, /cap 100/);
   t.stop.abort();
   t.db.close();
 });

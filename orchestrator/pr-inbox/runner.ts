@@ -13,7 +13,7 @@
 import { randomUUID } from "node:crypto";
 import {
   assessWrite,
-  changesBody,
+  evidenceText,
   inInboxHours,
   nextBackoff,
   noticeLine,
@@ -42,7 +42,9 @@ export interface SubmitCall {
   repos: string[];
   decision: "approved" | "changes";
   verdict: Verdict;
-  body: string;
+  /** The context the reviewer was given, so the writer can recompute the evidence it saw. */
+  kind: InboxKind;
+  earlier: OwnerReview | null;
   maxLines: number;
   dryRun: boolean;
 }
@@ -50,6 +52,8 @@ export interface SubmitOutcome {
   outcome: "posted" | "dry_run" | "refused" | "unknown" | "failed";
   reviewId: number | null;
   note: string;
+  /** True when the refusal's reason can change without a new commit: it retries on the wait schedule, silently. */
+  transient: boolean;
 }
 
 export interface PrInboxPorts {
@@ -92,8 +96,23 @@ export class PrInboxRunner {
 
   private note = (message: string) => this.ports.log?.(`pr-inbox: ${message}`);
 
-  /** Tell the CoS one line; the attempt is marked reported only when the line got there. */
-  private tell(line: string, key: string): boolean {
+  /**
+   * Tell the CoS one line about one attempt. The line is durable BEFORE it is sent, with its own stable delivery key,
+   * so a delivery that failed or a pass that crashed is retried later with the same line and the same key — never
+   * rewritten, never duplicated, and never a reason to touch GitHub again. A line that was not delivered is logged
+   * by its key only: unsent notice bodies stay out of the log.
+   */
+  private tell(attemptKey: string, line: string, key: string): boolean {
+    this.store.mutate((s) => {
+      const a = s.attempts[attemptKey];
+      if (!a) return;
+      a.notice = { body: line, key };
+    });
+    return this.deliver(attemptKey, line, key);
+  }
+
+  /** One delivery attempt; true when the line reached the CoS. */
+  private deliver(attemptKey: string, line: string, key: string): boolean {
     let sent = false;
     try {
       sent = this.ports.notice(line, key);
@@ -101,8 +120,25 @@ export class PrInboxRunner {
       this.note(`could not tell the CoS: ${errText(e)}`);
       return false;
     }
-    if (!sent) this.note(`not told (no recipient): ${line}`);
+    if (sent) {
+      this.store.mutate((s) => {
+        const a = s.attempts[attemptKey];
+        if (!a) return;
+        a.reportedAt = this.ports.now();
+        a.notice = null;
+      });
+    } else {
+      this.note(`not told (no recipient): ${key}`);
+    }
     return sent;
+  }
+
+  /** A line that never reached the CoS is retried with its own key until it does; nothing else is redone. */
+  private redeliver(signal: AbortSignal): void {
+    for (const [attemptKey, a] of Object.entries(this.store.get().attempts)) {
+      if (a.notice === null || a.reportedAt !== null || signal.aborted) continue;
+      this.deliver(attemptKey, a.notice.body, a.notice.key);
+    }
   }
 
   async run(signal: AbortSignal): Promise<void> {
@@ -126,23 +162,29 @@ export class PrInboxRunner {
   private async pass(cfg: InboxConfig, signal: AbortSignal): Promise<void> {
     const { store, ports } = this;
     const login = cfg.owner;
-    // 1. A write whose answer never arrived is settled by GitHub's own review list, never by repeating it.
+    // 1. A write whose answer never arrived — still pending, or returned with no definite answer — is settled by
+    //    GitHub's own review list, never by repeating it.
     for (const a of Object.values(store.get().attempts)) {
-      if (a.outcome !== "pending" || a.intent === null) continue;
+      if (a.intent === null || (a.outcome !== "pending" && a.outcome !== "unknown")) continue;
       await this.reconcile(a, login, signal);
       if (signal.aborted) return;
     }
-    // 2. Is it due at all?
+    // 2. A line that never reached the CoS is tried again with its own key.
+    this.redeliver(signal);
+    if (signal.aborted) return;
+    // 3. Is it due at all?
     const t = ports.now();
     const s = store.get();
     const minutes = Number.isFinite(cfg.minutes) && cfg.minutes > 0 ? cfg.minutes : 15;
     if (t - s.lastRunAt < minutes * 60_000) return;
     if (!inInboxHours(t, cfg.hours, cfg.timezone)) return;
     if (t < s.backoffUntil) return;
-    // This pass is due: the interval starts now, whatever the reads find.
+    // This pass is due: the interval starts now, whatever the reads find. The settled records a month old go now;
+    // an unsettled write or an untold line never does.
     store.mutate((state) => void (state.lastRunAt = t));
+    store.prune(t);
 
-    // 3. Who is this machine, and is it the owner the reviews would be posted as?
+    // 4. Who is this machine, and is it the owner the reviews would be posted as?
     let identity: string;
     try {
       identity = await ports.identity(signal);
@@ -158,7 +200,7 @@ export class PrInboxRunner {
     }
     store.mutate((state) => void (state.login = identity));
 
-    // 4. The configured repositories, each one search for a direct request that names the owner.
+    // 5. The configured repositories, each one search for a direct request that names the owner.
     let prs: InboxPr[];
     try {
       prs = await ports.discover({ repos: cfg.repos, login }, signal);
@@ -197,9 +239,15 @@ export class PrInboxRunner {
     this.note(`read failed: ${why.split("\n")[0]}`);
   }
 
-  /** Settle a pending write from GitHub's reviews: the review it posted, or the knowledge that it posted none. */
+  /** Settle an unsettled write from GitHub's reviews: the review it posted, or the knowledge that it posted none. */
   private async reconcile(a: Attempt, login: string, signal: AbortSignal): Promise<void> {
     const intent = a.intent!;
+    // Against the original attempt's own identity only: a record whose intent and body disagree is never guessed from,
+    // never retried, and left for the owner to settle by hand.
+    if (intent.repo !== a.repo || intent.number !== a.number || intent.head !== a.head) {
+      this.note(`#${a.number}: the write record does not agree with itself; left unsettled`);
+      return;
+    }
     let listed: ListedReview[];
     try {
       listed = await this.ports.reviews({ repo: a.repo, number: a.number }, signal);
@@ -216,20 +264,24 @@ export class PrInboxRunner {
         cur.reviewId = landed.id;
         cur.note = "posted; confirmed by GitHub's review list after an unsettled answer";
       });
-      const line = noticeLine({
-        verdict: intent.decision === "approved" ? "approved" : "changes",
-        dryRun: false,
-        number: a.number,
-        title: a.title,
-        author: a.author,
-        url: a.url,
-        kind: a.kind,
-        reason: a.verdict?.reason ?? null,
-      });
-      if (this.tell(line, `${a.key}:reconciled`)) this.store.mutate((s) => void (s.attempts[a.key] && (s.attempts[a.key]!.reportedAt = this.ports.now())));
+      this.tell(
+        a.key,
+        noticeLine({
+          verdict: intent.decision === "approved" ? "approved" : "changes",
+          dryRun: false,
+          number: a.number,
+          title: a.title,
+          author: a.author,
+          url: a.url,
+          kind: a.kind,
+          reason: a.verdict?.reason ?? null,
+        }),
+        `${a.key}:reconciled`,
+      );
       return;
     }
-    // The review list was read whole and holds no such review at that commit: the write did not land.
+    // The review list was read whole and holds no such review at that commit: the write did not land. It is held
+    // before any retry, and the retry rechecks everything at its own boundary.
     this.store.mutate((s) => {
       const cur = s.attempts[a.key];
       if (!cur) return;
@@ -271,24 +323,28 @@ export class PrInboxRunner {
       dryRun: cfg.dryRun,
       verdict: null,
       intent: null,
+      notice: null,
       outcome: "none",
       reviewId: null,
       note: "",
       reportedAt: null,
       archived: false,
     };
+    // One reviewer run consumes exactly one try. A patch that names a retry time keeps its own schedule (a wait, a
+    // capability gap, a failed run); every other outcome is final at this head, so a retry time left by an earlier
+    // state never survives into it.
     const record = (patch: Partial<Attempt>) =>
       store.mutate((s) => {
         const prev = s.attempts[c.key];
-        s.attempts[c.key] = { ...(prev ?? { ...base, tries: 0 }), ...patch, tries: (prev?.tries ?? 0) + 1 };
+        const next = { ...(prev ?? { ...base, tries: 0 }), ...patch, tries: (prev?.tries ?? 0) + 1 };
+        if (patch.retryAt === undefined) delete next.retryAt;
+        s.attempts[c.key] = next;
       });
 
+    const reviewInput = { repo: c.pr.repo, number: c.pr.number, url: c.pr.url, title: c.pr.title, author: c.pr.author, base: f.base, head: f.head, kind: c.kind, earlier: c.earlier, facts: f };
     let reviewed: ReviewerResult;
     try {
-      reviewed = await ports.review(
-        { repo: c.pr.repo, number: c.pr.number, url: c.pr.url, title: c.pr.title, author: c.pr.author, base: f.base, head: f.head, kind: c.kind, earlier: c.earlier, facts: f },
-        signal,
-      );
+      reviewed = await ports.review(reviewInput, signal);
     } catch (e) {
       const why = errText(e);
       record({ outcome: "none", note: `the reviewer failed: ${why}`, retryAt: t + PR_INBOX_RETRY_MS });
@@ -296,19 +352,13 @@ export class PrInboxRunner {
       return true;
     }
     if (reviewed.gap !== null) {
-      // The configured provider cannot be held to read-only tools: start nothing, and say so once per head.
+      // The configured provider cannot be held to a no-tools policy: start nothing, and say so once per head.
       record({ outcome: "none", note: reviewed.gap, retryAt: t + 24 * 3_600_000 });
-      const line = noticeLine({
-        verdict: "ask",
-        dryRun: true,
-        number: c.pr.number,
-        title: c.pr.title,
-        author: c.pr.author,
-        url: c.pr.url,
-        kind: c.kind,
-        reason: reviewed.gap,
-      });
-      if (this.tell(line, `${c.key}:gap`)) store.mutate((s) => void (s.attempts[c.key] && (s.attempts[c.key]!.reportedAt = t)));
+      this.tell(
+        c.key,
+        noticeLine({ verdict: "ask", dryRun: true, number: c.pr.number, title: c.pr.title, author: c.pr.author, url: c.pr.url, kind: c.kind, reason: reviewed.gap }),
+        `${c.key}:gap`,
+      );
       return true;
     }
     const verdict = reviewed.verdict;
@@ -318,18 +368,20 @@ export class PrInboxRunner {
     }
     if (verdict.decision === "wait") {
       record({ verdict, outcome: "wait", note: verdict.reason, retryAt: t + PR_INBOX_RETRY_MS });
-      this.note(`#${c.pr.number}: wait (${verdict.reason})`);
+      this.note(`#${c.pr.number}: wait`);
       return true;
     }
-    const ask = (why: string, outcome: "none" | "refused" = "none") => {
-      record({ verdict, outcome, note: why });
-      const line = noticeLine({ verdict: "ask", dryRun: cfg.dryRun, number: c.pr.number, title: c.pr.title, author: c.pr.author, url: c.pr.url, kind: c.kind, reason: why });
-      if (this.tell(line, `${c.key}:ask`)) store.mutate((s) => void (s.attempts[c.key] && (s.attempts[c.key]!.reportedAt = t)));
+    const ask = (why: string) => {
+      record({ verdict, outcome: "none", note: why });
+      this.tell(c.key, noticeLine({ verdict: "ask", dryRun: cfg.dryRun, number: c.pr.number, title: c.pr.title, author: c.pr.author, url: c.pr.url, kind: c.kind, reason: why }), `${c.key}:ask`);
       return true;
     };
     if (verdict.decision === "ask") return ask(verdict.reason);
     const decision = verdict.decision;
-    const why = assessWrite(f, { login: cfg.owner, decision, verdict, maxLines: cfg.approveMaxLines });
+    // What the reviewer actually saw: an approval may never rest on evidence that was cut — the 60 000-character
+    // bound on the block it was given, or a clipped earlier change request — however whole the host's own read was.
+    const visible = evidenceText(reviewInput);
+    const why = assessWrite(f, { login: cfg.owner, decision, verdict, maxLines: cfg.approveMaxLines, evidenceComplete: visible.complete });
     if (why !== null) return ask(why);
 
     const call: SubmitCall = {
@@ -340,48 +392,53 @@ export class PrInboxRunner {
       repos: cfg.repos,
       decision,
       verdict,
-      body: decision === "changes" ? changesBody(verdict) : "",
+      kind: c.kind,
+      earlier: c.earlier,
       maxLines: cfg.approveMaxLines,
       dryRun: cfg.dryRun,
     };
-    // The intent is durable BEFORE the write: a crash here still says what was about to be posted, and about what.
+    // The intent is durable BEFORE the write: a crash here still says what was about to be posted, and about what
+    // repository, pull request and commit. A retry time left by an earlier wait never survives into it.
     store.mutate((s) => {
       const prev = s.attempts[c.key];
-      s.attempts[c.key] = {
+      const next = {
         ...(prev ?? { ...base, tries: 0 }),
         verdict,
         tries: (prev?.tries ?? 0) + 1,
-        intent: { at: t, decision, head: f.head },
-        outcome: cfg.dryRun ? "none" : "pending",
+        intent: { at: t, decision, head: f.head, repo: c.pr.repo, number: c.pr.number },
+        outcome: cfg.dryRun ? ("none" as const) : ("pending" as const),
         note: cfg.dryRun ? "dry run: nothing submitted" : "submitting one review",
       };
+      delete next.retryAt;
+      s.attempts[c.key] = next;
     });
     let result: SubmitOutcome;
     try {
       result = await ports.submit(call, signal);
     } catch (e) {
-      result = { outcome: signal.aborted ? "unknown" : "failed", reviewId: null, note: `the write was interrupted: ${errText(e)}` };
+      result = { outcome: signal.aborted ? "unknown" : "failed", reviewId: null, note: `the write was interrupted: ${errText(e)}`, transient: false };
     }
+    // The try was recorded with the intent, so the outcome below only settles it. A transient refusal (a reason that
+    // can change without a new commit) keeps the wait schedule and stays silent; every other outcome is final here.
     store.mutate((s) => {
       const cur = s.attempts[c.key];
       if (!cur) return;
       cur.outcome = result.outcome === "refused" ? "refused" : result.outcome === "dry_run" ? "dry_run" : result.outcome === "posted" ? "posted" : "unknown";
       cur.reviewId = result.reviewId;
       cur.note = result.note;
-      // A dry run is over: the same head is not proposed again.
-      if (result.outcome === "dry_run") delete cur.retryAt;
+      delete cur.retryAt;
+      if (result.outcome === "refused" && result.transient) cur.retryAt = t + PR_INBOX_RETRY_MS;
     });
     if (result.outcome === "posted") {
-      const line = noticeLine({ verdict: decision === "approved" ? "approved" : "changes", dryRun: false, number: c.pr.number, title: c.pr.title, author: c.pr.author, url: c.pr.url, kind: c.kind, reason: verdict.reason });
-      if (this.tell(line, `${c.key}:posted`)) store.mutate((s) => void (s.attempts[c.key] && (s.attempts[c.key]!.reportedAt = t)));
+      this.tell(c.key, noticeLine({ verdict: decision === "approved" ? "approved" : "changes", dryRun: false, number: c.pr.number, title: c.pr.title, author: c.pr.author, url: c.pr.url, kind: c.kind, reason: verdict.reason }), `${c.key}:posted`);
     } else if (result.outcome === "dry_run") {
-      const line = noticeLine({ verdict: decision === "approved" ? "approved" : "changes", dryRun: true, number: c.pr.number, title: c.pr.title, author: c.pr.author, url: c.pr.url, kind: c.kind, reason: verdict.reason });
-      if (this.tell(line, `${c.key}:dry`)) store.mutate((s) => void (s.attempts[c.key] && (s.attempts[c.key]!.reportedAt = t)));
+      this.tell(c.key, noticeLine({ verdict: decision === "approved" ? "approved" : "changes", dryRun: true, number: c.pr.number, title: c.pr.title, author: c.pr.author, url: c.pr.url, kind: c.kind, reason: verdict.reason }), `${c.key}:dry`);
+    } else if (result.outcome === "refused" && result.transient) {
+      this.note(`#${c.pr.number}: refused for now (${result.note})`);
     } else if (result.outcome === "refused") {
-      ask(result.note, "refused");
+      this.tell(c.key, noticeLine({ verdict: "ask", dryRun: cfg.dryRun, number: c.pr.number, title: c.pr.title, author: c.pr.author, url: c.pr.url, kind: c.kind, reason: result.note }), `${c.key}:refused`);
     } else {
-      const line = noticeLine({ verdict: "ask", dryRun: cfg.dryRun, number: c.pr.number, title: c.pr.title, author: c.pr.author, url: c.pr.url, kind: c.kind, reason: `a review write had no definite answer: ${result.note}` });
-      if (this.tell(line, `${c.key}:unknown`)) store.mutate((s) => void (s.attempts[c.key] && (s.attempts[c.key]!.reportedAt = t)));
+      this.tell(c.key, noticeLine({ verdict: "ask", dryRun: cfg.dryRun, number: c.pr.number, title: c.pr.title, author: c.pr.author, url: c.pr.url, kind: c.kind, reason: `a review write had no definite answer: ${result.note}` }), `${c.key}:unknown`);
     }
     return true;
   }

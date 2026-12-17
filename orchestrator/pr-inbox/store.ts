@@ -26,8 +26,12 @@ export const attemptSchema = z.object({
   /** The run was a dry run: its notice says what it would do, and nothing was submitted. */
   dryRun: z.boolean(),
   verdict: verdictSchema.nullable(),
-  /** Saved before any write: what is about to be submitted, and to which commit. */
-  intent: z.object({ at: z.number(), decision: z.enum(["approved", "changes"]), head: z.string().min(1) }).nullable(),
+  /** Saved before any write: what is about to be submitted, and to which repository, pull request and commit. */
+  intent: z
+    .object({ at: z.number(), decision: z.enum(["approved", "changes"]), head: z.string().min(1), repo: z.string(), number: z.number().int().positive() })
+    .nullable(),
+  /** The line that has not reached the CoS yet, with its stable delivery key; null once told. */
+  notice: z.object({ body: z.string(), key: z.string() }).nullable(),
   /** pending: a write was started (or was about to be); its answer is not settled yet. */
   outcome: z.enum(["none", "pending", "posted", "dry_run", "refused", "unknown", "wait"]),
   reviewId: z.number().int().nullable(),
@@ -51,7 +55,7 @@ export type InboxState = z.infer<typeof stateSchema>;
 
 export const initialState = (): InboxState => ({ attempts: {}, lastRunAt: 0, backoffUntil: 0, backoffMs: 0 });
 
-/** Records older than this are dropped. */
+/** Settled records older than this are dropped; an unsettled write or an untold line is kept until it is settled. */
 export const KEEP_MS = 30 * 24 * 3_600_000;
 
 export class PrInboxStore {
@@ -79,6 +83,20 @@ export class PrInboxStore {
       this.db.exec("ROLLBACK");
       throw e;
     }
+  }
+  /**
+   * Drop the settled records older than KEEP_MS. An unsettled write (a pending or unknown intent) and a line that has
+   * not reached the CoS are never dropped: their records are what make a retry safe and a delivery complete.
+   */
+  prune(now: number): void {
+    this.mutate((s) => {
+      for (const [key, a] of Object.entries(s.attempts)) {
+        if (now - a.startedAt <= KEEP_MS) continue;
+        if (a.intent !== null && (a.outcome === "pending" || a.outcome === "unknown")) continue;
+        if (a.notice !== null && a.reportedAt === null) continue;
+        delete s.attempts[key];
+      }
+    });
   }
   /** Take the lease when it is free or lapsed. */
   claim(token: string, now: number): boolean {

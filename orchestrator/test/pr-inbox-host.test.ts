@@ -31,6 +31,8 @@ interface FakeState {
   threads: number;
   checks: string;
   changedFiles: number;
+  mergeable: boolean | null;
+  mergeableState: string;
   reviews: unknown[];
   diff: string;
   pullFails: string;
@@ -48,6 +50,8 @@ function fakeGh(state: Partial<FakeState> = {}) {
     threads: 0,
     checks: "pass",
     changedFiles: 1,
+    mergeable: true,
+    mergeableState: "clean",
     reviews: [] as unknown[],
     diff: DIFF,
     pullFails: "",
@@ -70,8 +74,8 @@ function fakeGh(state: Partial<FakeState> = {}) {
         head: { sha: s.head },
         base: { ref: "dev" },
         user: { login: s.author, type: "User" },
-        mergeable: true,
-        mergeable_state: "clean",
+        mergeable: s.mergeable,
+        mergeable_state: s.mergeableState,
         changed_files: s.changedFiles,
       });
     }
@@ -126,7 +130,8 @@ const call = (over: Record<string, unknown> = {}) => ({
   repos: ["acme/app"],
   decision: "approved" as const,
   verdict: approval,
-  body: "",
+  kind: "new" as const,
+  earlier: null,
   maxLines: 800,
   dryRun: false,
   ...over,
@@ -191,13 +196,20 @@ test("a live approval is one review, pinned to the head, with no body", async ()
   assert.ok(!writes[0]!.some((a) => a.startsWith("body=")), "an approval carries no body");
 });
 
-test("a change request carries its evidenced bullets", async () => {
+test("a change request's text is built by the writer from the validated findings; the call carries none", async () => {
   const gh = fakeGh();
-  const r = await makePrInboxGitHub(gh.run).submit(call({ decision: "changes", verdict: changes, body: "- app/x.py:2 — it drops the filter" }));
+  const r = await makePrInboxGitHub(gh.run).submit(call({ decision: "changes", verdict: changes }));
   assert.equal(r.outcome, "posted");
   const w = gh.writes()[0]!;
   assert.ok(w.includes("event=REQUEST_CHANGES"));
-  assert.ok(w.includes("body=- app/x.py:2 — it drops the filter"));
+  assert.ok(w.includes("body=- app/x.py:2 — it drops the filter Suggested fix: keep it"), "only the findings, as bullets");
+});
+
+test("an approval is never given a body, whatever the verdict's findings say", async () => {
+  const gh = fakeGh();
+  const r = await makePrInboxGitHub(gh.run).submit(call({ decision: "approved", verdict: { ...approval, findings: changes.findings } }));
+  assert.equal(r.outcome, "refused", "an approval carrying findings is refused before any write");
+  assert.deepEqual(gh.writes(), []);
 });
 
 test("the writer refuses another identity, another repository, a moved head or a head the owner already reviewed", async () => {
@@ -239,6 +251,39 @@ test("the writer refuses a partial diff, an over-cap diff and a sensitive one", 
   const sensitive = fakeGh({ diff: ["diff --git a/db/migrations/001.sql b/db/migrations/001.sql", "--- a/db/migrations/001.sql", "+++ b/db/migrations/001.sql", "+alter table t add column c int"].join("\n") });
   assert.match((await makePrInboxGitHub(sensitive.run).submit(call())).note, /sensitive files/);
   assert.deepEqual(sensitive.writes(), []);
+});
+
+test("a mergeability GitHub has not computed stays unknown, whatever its neighbour says, and refuses the approval", async () => {
+  const gh = fakeGh({ mergeable: null, mergeableState: "clean" });
+  const facts = await makePrInboxGitHub(gh.run).inspect({ repo: "acme/app", number: 7, login: "owner" });
+  assert.equal(facts.mergeState, "UNKNOWN");
+  const r = await makePrInboxGitHub(gh.run).submit(call());
+  assert.equal(r.outcome, "refused");
+  assert.match(r.note, /merge state unknown/);
+  assert.equal(r.transient, true, "GitHub may still compute it");
+  assert.deepEqual(gh.writes(), []);
+});
+
+test("an under-cap diff whose evidence block would be cut is never approved, and does not retry", async () => {
+  const gh = fakeGh({ diff: ["diff --git a/app/x.py b/app/x.py", "--- a/app/x.py", "+++ b/app/x.py", `+${"x".repeat(70_000)}`].join("\n") });
+  const r = await makePrInboxGitHub(gh.run).submit(call());
+  assert.equal(r.outcome, "refused");
+  assert.match(r.note, /the evidence given to the reviewer was cut/);
+  assert.equal(r.transient, false, "a cut evidence block does not change with time");
+  assert.deepEqual(gh.writes(), []);
+});
+
+test("a pending-check refusal is transient; a head that moved is final", async () => {
+  const pending = fakeGh({ checks: "pending" });
+  const pr = await makePrInboxGitHub(pending.run).submit(call());
+  assert.equal(pr.outcome, "refused");
+  assert.match(pr.note, /required checks: pending/);
+  assert.equal(pr.transient, true);
+  assert.deepEqual(pending.writes(), []);
+
+  const moved = fakeGh({ head: "head2" });
+  const mr = await makePrInboxGitHub(moved.run).submit(call());
+  assert.equal(mr.transient, false);
 });
 
 test("an uncertain write is reconciled by GitHub's review list, and never repeated", async () => {

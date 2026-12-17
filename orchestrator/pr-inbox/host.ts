@@ -11,14 +11,19 @@ import { redact } from "../cloud/core/mask.ts";
 import { reviewState } from "../core/open-prs.ts";
 import {
   assessWrite,
+  changesBody,
   diffSummary,
+  evidenceText,
   factsSchema,
   listedReviewSchema,
   parseInbox,
   postedReview,
   prInboxArgs,
+  transientRefusal,
   type Facts,
+  type InboxKind,
   type ListedReview,
+  type OwnerReview,
   type Verdict,
 } from "../core/pr-inbox.ts";
 
@@ -85,7 +90,9 @@ export type SubmitInput = {
   repos: string[];
   decision: "approved" | "changes";
   verdict: Verdict;
-  body: string;
+  /** The context the reviewer was given, so the writer can recompute the evidence it saw. */
+  kind: InboxKind;
+  earlier: OwnerReview | null;
   maxLines: number;
   dryRun: boolean;
 };
@@ -93,6 +100,8 @@ export type SubmitResult = {
   outcome: "posted" | "dry_run" | "refused" | "unknown" | "failed";
   reviewId: number | null;
   note: string;
+  /** True when the refusal's reason can change without a new commit: the runner retries it on the wait schedule. */
+  transient: boolean;
 };
 
 export function makePrInboxGitHub(run: Run = gh) {
@@ -198,7 +207,14 @@ export function makePrInboxGitHub(run: Run = gh) {
       draft: p.draft,
       head: p.head.sha,
       base: p.base.ref,
-      mergeState: p.mergeable === false || p.mergeable_state === "dirty" ? "DIRTY" : p.mergeable_state.toUpperCase(),
+      // A mergeability GitHub has not computed (mergeable null, or its own "unknown") stays UNKNOWN however the other
+      // fields read: an approval needs known conflict-free evidence, never a guess from a neighbouring field.
+      mergeState:
+        p.mergeable === false || p.mergeable_state === "dirty"
+          ? "DIRTY"
+          : p.mergeable === null || p.mergeable_state === "unknown"
+            ? "UNKNOWN"
+            : p.mergeable_state.toUpperCase(),
       // A team request alone does not count: someone asked the owner by name.
       requested: req.users.some((u) => u.login.toLowerCase() === login),
       ownerReviews,
@@ -227,24 +243,41 @@ export function makePrInboxGitHub(run: Run = gh) {
   /**
    * Submit at most one review, as the owner, pinned to the inspected commit. Everything is re-read here first; a
    * dry run returns before the write. A write with no definite answer is reconciled against GitHub's review list, so a
-   * retry can never post twice.
+   * retry can never post twice. The change-request text is built HERE from the validated findings (an approval never
+   * carries a body), and the approval is refused unless the evidence the reviewer was given was whole.
    */
   async function submit(input: SubmitInput, signal?: AbortSignal): Promise<SubmitResult> {
-    if (!input.repos.includes(input.repo)) return { outcome: "refused", reviewId: null, note: "the repository is not one this inbox watches" };
+    const refuse = (note: string, why: string | null = null) => ({ outcome: "refused" as const, reviewId: null, note, transient: why !== null ? transientRefusal(why) : false });
+    if (!input.repos.includes(input.repo)) return refuse("the repository is not one this inbox watches");
     const login = await identity(signal);
-    if (login.toLowerCase() !== input.login.toLowerCase()) return { outcome: "refused", reviewId: null, note: "the machine's GitHub login is not the configured owner; nothing posted" };
+    if (login.toLowerCase() !== input.login.toLowerCase()) return refuse("the machine's GitHub login is not the configured owner; nothing posted");
     const f = await inspect({ repo: input.repo, number: input.number, login }, signal);
-    if (f.head !== input.head) return { outcome: "refused", reviewId: null, note: "the head moved since the review; nothing posted" };
-    const why = assessWrite(f, { login, decision: input.decision, verdict: input.verdict, maxLines: input.maxLines });
-    if (why !== null) return { outcome: "refused", reviewId: null, note: `${why}; nothing posted` };
-    if (input.dryRun) return { outcome: "dry_run", reviewId: null, note: "dry-run: would post one review; nothing posted" };
+    if (f.head !== input.head) return refuse("the head moved since the review; nothing posted");
+    // The evidence the reviewer actually saw, recomputed from the re-read facts and the recorded context: a host
+    // re-read alone cannot prove the original reviewer saw the whole diff or the whole earlier change request.
+    const visible = evidenceText({
+      repo: f.repo,
+      number: f.number,
+      url: f.url,
+      title: f.title,
+      author: f.author,
+      base: f.base,
+      head: f.head,
+      kind: input.kind,
+      earlier: input.earlier,
+      facts: f,
+    });
+    const why = assessWrite(f, { login, decision: input.decision, verdict: input.verdict, maxLines: input.maxLines, evidenceComplete: visible.complete });
+    if (why !== null) return refuse(`${why}; nothing posted`, why);
+    if (input.dryRun) return { outcome: "dry_run", reviewId: null, note: "dry-run: would post one review; nothing posted", transient: false };
     signal?.throwIfAborted();
     const at = Date.now();
-    const r = await run(prInboxArgs.review(input.repo, input.number, { head: f.head, decision: input.decision, body: input.body }), signal);
+    const body = input.decision === "changes" ? changesBody(input.verdict) : ""; // an approval never carries a body
+    const r = await run(prInboxArgs.review(input.repo, input.number, { head: f.head, decision: input.decision, body }), signal);
     if (r.code === 0) {
       try {
         const c = created.parse(JSON.parse(r.stdout));
-        return { outcome: "posted", reviewId: c.id, note: `posted one ${input.decision === "approved" ? "approval" : "change request"}` };
+        return { outcome: "posted", reviewId: c.id, note: `posted one ${input.decision === "approved" ? "approval" : "change request"}`, transient: false };
       } catch {
         // An answer that does not parse: reconcile below, as for a lost one.
       }
@@ -252,10 +285,10 @@ export function makePrInboxGitHub(run: Run = gh) {
     // Uncertain: look for the review before calling it failed. Only a definite rejection is safe to report as refused.
     const listed = await reviews(input.repo, input.number, signal).catch(() => null);
     const landed = listed === null ? null : postedReview(listed, { login, head: f.head, decision: input.decision, since: at - 10_000 });
-    if (landed) return { outcome: "posted", reviewId: landed.id, note: "posted; recovered the review after an ambiguous answer" };
-    if (listed !== null && /HTTP (400|401|403|404|422)\b/.test(r.stderr)) return { outcome: "refused", reviewId: null, note: "GitHub rejected the review; no matching review found" };
-    if (listed === null) return { outcome: "unknown", reviewId: null, note: "the write's answer and the review list could not be read; nothing retried yet" };
-    return { outcome: "unknown", reviewId: null, note: "uncertain write; held before any retry" };
+    if (landed) return { outcome: "posted", reviewId: landed.id, note: "posted; recovered the review after an ambiguous answer", transient: false };
+    if (listed !== null && /HTTP (400|401|403|404|422)\b/.test(r.stderr)) return refuse("GitHub rejected the review; no matching review found");
+    if (listed === null) return { outcome: "unknown", reviewId: null, note: "the write's answer and the review list could not be read; nothing retried yet", transient: false };
+    return { outcome: "unknown", reviewId: null, note: "uncertain write; held before any retry", transient: false };
   }
 
   return { identity, discover, inspect, reviews, submit };

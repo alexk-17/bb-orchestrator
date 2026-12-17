@@ -135,6 +135,7 @@ import { registerBoardSince, sinceRead } from "./board-since.ts";
 import { FILE_KINDS, TIDY_ACTIONS } from "./core/board-tidy.ts";
 import { OPEN_PRS_COPIED, OPEN_PRS_POST, openPrsCopiedBody, openPrsPostBody } from "./open-prs/contract.ts";
 import { registerPrInbox } from "./pr-inbox/server.ts";
+import { PR_INBOX_MODEL_DEFAULT } from "./core/pr-inbox.ts";
 import { registerReviewQueue } from "./review-queue/server.ts";
 import { queueSetUp } from "./core/review-queue.ts";
 import { shownUntilUsed } from "./app/hidden-tabs.ts";
@@ -294,7 +295,7 @@ export default async function plugin(bb: BbPluginApi) {
     prInboxMaxPerHour: { type: "number", label: "most reviews started in any hour", description: "A reviewer reviews one pull request and submits at most one review, so this also caps the reviews posted as you per rolling hour.", experimental_schema: z.number().int().min(1).max(20), default: 5 },
     prInboxApproveMaxLines: { type: "number", label: "largest diff it may approve (changed lines)", description: "An approval needs the whole diff, read and under this many changed lines; a larger pull request comes to you as \"Needs you\". Never applies to sensitive diffs (migrations or RLS, auth, billing, secrets, production infrastructure or deploys): those always come to you. Crew's default.", experimental_schema: z.number().int().min(100).max(3000), default: 800 },
     prInboxProvider: { type: "string", label: "reviewer provider", default: "codex" },
-    prInboxModel: { type: "string", label: "reviewer model", description: "Empty: the provider's default.", default: "gpt-6.2-sol" },
+    prInboxModel: { type: "string", label: "reviewer model", description: "Empty: the provider's default.", default: PR_INBOX_MODEL_DEFAULT },
     prInboxReasoning: { type: "string", label: "reviewer reasoning", default: "high" },
     prInboxProjectId: { type: "string", label: "bb project the reviewer threads start in", description: "Reviewer threads run in a personal folder on the GitHub machine and read only the evidence in their prompt. Empty: the inbox starts no reviewer and says so.", default: "" },
     prInboxHostId: { type: "string", label: "GitHub machine (empty: the only connected one)", description: "The connected machine whose gh login reads the pull requests and submits the review. Empty: exactly one persistent machine must be connected.", default: "" },
