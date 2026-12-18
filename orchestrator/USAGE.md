@@ -105,6 +105,25 @@ The CodeRabbit review queue is an optional Orchestrator integration that posts `
 
 Once the schedule is on, a PR is queued, a run completes, or `reviewQueueDryRun` is turned off, **CodeRabbit queue** appears automatically in **Reviews** and shows **On** in **Settings → Add-ons**.
 
+## Turn on PR feedback
+
+PR feedback is off by default. On, the Orchestrator tells the thread doing the work on a pull request what GitHub says
+about it, in one digest per recipient per pass: a standing change request from a person or the code-review bot (the
+whole review text and every inline comment), a required check that went red (names and pages), merge conflicts with the
+base branch, and a pull request left stuck with nothing working on it. When no thread has claimed the pull request, the
+digest waits about an hour and then goes to the project's lead. It covers only the pull requests the Orchestrator
+already tracks — an open PR wait, a work-board link or a task's PR link — and it reads with the machine's own `gh` login,
+read-only, in a background service of its own. Approvals and readiness stay with the existing PR notices.
+
+```sh
+bb plugin config orchestrator set prFeedback true
+```
+
+Digests arrive as untrusted external mail, so a held project holds them and a busy turn queues them; a long one is read
+in parts with `orch_inbox(id, part=N)`. Turning it on does not replay old reviews, but it does report the blockers that
+are already standing. Turning it off clears the kept facts. See [docs/pr-feedback.md](docs/pr-feedback.md) for the rules
+and the bounds.
+
 ## Set up Multiplayer
 
 Team boards (Multiplayer) collect shared deliverables and review updates for a team from Slack channels, without adding sidebar clutter until you create a board.

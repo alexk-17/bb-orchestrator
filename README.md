@@ -263,6 +263,27 @@ skipped. **Schedule** (every 65 minutes) and **Auto** (adds your own PRs with pa
 turn it off in the plugin settings. With dry-run off, **Run now** shows the PR and the exact comment, and posts only
 when you confirm. Agents can read the queue but can't change it.
 
+### PR feedback
+
+`prFeedback` is **off by default**. On, a background service reads the pull requests the Orchestrator already tracks (an
+open PR wait, a work-board link, or a task's PR link) and sends one digest per recipient per pass to the live thread
+that claims the pull request, or to its project's lead when no thread claims it within about an hour. A digest reports a
+standing change request with the whole review text and every inline comment; a required check that went red, with the
+failing check names and pages; merge conflicts with the base branch; and a pull request left stuck with nothing working
+on it (a busy lead does not count as work). The first read reports the blockers already standing rather than hiding
+them, and anything GitHub did not answer is kept as unknown rather than reported as clear. Approvals and readiness stay
+with the existing PR notices. Digests arrive as untrusted external mail, with GitHub's titles, branches, check names and
+review text quoted as data, and long ones are read in parts. Reports are delivered once, survive a restart, and are not
+replayed when the owning thread changes; turning the setting off clears the kept facts. It reads with the machine's own
+`gh` login, in its own service outside the clock, and never writes: no comments, labels, review requests, fixes or
+merges.
+
+```sh
+bb plugin config orchestrator set prFeedback true
+```
+
+See [orchestrator/docs/pr-feedback.md](orchestrator/docs/pr-feedback.md) for the rules, the bounds and what it costs.
+
 ## Development
 
 ```sh

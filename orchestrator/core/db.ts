@@ -670,6 +670,14 @@ export const MIGRATIONS: string[] = [
   `CREATE INDEX IF NOT EXISTS spawns_task ON spawns (task)`,
   `ALTER TABLE job_profile_map ADD COLUMN fallbacks_json TEXT`,
   `CREATE INDEX IF NOT EXISTS events_pr_ref_nocase_at ON events (ref COLLATE NOCASE, at DESC, seq DESC) WHERE kind = 'pr'`,
+  // The opt-in PR feedback's per-pull-request facts (core/pr-feedback.ts): the last states read, which reviews and
+  // approvals were reported, the stall clock and the events held for a complete read, as JSON. One row per PR, keyed by
+  // its URL (trimmed and lower case, as prReadings are); nothing here is read by a page.
+  `CREATE TABLE pr_feedback (
+     url TEXT PRIMARY KEY,
+     json TEXT NOT NULL,
+     updated_at INTEGER NOT NULL
+   )`,
 ];
 
 /** better-sqlite3 says `open`, node:sqlite `isOpen`; a Db that says neither counts as open. */

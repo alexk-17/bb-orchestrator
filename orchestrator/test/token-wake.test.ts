@@ -7,6 +7,7 @@ import { join } from "node:path";
 import plugin from "../server.ts";
 import { Engine, type DeliverResult } from "../core/engine.ts";
 import { INBOX_READ_BUDGET, WAKE_DIGEST_CAP } from "../core/batch-inbox.ts";
+import { UNTRUSTED_CLOSE } from "../core/integration.ts";
 import type { Item } from "../core/model.ts";
 
 const inboxResponseBytes = (text: string) => Buffer.byteLength(JSON.stringify({ content: [{ type: "text", text }] }));
@@ -221,16 +222,26 @@ test("a 20,000-character import is paged on the wake, inbox and direct tool path
   assert.match(stub, /part=1/);
   const last = Number(stub.match(/Read all (\d+) parts/)?.[1]);
   assert.ok(last > 1);
+  // Every part is framed as untrusted mail (header and closing delimiter); the framing is not part of the body.
+  const close = `[${UNTRUSTED_CLOSE}]`;
+  const bodyOf = (part: string, dropHeader: boolean) => {
+    const lines = part.split("\n");
+    assert.equal(lines.at(-1), close, "every part closes with the untrusted delimiter");
+    const kept = lines.slice(dropHeader ? 1 : 0, -1);
+    return kept.join("\n");
+  };
   const chunks: string[] = [];
   for (let part = last; part > 1; part--) {
-    const [header, label, continuation, ...lines] = (await inbox({ id: item.id, part })).split("\n");
+    const text = await inbox({ id: item.id, part });
+    const [header, label, continuation, ...lines] = text.split("\n");
     assert.match(header ?? "", /from external:fleet/);
     assert.match(label ?? "", /UNTRUSTED external mail/);
     assert.match(continuation ?? "", /^> /);
-    chunks[part - 1] = [continuation!.slice(2), ...lines].join("\n");
+    assert.equal(lines.at(-1), close, "every part keeps the untrusted closing delimiter");
+    chunks[part - 1] = [continuation!.slice(2), ...lines.slice(0, -1)].join("\n");
   }
   assert.equal(JSON.parse(await inbox()).cursor, null);
-  chunks[0] = (await inbox({ id: item.id, part: 1 })).split("\n").slice(1).join("\n");
+  chunks[0] = bodyOf(await inbox({ id: item.id, part: 1 }), true);
   assert.equal(chunks.join(""), item.body);
   assert.equal(e.batch.read({ ...lead, threadId: "T-other" }).cursor, null);
   const complete = JSON.parse(await inbox());

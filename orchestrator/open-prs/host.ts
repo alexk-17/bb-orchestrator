@@ -19,6 +19,8 @@ import {
   type RawPr,
 } from "../core/open-prs.ts";
 import { redact } from "../cloud/core/mask.ts";
+import { WATCHED_BOTS } from "../core/pr-feedback.ts";
+import { assembleFeedback, closedReading, flattenPages, parseFeedbackContext, parseFeedbackChecks, parseFeedbackComments, parseFeedbackPr, parseFeedbackReviews, isRateLimitText, requiredContextsOf, type FbReading } from "../core/pr-feedback-read.ts";
 
 const GH_TOKEN = /\b(?:gh[pousr]_[A-Za-z0-9_]{8,}|github_pat_[A-Za-z0-9_]{8,})/g;
 const clean = (e: unknown) => new Error(redact((e instanceof Error ? e.message : String(e)).replace(GH_TOKEN, "[redacted]")));
@@ -59,6 +61,29 @@ async function pool<T, R>(items: readonly T[], n: number, f: (t: T) => Promise<R
   return out;
 }
 
+/**
+ * The base branch rules, once per feedback pass: several pull requests in one pass often share a repository and branch,
+ * and a ruleset does not change mid-pass. A new pass replaces the cache, so nothing stale outlives it. Without a pass
+ * name (a direct call) the read is made as asked.
+ */
+const rulesByPass = new Map<string, Map<string, Promise<unknown>>>();
+function rulesForPass(pass: string | undefined, repo: string, base: string): Promise<unknown> {
+  if (!pass) return gh(ghArgs.rules(repo, base));
+  let cache = rulesByPass.get(pass);
+  if (!cache) {
+    rulesByPass.clear();
+    cache = new Map();
+    rulesByPass.set(pass, cache);
+  }
+  const key = `${repo}\n${base}`;
+  let read = cache.get(key);
+  if (!read) {
+    read = gh(ghArgs.rules(repo, base));
+    cache.set(key, read);
+  }
+  return read;
+}
+
 /** CODEOWNERS from the first of its three places that has one. Only "not found" moves on; any other failure throws. */
 async function codeowners(repo: string): Promise<string | null> {
   for (const path of CODEOWNERS_PATHS) {
@@ -93,6 +118,42 @@ export const prHandlers = {
   "prs.area": async ({ repo }: { repo: string }) => parseRepoArea(await codeowners(repo), await gh(ghArgs.merged(repo))),
   // one PR wait's own reading, by URL
   "prs.wait": async ({ url }: { url: string }): Promise<BbPrReading> => parseWaitReading(await gh(ghArgs.wait(url))),
+  "prs.feedback": async ({ url, pass }: { url: string; pass?: string }): Promise<FbReading> => {
+    // Keep CLI failures in the result so a rate limit does not trigger host fallback.
+    let rateLimit: string | null = null;
+    const unavailable = (error: unknown) => {
+      const message = error instanceof Error ? error.message : String(error);
+      if (isRateLimitText(message)) rateLimit = message;
+      return null;
+    };
+    const pr = parseFeedbackPr(await gh(ghArgs.feedbackPr(url)).catch(unavailable));
+    if (pr === null) return { outcome: "unavailable", message: rateLimit ?? "GitHub gave no pull request" };
+    // Nothing tracks a finished pull request: its details are never read.
+    if (pr.state !== "OPEN") return { outcome: "available", read: closedReading(pr) };
+    const head = pr.head;
+    const [reviewsRaw, commentsRaw, contextRaw, rulesRaw, checkRuns, statuses] = await Promise.all([
+      gh(ghArgs.feedbackReviews(url)).catch(unavailable),
+      gh(ghArgs.feedbackComments(url)).catch(unavailable),
+      gh(ghArgs.feedbackThreads(url)).catch(unavailable),
+      pr.base === "" ? null : rulesForPass(pass, pr.repo, pr.base).catch(unavailable),
+      head === null ? null : gh(ghArgs.feedbackCheckRuns(pr.repo, head)).catch(unavailable),
+      head === null ? null : gh(ghArgs.feedbackStatuses(pr.repo, head)).catch(unavailable),
+    ]);
+    if (rateLimit !== null) return { outcome: "unavailable", message: rateLimit };
+    const context = parseFeedbackContext(contextRaw, head, pr.base);
+    const rules = requiredContextsOf(rulesRaw);
+    const required = {
+      required: [...new Set([...rules.required, ...(context?.legacy?.required ?? [])])],
+      complete: rules.complete && context?.legacy != null,
+    };
+    return assembleFeedback({
+      pr, context,
+      reviews: parseFeedbackReviews(flattenPages(reviewsRaw), WATCHED_BOTS),
+      comments: parseFeedbackComments(flattenPages(commentsRaw)),
+      checks: head === null ? null : parseFeedbackChecks(head, checkRuns, statuses, required),
+      requiredApprovals: required.complete ? Math.max(parseRequired(rulesRaw) ?? 0, context?.legacy?.approvals ?? 0) : null,
+    });
+  },
   "prs.pathways": async ({ url }: { url: string }): Promise<BbPrReading> => {
     const data = await gh(ghArgs.pathwaysWait(url));
     const base = data && typeof data === "object" && "baseRefName" in data && typeof data.baseRefName === "string" ? data.baseRefName : null;

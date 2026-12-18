@@ -17,7 +17,7 @@ export const SECTIONS: readonly SectionDef[] = [
   { title: "Retention", keys: ["retentionDays", "activityRetentionDays"] },
   {
     title: "Pull requests",
-    keys: ["prPollMinutes", "githubLogin", "reviewChannel", "reviewExcludedProjects", "slackHandleMap", "reviewQueueDryRun", "slackToken"],
+    keys: ["prPollMinutes", "prFeedback", "githubLogin", "reviewChannel", "reviewExcludedProjects", "slackHandleMap", "reviewQueueDryRun", "slackToken"],
   },
   { title: "Linear", keys: ["linearWorkspace", "linearTeams", "linearApiKey"] },
   {

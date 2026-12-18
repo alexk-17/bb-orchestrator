@@ -38,6 +38,13 @@ const must = (ok: boolean, what: string, v: unknown) => {
 };
 /** A branch in a REST path: each segment encoded, the slashes kept (GitHub reads them as part of the name). */
 const branchPath = (b: string) => b.split("/").map(encodeURIComponent).join("/");
+/** The REST path pieces of a validated pull request URL: owner/repo and the number. */
+const prPathOf = (url: string): { repo: string; number: number } => {
+  const parts = new URL(url).pathname.split("/").filter(Boolean);
+  return { repo: `${parts[0]}/${parts[1]}`, number: Number(parts[3]) };
+};
+/** A commit sha as GitHub writes it: hexadecimal only, so nothing else can reach a REST path. */
+const SHA_RE = /^[0-9a-f]{7,40}$/i;
 
 /** The gh argument lists, each with fixed flags; a value that fails its pattern throws before gh runs. */
 export const ghArgs = {
@@ -77,6 +84,60 @@ export const ghArgs = {
     must(REPO_RE.test(repo), "repo", repo);
     must(CODEOWNERS_PATHS.includes(path), "CODEOWNERS place", path);
     return ["api", "--method", "GET", "-H", "Accept: application/vnd.github.raw+json", `repos/${repo}/contents/${path}`];
+  },
+  /** One PR for the opt-in PR feedback: its head, branches, state and GitHub's own merge state. */
+  feedbackPr(url: string): string[] {
+    must(PR_URL_RE.test(url), "pull request URL", url);
+    const r = prPathOf(url);
+    return ["api", "--method", "GET", `repos/${r.repo}/pulls/${r.number}`];
+  },
+  /** Every review of one PR: verdict, commit, text (paginated). */
+  feedbackReviews(url: string): string[] {
+    must(PR_URL_RE.test(url), "pull request URL", url);
+    const r = prPathOf(url);
+    return ["api", "--method", "GET", "--paginate", "--slurp", `repos/${r.repo}/pulls/${r.number}/reviews?per_page=100`];
+  },
+  /** Every review comment of one PR, with the review it belongs to: the inline comments of all its reviews at once. */
+  feedbackComments(url: string): string[] {
+    must(PR_URL_RE.test(url), "pull request URL", url);
+    const r = prPathOf(url);
+    return ["api", "--method", "GET", "--paginate", "--slurp", `repos/${r.repo}/pulls/${r.number}/comments?per_page=100`];
+  },
+  /** The check runs of one commit (the PR's head), every page: a head can legitimately have more than 100. */
+  feedbackCheckRuns(repo: string, sha: string): string[] {
+    must(REPO_RE.test(repo), "repo", repo);
+    must(SHA_RE.test(sha), "commit", sha);
+    return ["api", "--method", "GET", "--paginate", "--slurp", `repos/${repo}/commits/${sha}/check-runs?per_page=100`];
+  },
+  /** The commit statuses of one commit (the other half of a commit's checks). */
+  feedbackStatuses(repo: string, sha: string): string[] {
+    must(REPO_RE.test(repo), "repo", repo);
+    must(SHA_RE.test(sha), "commit", sha);
+    return ["api", "--method", "GET", `repos/${repo}/commits/${sha}/status?per_page=100`];
+  },
+  /** Conversation resolution and classic branch protection are available through a fixed query. */
+  feedbackThreads(url: string): string[] {
+    must(PR_URL_RE.test(url), "pull request URL", url);
+    const { repo, number } = prPathOf(url);
+    const [owner, name] = repo.split("/");
+    return [
+      "api", "graphql", "-f", `owner=${owner}`, "-f", `name=${name}`, "-F", `number=${number}`, "-f",
+      `query=query PrFeedback($owner: String!, $name: String!, $number: Int!) {
+        repository(owner: $owner, name: $name) {
+          pullRequest(number: $number) {
+            headRefOid
+            baseRefName
+            reviewDecision
+            commits(last: 1) { nodes { commit { oid committedDate } } }
+            baseRef { branchProtectionRule { requiredStatusCheckContexts requiredApprovingReviewCount } }
+            reviewThreads(first: 100) {
+              pageInfo { hasNextPage }
+              nodes { isResolved comments(first: 1) { nodes { url } } }
+            }
+          }
+        }
+      }`,
+    ];
   },
   /** The rules on a base branch (its required approving review count is in the pull_request rule). */
   rules(repo: string, branch: string): string[] {

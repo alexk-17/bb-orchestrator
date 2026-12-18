@@ -51,6 +51,7 @@ import { copyStore } from "./copies.ts";
 import { departedUrls, type CopiedPr, type Departed, type Section } from "../core/open-prs-copies.ts";
 import { orchHostContract } from "../host-contract.ts";
 import { NO_REVIEWERS, type Reviewers } from "../core/whats-left.ts";
+import type { FbReading } from "../core/pr-feedback-read.ts";
 import { prKey } from "../core/tasks.ts";
 
 export interface OpenPrsSettings {
@@ -231,6 +232,11 @@ export function registerOpenPrs(bb: BbPluginApi, engine: Engine, settings: () =>
    */
   const readWait = (url: string, signal?: AbortSignal): Promise<BbPrReading> => onHost((hostId) => host.call("prs.wait", { url }, { hostId, ...(signal ? { signal } : {}) }));
   const readPathways = (url: string): Promise<BbPrReading> => onHost((hostId) => host.call("prs.pathways", { url }, { hostId }));
+  /**
+   * The opt-in PR feedback's one read of a PR (reviews, inline comments, required checks, threads): read-only. `pass`
+   * names the pass, so a repository's branch rules are read once for every pull request in it.
+   */
+  const readFeedback = (url: string, signal?: AbortSignal, pass?: string): Promise<FbReading> => onHost((hostId) => host.call("prs.feedback", { url, ...(pass ? { pass } : {}) }, { hostId, ...(signal ? { signal } : {}) }));
 
   // ---------------------------------------------------------------- Post (Slack)
   const poster = slackPoster(fetchImpl);
@@ -355,5 +361,5 @@ export function registerOpenPrs(bb: BbPluginApi, engine: Engine, settings: () =>
     await remember(login, section, prs);
     return null;
   };
-  return { readWait, readPathways, post, copied, reviewers };
+  return { readWait, readPathways, readFeedback, post, copied, reviewers };
 }

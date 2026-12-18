@@ -38,6 +38,7 @@ import type { WaitView } from "./watchers.ts";
 import { canMarkOwnerBlocker, decodeStatus, type LeadStatus, normalizeStatus, sameWait, type StatusParams, STATUS_STALE_MS, statusLine } from "./status.ts";
 import { addressTask, assignTasks, linkCardPrs, linkDeliverablePrs, linkPr, prKey as prUrlKey, resolveTaskRef, taskRow, TaskError, waitTask, type TaskRow as WorkTaskRow } from "./tasks.ts";
 import { type Gathered, gatherForTick, prHolderProject, prStateKey, prStates, type PrState, readBoard, settleColumns, shippedLog } from "./work-board.ts";
+import { FEEDBACK_SOURCE, parseRecord as parseFeedbackRecord, type FbNotice, type FbRecord, type FeedbackTarget } from "./pr-feedback.ts";
 import { COLUMN_LABEL, type BoardColumn, type OwnerActionWrite, type WorkBoard } from "../contract.ts";
 import { confirmDrop, fileItem, type FileKind, markStaleFlagged, mergeTask, restoreTask, staleNotice, staleTasks, type StaleTask, type TidyAction, tidyList, TidyRefusal } from "./board-tidy.ts";
 import { backfillEvents, buildHistory, buildSummary, logEvent, logSince, SUMMARY_DONE_MS, type DecisionLite, type EventIn, type EventRow, type HistoryInput, type ProjectHistory, type ProjectSummary, type SummaryInput } from "./history.ts";
@@ -6745,6 +6746,109 @@ export class Engine {
       this.ports.changed();
       return true;
     });
+  }
+
+  // ---------------------------------------------------------------- PR feedback (opt-in: prFeedback)
+
+  /**
+   * The pull requests the Orchestrator already tracks (open PR waits, the board's holders and the task owners), each
+   * with its project, the owning project's lead and the live thread that claims it. A wait's project takes precedence
+   * over a board or task association, because it is the one a person recorded; the thread that owns the pull request
+   * (board holder first, then a task owner, then a wait's thread owner) is the one its feedback goes to.
+   */
+  feedbackTargets(): FeedbackTarget[] {
+    type Claim = { address: string; status: string; rank: number };
+    const found = new Map<string, { url: string; projects: string[]; claims: Claim[] }>();
+    const add = (raw: string | null, project: string | null) => {
+      const url = raw ? prUrlKey(raw) : "";
+      if (!PR_URL_RE.test(url) || !project) return;
+      const key = prStateKey(url);
+      const had = found.get(key);
+      if (!had) {
+        found.set(key, { url, projects: [project], claims: [] });
+        return;
+      }
+      if (!had.projects.includes(project)) had.projects.push(project);
+    };
+    const claim = (raw: string | null, address: string | null, status: string | null, rank: number) => {
+      const url = raw ? prUrlKey(raw) : "";
+      if (!address || !PR_URL_RE.test(url)) return;
+      const had = found.get(prStateKey(url));
+      if (!had || had.claims.some((c) => c.address === address)) return;
+      had.claims.push({ address, status: status ?? "", rank });
+    };
+    const waits = this.db.prepare(`SELECT w.pr_url AS url, a.project, a.address, a.role, a.status FROM waits w JOIN agents a ON a.address = w.owner AND a.retired_at IS NULL WHERE w.closed_at IS NULL ORDER BY w.rowid`).all() as { url: string; project: string | null; address: string; role: string; status: string }[];
+    for (const w of waits) add(w.url, w.project);
+    const board = this.db.prepare(`SELECT p.url AS url, a.project, a.address, a.status FROM prs p JOIN agents a ON a.thread_id = p.thread_id WHERE p.state IN ('open','draft') AND a.retired_at IS NULL ORDER BY p.seen_at DESC, p.rowid`).all() as { url: string; project: string | null; address: string; status: string }[];
+    for (const r of board) {
+      add(r.url, r.project);
+      claim(r.url, r.address, r.status, 0);
+    }
+    const links = this.db.prepare(`SELECT l.url, l.project, o.by AS address, a.status FROM task_prs l JOIN tasks t ON t.id = l.task LEFT JOIN task_pr_owners o ON o.task = l.task AND o.url = l.url LEFT JOIN agents a ON a.address = o.by AND a.retired_at IS NULL WHERE t.state <> 'dropped' ORDER BY l.first_at, l.rowid`).all() as { url: string; project: string; address: string | null; status: string | null }[];
+    for (const l of links) {
+      add(l.url, l.project);
+      claim(l.url, l.address, l.status, 1);
+    }
+    for (const w of waits) if (w.role === "thread") claim(w.url, w.address, w.status, 2);
+    const current = prStates(this.db, new Map(), [...found.values()].map((r) => r.url));
+    const out: FeedbackTarget[] = [];
+    for (const [key, t] of found) {
+      const state = current.get(key)?.state;
+      if (state === "closed" || state === "merged") continue;
+      const [project, ...others] = t.projects;
+      const lead = this.agentByAddress(`lead:${project}`);
+      // only a live thread (an agent that still exists and is not retired) owns work on the pull request
+      const owners = t.claims
+        .filter((c) => this.agentByAddress(c.address)?.role === "thread")
+        .sort((a, b) => a.rank - b.rank);
+      const worker = owners[0]?.address ?? null;
+      if (!worker && !lead) continue;
+      out.push({ url: t.url, project: project!, lead: lead?.address ?? null, worker, active: owners.some((c) => c.status === "active"), others });
+    }
+    return out;
+  }
+
+  /** One pull request's kept feedback facts (core/pr-feedback.ts), or null when it was never read. */
+  prFeedbackRecord(url: string): FbRecord | null {
+    const r = this.db.prepare(`SELECT json FROM pr_feedback WHERE url = ?`).get(prKey(url)) as { json: string } | undefined;
+    return parseFeedbackRecord(r?.json);
+  }
+
+  /**
+   * Keeps this pass's facts and enqueues the reports it earned, in one transaction: either all of them are durable or
+   * none is, so a crash can neither lose an event nor report it twice. Each item is keyed by the events' own identities,
+   * so a second pull of the same reading (or a restart) finds the item already there and says nothing. A null record
+   * clears that pull request's facts (a closed pull request, or the setting turned off).
+   */
+  prFeedbackApply(records: readonly { url: string; record: FbRecord | null }[], notices: readonly FbNotice[]): Item[] {
+    return tx(this.db, () => {
+      for (const r of records) {
+        const key = prKey(r.url);
+        if (r.record === null) this.db.prepare(`DELETE FROM pr_feedback WHERE url = ?`).run(key);
+        else this.db.prepare(`INSERT INTO pr_feedback (url, json, updated_at) VALUES (?, ?, ?) ON CONFLICT(url) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at`).run(key, JSON.stringify(r.record), r.record.updatedAt);
+      }
+      for (const n of notices) this.put({ recipient: n.recipient, sender: `external:${FEEDBACK_SOURCE}`, kind: "notice", ref: n.ref, body: n.body, key: n.key, needsAck: false, policy: { severity: n.severity } });
+      if (notices.length > 0) this.ports.changed();
+      return notices.map((n) => this.itemByKey(`external:${FEEDBACK_SOURCE}`, n.key)).filter((it): it is Item => it !== null);
+    });
+  }
+
+  /** One pull request's facts and report, in one transaction. A null record clears that pull request's facts. */
+  prFeedbackCommit(url: string, record: FbRecord | null, notice: FbNotice | null): Item | null {
+    return this.prFeedbackApply([{ url, record }], notice === null ? [] : [notice])[0] ?? null;
+  }
+
+  /** Forgets every kept feedback fact (the setting is off: no state survives it). Reports already enqueued stay mail. */
+  prFeedbackClear(): number {
+    const r = this.db.prepare(`DELETE FROM pr_feedback`).run() as { changes?: number | bigint };
+    const n = Number(r.changes ?? 0);
+    if (n > 0) this.ports.changed();
+    return n;
+  }
+
+  private itemByKey(sender: string, key: string): Item | null {
+    const r = this.db.prepare(`SELECT * FROM items WHERE sender = ? AND send_key = ?`).get(sender, key) as ItemRow | undefined;
+    return r ? toItem(r) : null;
   }
 
   /**
