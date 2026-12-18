@@ -9,8 +9,11 @@ import {
   PR_INBOX_TIMEZONE_DEFAULT,
   PR_INBOX_UNSEEN_MS,
   absent,
+  applySeen,
+  awaiting,
   confirmAbsent,
   dueForHandoff,
+  inboxConfigProblems,
   entryKey,
   fence,
   foldPage,
@@ -25,12 +28,16 @@ import {
   prInboxArgs,
   prUrl,
   routeOf,
+  seenMark,
+  stateOf,
   timezoneOk,
   unseen,
   type Entry,
   type Entries,
+  type InboxConfig,
   type InboxPage,
   type InboxPr,
+  type SeenHead,
 } from "../core/pr-inbox.ts";
 
 const H1 = "a".repeat(40);
@@ -46,8 +53,9 @@ function page(prs: InboxPr[], over: Partial<InboxPage> = {}): InboxPage {
 }
 function entry(n: number, over: Partial<Entry> = {}): Entry {
   const key = entryKey("acme/app", n);
-  return { key, repo: "acme/app", number: n, url: prUrl("acme/app", n), head: H1, title: "Add a tenant filter", author: "someone", firstSeenAt: NOW, lastSeenAt: NOW, handoff: null, ...over };
+  return { key, repo: "acme/app", number: n, url: prUrl("acme/app", n), head: H1, title: "Add a tenant filter", author: "someone", firstSeenAt: NOW, lastSeenAt: NOW, handoff: null, seen: null, ...over };
 }
+const seenHead = (over: Partial<SeenHead> = {}): SeenHead => ({ repo: "acme/app", number: 7, head: H1, at: NOW - 5 * 60_000, source: "review record rr-1", ...over });
 const search = (nodes: unknown[], info: unknown = { hasNextPage: false, endCursor: null }) => JSON.stringify({ data: { requested: { nodes, pageInfo: info } } });
 const node = (n: number, over: Record<string, unknown> = {}) => ({ number: n, title: `t${n}`, updatedAt: new Date(NOW).toISOString(), headRefOid: H1, author: { login: "someone", __typename: "User" }, reviews: { nodes: [] }, ...over });
 
@@ -72,11 +80,18 @@ test("repositories are owner/name, at most ten, deduplicated case-insensitively;
   assert.deepEqual(r.repos, ["acme/app", "acme/api"]);
   assert.deepEqual(r.problems, ['"bad" is not owner/name']);
   assert.ok(parseRepos(Array.from({ length: 11 }, (_, i) => `o${i}/r`).join(",")).problems.includes("at most 10 repositories"));
-  assert.deepEqual(routeOf(""), { route: "cos", problem: null });
+  assert.deepEqual(routeOf(""), { route: "", problem: null }, "no route chosen: no recipient is guessed");
   assert.deepEqual(routeOf(" lead:hatz "), { route: "lead:hatz", problem: null });
+  assert.deepEqual(routeOf("cos"), { route: "cos", problem: null }, "the CoS is a route only when the owner names it");
   assert.equal(routeOf("thread:hatz:7").problem, null);
   assert.ok(routeOf("lead:hatz\nthread:x:1").problem !== null, "a line break is not part of an address");
   assert.ok(routeOf("nobody in particular").problem !== null);
+});
+
+test("no route is not a reason to stop reading: the requests wait, and the status says why", () => {
+  const cfg: InboxConfig = { enabled: true, minutes: 15, hours: "8-19", timezone: "UTC", repos: ["acme/app"], owner: "owner", hostId: "", route: "", graceMs: 30 * 60_000 };
+  assert.deepEqual(inboxConfigProblems(cfg), [], "a pass still runs and keeps the requests, so nothing is a blocker");
+  assert.deepEqual(inboxConfigProblems({ ...cfg, repos: [] }), ["GitHub repositories to watch are not set"], "only what makes the read impossible blocks it");
 });
 
 test("every gh argument list is a read: a GET or a GraphQL query, never a POST, a mutation or a write field", () => {
@@ -188,12 +203,56 @@ test("unseen means still in the inbox at its head with no review of the owner's;
   assert.equal(unseen({}, NOW).all.length, 0);
 });
 
+test("a request that was handed on, or that another route already reviewed at this head, is awaiting a review: no longer unseen, still in the inbox", () => {
+  const handed = entry(7, { handoff: { at: NOW - 60_000, key: handoffKey("acme/app", 7, H1), to: "lead:hatz" } });
+  const seen = entry(8, { seen: { at: NOW - 60_000, source: "review record rr-1" } });
+  const entries: Entries = { [entryKey("acme/app", 7)]: handed, [entryKey("acme/app", 8)]: seen, [entryKey("acme/app", 9)]: entry(9, { firstSeenAt: NOW - PR_INBOX_UNSEEN_MS }) };
+  assert.deepEqual(unseen(entries, NOW).all.map((x) => x.number), [9], "unavailable-route and inside-grace backlog only");
+  assert.deepEqual(unseen(entries, NOW).over4h.map((x) => x.number), [9]);
+  assert.deepEqual(awaiting(entries, NOW).map((x) => x.number), [7, 8], "kept: a review, a removal or a close still clears them");
+  assert.deepEqual([stateOf(handed), stateOf(seen), stateOf(entries[entryKey("acme/app", 9)]!)], ["awaiting", "awaiting", "unseen"]);
+  // A handed-off or seen request still clears on GitHub's own evidence, and only then leaves the inbox.
+  const gone = confirmAbsent(confirmAbsent(entries, entryKey("acme/app", 7), { kind: "gone", why: "merged" }, NOW), entryKey("acme/app", 8), { kind: "gone", why: "request removed" }, NOW);
+  assert.deepEqual(Object.keys(gone), [entryKey("acme/app", 9)], "a seen or handed-off entry is still available to clear");
+  assert.deepEqual(unseen(gone, NOW).all.map((x) => x.number), [9]);
+  assert.deepEqual(awaiting(gone, NOW), []);
+});
+
+test("another route's review of the exact head is seen evidence: the same repository, the same number and the same 40-hex head, nothing else", () => {
+  assert.deepEqual(seenMark(entry(7), [seenHead()]), { at: NOW - 5 * 60_000, source: "review record rr-1" });
+  assert.deepEqual(seenMark(entry(7, { repo: "Acme/App" }), [seenHead()]), { at: NOW - 5 * 60_000, source: "review record rr-1" }, "a repository is the same one whatever its case");
+  assert.equal(seenMark(entry(7), [seenHead({ head: "not-a-sha" })]), null, "an unknown head is not evidence");
+  assert.equal(seenMark(entry(7), [seenHead({ head: H2 })]), null, "a review of an older (or newer) head does not cover this one");
+  assert.equal(seenMark(entry(7, { head: H2 }), [seenHead()]), null, "a renewed request is not suppressed by the earlier head");
+  assert.equal(seenMark(entry(8), [seenHead()]), null, "a different pull request number is a different request");
+  assert.equal(seenMark(entry(7, { repo: "acme/api", key: entryKey("acme/api", 7) }), [seenHead()]), null, "the same number in another repository is another request");
+  assert.equal(seenMark(entry(7), []), null, "no records: nothing seen");
+});
+
+test("the seen mark is durable and idempotent: an entry keeps the first mark, a new head starts unmarked, and a record that goes away re-opens nothing", () => {
+  const first = applySeen({ [entryKey("acme/app", 7)]: entry(7) }, [seenHead(), seenHead({ number: 99 })]);
+  assert.equal(first[entryKey("acme/app", 7)]?.seen?.source, "review record rr-1");
+  assert.equal(first[entryKey("acme/app", 7)]?.firstSeenAt, NOW, "marking seen does not move the age anchor");
+  const again = applySeen(first, [seenHead({ at: NOW + 60_000, source: "review record rr-2" })]);
+  assert.equal(again, first, "nothing changes when the entry is already marked");
+  const unmarked = { [entryKey("acme/app", 7)]: entry(7) };
+  assert.equal(applySeen(unmarked, []), unmarked, "no records: the same object comes back");
+  const renewed = foldPage(first, page([pr(7, { head: H2 })]), NOW + 60_000);
+  assert.equal(renewed[entryKey("acme/app", 7)]?.seen, null, "a new head is a new request: the old head's mark does not carry");
+  assert.equal(applySeen(renewed, [seenHead({ head: H2 })])[entryKey("acme/app", 7)]?.seen?.source, "review record rr-1", "and the new head is marked on its own evidence");
+  const marked = applySeen({ [entryKey("acme/app", 7)]: entry(7) }, [seenHead()]);
+  assert.equal(applySeen(marked, []), marked, "a record that disappears later never re-opens a request that was seen");
+});
+
 test("after the grace period an unseen request is due for one handoff at its head; a handed one is not due again, a new head is", () => {
   const e: Entries = { [entryKey("acme/app", 7)]: entry(7), [entryKey("acme/app", 8)]: entry(8, { firstSeenAt: NOW - 31 * 60_000 }), [entryKey("acme/app", 9)]: entry(9, { firstSeenAt: NOW - 60 * 60_000, handoff: { at: NOW - 10_000, key: "k", to: "cos" } }) };
   assert.deepEqual(dueForHandoff(e, NOW, 30 * 60_000).map((x) => x.number), [8], "seven was seen 0 minutes ago: inside the grace; nine was handed at this head");
   assert.deepEqual(dueForHandoff(e, NOW + 31 * 60_000, 30 * 60_000).map((x) => x.number), [8, 7], "oldest first");
   assert.deepEqual(dueForHandoff({ ...e, [entryKey("acme/app", 9)]: entry(9, { firstSeenAt: NOW - 60 * 60_000, head: H2, handoff: null }) }, NOW, 30 * 60_000).map((x) => x.number), [9, 8]);
   assert.deepEqual(dueForHandoff(e, NOW, 0).map((x) => x.number), [8, 7], "a zero grace hands on at once, oldest first, the handed one never twice");
+  // A request another route already reviewed at this exact head is never due, even with no grace at all.
+  const seenOne = { ...e, [entryKey("acme/app", 10)]: entry(10, { firstSeenAt: NOW - 60 * 60_000, seen: { at: NOW - 30_000, source: "review record rr-1" } }) };
+  assert.deepEqual(dueForHandoff(seenOne, NOW, 0).map((x) => x.number), [8, 7]);
 });
 
 test("a handoff line keeps its trusted first line intact and fences GitHub's title and author: no header, delimiter or line break survives", () => {

@@ -1,7 +1,8 @@
 // The review request inbox's durable state: one JSON row and a pass lease that outlives a plugin generation, so a
 // reload mid-pass can't start a second pass beside the first. What it keeps is one entry per request (repository, pull
-// request and head), when the inbox first saw it, and the handoff that reached the route at that head. That record is
-// what makes a restart, a repeat pass and the unseen count safe to reason about.
+// request and head), when the inbox first saw it, the handoff that reached the route at that head, and the mark an
+// exact-head review record from another route left. That record is what makes a restart, a repeat pass, the unseen
+// count and the cross-route dedup safe to reason about.
 //
 // An earlier generation of this row held review attempts and write intents. It is replaced on first read: nothing of it
 // is carried over, so no old queued state can act on an upgrade.
@@ -25,6 +26,8 @@ export const entrySchema = z.object({
   firstSeenAt: z.number(),
   lastSeenAt: z.number(),
   handoff: z.object({ at: z.number(), key: z.string().max(200), to: z.string().max(200) }).nullable(),
+  /** An exact-head review another route recorded for this request. Rows written before it existed read as null. */
+  seen: z.object({ at: z.number(), source: z.string().max(200) }).nullable().default(null),
 });
 export type Entry = z.infer<typeof entrySchema>;
 

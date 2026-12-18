@@ -168,6 +168,7 @@ export function registerMultiplayer(
           url: p.url,
           name: prName(p.url),
           class: p.class,
+          head: p.head ?? null,
           title: rd?.title ?? null,
           review: url ? { url, state: rd?.state ?? null, verdict: rd ? (VERDICT[rd.state] ?? rd.state) : null, commit: rd?.commit || null, submittedAt: rd?.submittedAt ?? null, findings: rd?.findings ?? null } : null,
         };

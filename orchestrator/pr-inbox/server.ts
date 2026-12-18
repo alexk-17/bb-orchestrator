@@ -1,11 +1,12 @@
 // The review request inbox's server side: the settings a pass runs on, the machine whose gh login reads GitHub, the
-// route a handoff goes to, the status an agent or the page can read, and the minute-by-minute service that lets the
-// runner decide whether it is due.
+// route a handoff goes to, the review records another route already wrote, the status an agent or the page can read,
+// and the minute-by-minute service that lets the runner decide whether it is due.
 //
 // Default off: with `prInboxEnabled` off there is no read and no handoff. On, a pass reads GitHub through the host's
-// three fixed reads and nothing else; a request still unseen after the grace period is handed to an existing agent
-// (the route set in settings, or the CoS). No thread is ever started for it: a handoff is a line of mail to an agent
-// that already exists, and when the route has no live agent the request waits and counts as unseen.
+// three fixed reads and nothing else, and reads the leads' Multiplayer review records for an exact-head mark; a request
+// still unseen after the grace period is handed to the existing agent the owner configured. No recipient is guessed:
+// with no route set, or no live agent holding it, the request stays in the inbox and counts as unseen. No thread is ever
+// started for it: a handoff is a line of mail to an agent that already exists.
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Db } from "../core/db.ts";
 import type { Engine } from "../core/engine.ts";
@@ -18,7 +19,9 @@ import {
   ownerLogin,
   parseRepos,
   routeOf,
+  stateOf,
   type InboxConfig,
+  type SeenHead,
 } from "../core/pr-inbox.ts";
 import { orchHostContract } from "../host-contract.ts";
 import { prInboxContract, type PrInboxStatus } from "./contract.ts";
@@ -72,7 +75,15 @@ export function configOf(s: PrInboxSettings): InboxConfigOf {
 }
 
 /** Everything that keeps a pass from running: an empty list means set up. */
-export const configProblems = (c: InboxConfigOf): string[] => [...inboxConfigProblems(c), ...c.repoProblems, ...(c.routeProblem ? [c.routeProblem] : [])];
+export const configProblems = (c: InboxConfigOf): string[] => [...inboxConfigProblems(c), ...c.repoProblems];
+
+/**
+ * Why handoffs cannot go anywhere, or null when they can. No route set is not a pass-stopper: the requests are still
+ * found, counted and cleared, they simply wait for a recipient the owner names. The inbox never falls back to an agent
+ * the owner did not choose.
+ */
+export const routeProblem = (c: InboxConfigOf): string | null =>
+  c.routeProblem ?? (c.route === "" ? "no handoff route is set: each request waits in the inbox" : null);
 
 export interface PrInboxDeps {
   db: Db;
@@ -80,6 +91,11 @@ export interface PrInboxDeps {
   settings: () => PrInboxSettings;
   /** The engine whose existing agents receive the handoffs. */
   engine: Pick<Engine, "noticeTo" | "liveAt">;
+  /**
+   * The exact-head reviews other routes recorded (a lead's Multiplayer review record). Required: the inbox must be able
+   * to see that a request was already handled before it hands the same request on again.
+   */
+  seen: () => SeenHead[];
   now?: () => number;
   timers?: { set: (f: () => void, ms: number) => unknown; clear: (t: unknown) => void };
 }
@@ -129,9 +145,10 @@ export function registerPrInbox(bb: BbPluginApi, deps: PrInboxDeps) {
     // delivery and must belong to a live agent; nothing is ever started for it.
     handoff: async (e, line, key) => {
       const cfg = configOf(deps.settings());
-      if (!cfg.enabled) return false;
+      if (!cfg.enabled || cfg.route === "") return false;
       return deps.engine.noticeTo(cfg.route, line, key, e.url);
     },
+    seen: () => deps.seen(),
     changed: () => bb.realtime.publish(CHANNEL, {}),
     log: (m) => bb.log.info(m),
   });
@@ -142,15 +159,15 @@ export function registerPrInbox(bb: BbPluginApi, deps: PrInboxDeps) {
     const cfg = configOf(deps.settings());
     if (!cfg.enabled) return false;
     const needs = configProblems(cfg);
-    if (needs.length > 0) {
-      const note = `not set up: ${needs.join("; ")}`;
-      if (note !== loggedNeeds) {
-        loggedNeeds = note;
-        bb.log.info(`pr-inbox: ${note}`);
-      }
-      return false;
+    // What keeps the read from running, and separately what keeps handoffs from going anywhere: said once each, never
+    // guessed around. No route is not a blocker (the requests are still kept and counted), but it is always said.
+    const noRoute = routeProblem(cfg);
+    const note = [needs.length > 0 ? `not set up: ${needs.join("; ")}` : "", noRoute === null ? "" : `no handoff route: ${noRoute}`].filter((l) => l !== "").join("; ");
+    if (note !== loggedNeeds) {
+      loggedNeeds = note;
+      if (note !== "") bb.log.info(`pr-inbox: ${note}`);
     }
-    loggedNeeds = null;
+    if (needs.length > 0) return false;
     const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(PASS_DEADLINE_MS)]);
     busy = runner
       .run(signal)
@@ -171,13 +188,26 @@ export function registerPrInbox(bb: BbPluginApi, deps: PrInboxDeps) {
       lastRunAt: store.get().lastRunAt,
       graceMinutes: cfg.graceMs / 60_000,
       route: { to: cfg.route, available: cfg.route === "" ? false : deps.engine.liveAt(cfg.route) !== null },
+      routeProblem: routeProblem(cfg),
       unseen: st.unseen,
       unseenOver4h: st.unseenOver4h,
+      awaitingReview: st.awaiting,
       oldestFirstSeenAt: st.oldestFirstSeenAt,
       reads: st.reads,
+      entriesTotal: st.entriesTotal,
       // No title or author: the status says where a request is and how old it is; the handoff line carries
       // GitHub's text, fenced.
-      entries: st.entries.map((e) => ({ repo: e.repo, number: e.number, head: e.head, url: e.url, firstSeenAt: e.firstSeenAt, handedOffAt: e.handoff?.at ?? null })),
+      entries: st.entries.map((e) => ({
+        repo: e.repo,
+        number: e.number,
+        head: e.head,
+        url: e.url,
+        firstSeenAt: e.firstSeenAt,
+        state: stateOf(e),
+        handedOffAt: e.handoff?.at ?? null,
+        seenAt: e.seen?.at ?? null,
+        seenVia: e.seen?.source ?? null,
+      })),
       busy: busy !== null,
     };
   };

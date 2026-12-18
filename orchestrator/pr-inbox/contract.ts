@@ -18,16 +18,26 @@ export const prInboxStatusSchema = z.object({
   lastRunAt: z.number(),
   /** How long a request waits before it is handed to the route, in minutes. */
   graceMinutes: z.number(),
-  /** The agent address handoffs go to, and whether a live agent holds it now. */
+  /** The agent address handoffs go to (empty: none chosen, so nothing is handed on), and whether a live agent holds it. */
   route: z.object({ to: z.string(), available: z.boolean() }),
-  /** Requests still in the inbox: seen on a pass, not yet reviewed, removed or closed. */
+  /** Why handoffs cannot go anywhere (no route set, or not an agent address), or null. */
+  routeProblem: z.string().max(300).nullable(),
+  /** Requests nobody has picked up: in the inbox at their head, with no handoff that reached a route and no other route's exact-head review. */
   unseen: z.number().int().nonnegative(),
   /** Of those, the ones first seen four hours ago or earlier. */
   unseenOver4h: z.number().int().nonnegative(),
+  /** Requests picked up (handed to the route, or already reviewed another way at this head) and waiting for a review, a removal or a close. */
+  awaitingReview: z.number().int().nonnegative(),
   oldestFirstSeenAt: z.number().nullable(),
   /** How each repository's last search went. */
   reads: z.record(z.string(), repoRead),
-  /** The unseen requests: where they are and how old. No title or author (GitHub's text stays out of the status). */
+  /** How many requests the inbox holds (unseen and awaiting): the counts above always cover all of them. */
+  entriesTotal: z.number().int().nonnegative(),
+  /**
+   * The oldest requests in the inbox, unseen ones first in age order: where each one is, how old, and whether it is
+   * unseen or awaiting a review. Bounded (the counts and `entriesTotal` are exact). No title or author (GitHub's text
+   * stays out of the status).
+   */
   entries: z.array(
     z.object({
       repo: z.string().regex(REPO_RE),
@@ -35,7 +45,11 @@ export const prInboxStatusSchema = z.object({
       head: z.string().regex(SHA_RE),
       url: z.string(),
       firstSeenAt: z.number(),
+      state: z.enum(["unseen", "awaiting"]),
       handedOffAt: z.number().nullable(),
+      /** When another route's review record was seen at this exact head, and which record said so. */
+      seenAt: z.number().nullable(),
+      seenVia: z.string().max(200).nullable(),
     }),
   ),
   busy: z.boolean(),

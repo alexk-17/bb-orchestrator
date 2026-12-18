@@ -1,11 +1,12 @@
 // The review request inbox's pass against a real store and fixed reads: what makes an entry, what clears one (only
-// GitHub's own answer), what hands one on (an existing agent, once per head), what the status counts, and how a
-// failed, partial or paged read keeps what it cannot prove. Fixture data only; nothing here reaches GitHub.
+// GitHub's own answer), what another route's exact-head record suppresses, what hands one on (an existing agent, once
+// per head), what the status counts, and how a failed, partial or paged read keeps what it cannot prove. Fixture data
+// only; nothing here reaches GitHub or a live review record.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { migrate } from "../core/db.ts";
-import { PR_INBOX_UNSEEN_MS, type Entry, type InboxConfig, type InboxPage, type InboxPr } from "../core/pr-inbox.ts";
+import { PR_INBOX_STATUS_ENTRIES_MAX, PR_INBOX_UNSEEN_MS, type Entry, type InboxConfig, type InboxPage, type InboxPr, type SeenHead } from "../core/pr-inbox.ts";
 import { PrInboxRunner, type PrInboxPorts } from "../pr-inbox/runner.ts";
 import { PrInboxStore } from "../pr-inbox/store.ts";
 
@@ -34,6 +35,8 @@ function rig(over: Partial<InboxConfig> = {}) {
   const logs: string[] = [];
   let routeLive = true;
   let identity = "owner";
+  let seenRecords: SeenHead[] = [];
+  let seenFails = false;
   const failing: Record<string, string> = {};
   const ports: PrInboxPorts = {
     now: () => now,
@@ -65,6 +68,10 @@ function rig(over: Partial<InboxConfig> = {}) {
       handed.push({ line, key });
       return true;
     },
+    seen: () => {
+      if (seenFails) throw new Error("the review records could not be read");
+      return seenRecords;
+    },
     changed: () => {},
     log: (m) => logs.push(m),
   };
@@ -77,6 +84,8 @@ function rig(over: Partial<InboxConfig> = {}) {
     setRouteLive: (v: boolean) => void (routeLive = v),
     fail: (repo: string, why: string) => void (failing[repo] = why),
     setIdentity: (v: string) => void (identity = v),
+    setSeen: (records: SeenHead[]) => void (seenRecords = records),
+    setSeenFails: (v: boolean) => void (seenFails = v),
     restart: () => new PrInboxRunner(new PrInboxStore(db), ports),
     now: () => now,
   };
@@ -102,7 +111,7 @@ test("a request found in the search becomes an entry at its head; inside its gra
   assert.equal(r.runner.status(T0).unseen, 1);
   assert.equal(r.runner.status(T0).unseenOver4h, 0);
   assert.equal(r.store.get().lastRunAt, T0);
-  assert.match(r.logs.at(-1)!, /1 unseen, 0 unseen for 4 h or more, 0 to hand off/);
+  assert.match(r.logs.at(-1)!, /1 unseen, 0 awaiting a review, 0 unseen for 4 h or more, 0 to hand off/);
   assert.ok(!r.logs.some((l) => l.includes("title 7") || l.includes("someone")), "no title or author in the log");
 });
 
@@ -137,7 +146,9 @@ test("past the grace a request is handed to the route once per head: not on a re
   assert.equal(r.handed.length, 1, "aged exactly the grace: handed on");
   assert.match(r.handed[0]!.line.split("\n")[0]!, /^\[pr-inbox\] review requested · acme\/app#7 at a{12} · https:\/\/github\.com\/acme\/app\/pull\/7$/);
   assert.equal(r.handed[0]!.key, `pr-inbox:handoff:acme/app#7:${H1}`);
-  assert.equal(r.runner.status(T0 + 30 * MIN).unseen, 1, "a handoff does not make the request seen");
+  assert.equal(r.runner.status(T0 + 30 * MIN).unseen, 0, "a request that reached the route is no longer unseen");
+  assert.equal(r.runner.status(T0 + 30 * MIN).awaiting, 1, "it is awaiting a review, still in the inbox");
+  assert.equal(r.runner.status(T0 + 30 * MIN).entries[0]?.handoff?.to, "cos");
   r.advance(15 * MIN);
   await r.runner.run(new AbortController().signal);
   await r.restart().run(new AbortController().signal);
@@ -326,7 +337,9 @@ test("a repository removed from the settings is no longer watched: its entries g
 });
 
 test("the status counts a request after four hours by its first-seen age, and keeps counting it across a restart until the owner acts", async () => {
-  const r = rig();
+  // The route has no live agent, so this is the backlog the count is for: nothing picked the request up.
+  const r = rig({ route: "lead:hatz" });
+  r.setRouteLive(false);
   r.setPages("acme/app", page("acme/app", [pr(7)]));
   await r.runner.run(new AbortController().signal);
   r.advance(PR_INBOX_UNSEEN_MS - MIN);
@@ -336,6 +349,7 @@ test("the status counts a request after four hours by its first-seen age, and ke
   await r.runner.run(new AbortController().signal);
   assert.equal(r.runner.status(T0 + PR_INBOX_UNSEEN_MS).unseenOver4h, 1, "four hours exactly: counted");
   assert.equal(r.runner.status(T0 + PR_INBOX_UNSEEN_MS).oldestFirstSeenAt, T0);
+  assert.equal(r.runner.status(T0 + PR_INBOX_UNSEEN_MS).awaiting, 0, "never handed off: not awaiting");
   const fresh = r.restart();
   assert.equal(fresh.status(T0 + PR_INBOX_UNSEEN_MS).unseenOver4h, 1, "the count survives a restart");
   r.advance(3_600_000);
@@ -346,6 +360,137 @@ test("the status counts a request after four hours by its first-seen age, and ke
   await r.restart().run(new AbortController().signal);
   assert.equal(r.store.get().entries[key("acme/app", 7)], undefined, "the owner's review at the head clears it");
   assert.equal(r.runner.status(T0 + PR_INBOX_UNSEEN_MS + 3_600_000).unseenOver4h, 0);
+});
+
+test("another route's exact-head review record suppresses the handoff before any GitHub review exists", async () => {
+  const r = rig({ route: "lead:hatz" });
+  r.setSeen([{ repo: "acme/app", number: 7, head: H1, at: T0 - 5 * MIN, source: "review record rr-1" }]);
+  r.setPages("acme/app", page("acme/app", [pr(7)]));
+  await r.runner.run(new AbortController().signal);
+  r.advance(30 * MIN);
+  await r.runner.run(new AbortController().signal);
+  assert.equal(r.handed.length, 0, "the request was already seen another way: nothing is handed on");
+  const e = r.store.get().entries[key("acme/app", 7)];
+  assert.deepEqual(e?.seen, { at: T0 - 5 * MIN, source: "review record rr-1" }, "the evidence is kept on the entry");
+  assert.equal(e?.handoff, null);
+  const st = r.runner.status(T0 + 30 * MIN);
+  assert.equal(st.unseen, 0);
+  assert.equal(st.awaiting, 1, "awaiting a GitHub review, not unseen");
+  assert.equal(st.entries[0]?.seen?.source, "review record rr-1");
+  // Across a restart the mark holds and nothing is handed on, with no record read even needed to agree.
+  r.setSeen([]);
+  r.advance(15 * MIN);
+  await r.restart().run(new AbortController().signal);
+  assert.equal(r.handed.length, 0, "the mark is durable: a restart hands nothing on");
+  assert.equal(r.store.get().entries[key("acme/app", 7)]?.seen?.source, "review record rr-1", "a mark once seen is kept");
+});
+
+test("only the exact head suppresses: a record with the pull request's link alone, or an older head, leaves the handoff due", async () => {
+  const r = rig({ route: "lead:hatz" });
+  // A record that names the PR but no head, and one for an earlier commit: neither is evidence about this head.
+  r.setSeen([
+    { repo: "acme/app", number: 7, head: H2, at: T0 - 5 * MIN, source: "review record rr-old" },
+    { repo: "acme/app", number: 8, head: H1, at: T0 - 5 * MIN, source: "review record rr-other" },
+  ]);
+  r.setPages("acme/app", page("acme/app", [pr(7), pr(9)]));
+  await r.runner.run(new AbortController().signal);
+  r.advance(30 * MIN);
+  await r.runner.run(new AbortController().signal);
+  assert.deepEqual(r.handed.map((h) => h.key), [`pr-inbox:handoff:acme/app#7:${H1}`, `pr-inbox:handoff:acme/app#9:${H1}`], "both requests were handed on: an older head and a bare link suppress nothing");
+  assert.deepEqual(r.store.get().entries[key("acme/app", 7)]?.seen, null);
+  // The renewed head at 7 is a new request: the older head's record still covers nothing.
+  r.setPages("acme/app", page("acme/app", [pr(7, { head: H2 }), pr(9)]));
+  r.advance(45 * MIN);
+  await r.runner.run(new AbortController().signal);
+  assert.deepEqual(r.store.get().entries[key("acme/app", 7)]?.seen, { at: T0 - 5 * MIN, source: "review record rr-old" });
+  assert.equal(r.handed.length, 2, "the record for H2 now covers the renewed request at H2");
+});
+
+test("the same pull request number in two repositories is two requests: a record for one never suppresses the other", async () => {
+  const r = rig({ repos: ["acme/app", "acme/api"], route: "lead:hatz" });
+  r.setSeen([{ repo: "acme/app", number: 7, head: H1, at: T0 - 5 * MIN, source: "review record rr-1" }]);
+  r.setPages("acme/app", page("acme/app", [pr(7)]));
+  r.setPages("acme/api", page("acme/api", [pr(7, { repo: "acme/api" })]));
+  await r.runner.run(new AbortController().signal);
+  r.advance(30 * MIN);
+  await r.runner.run(new AbortController().signal);
+  assert.deepEqual(r.handed.map((h) => h.key), [`pr-inbox:handoff:acme/api#7:${H1}`], "only acme/api's request is handed on");
+  assert.equal(r.store.get().entries[key("acme/app", 7)]?.seen?.source, "review record rr-1");
+  assert.equal(r.store.get().entries[key("acme/api", 7)]?.seen, null);
+  assert.equal(r.runner.status(T0 + 30 * MIN).awaiting, 2, "one seen another way, one handed on");
+  assert.equal(r.runner.status(T0 + 30 * MIN).unseen, 0);
+});
+
+test("no route set: nothing is handed on, the request stays unseen and due, and the log says why", async () => {
+  const r = rig({ route: "" });
+  r.setPages("acme/app", page("acme/app", [pr(7)]));
+  await r.runner.run(new AbortController().signal);
+  r.advance(45 * MIN);
+  await r.runner.run(new AbortController().signal);
+  assert.equal(r.handed.length, 0);
+  assert.equal(r.store.get().entries[key("acme/app", 7)]?.handoff, null);
+  assert.ok(r.logs.some((l) => /1 request\(s\) are past their grace but no handoff route is set/.test(l)));
+  assert.equal(r.runner.status(T0 + 45 * MIN).unseen, 1, "no recipient is known: it is still unseen, and still counted");
+  assert.equal(r.runner.status(T0 + 45 * MIN).awaiting, 0);
+  // The owner names a route later: the same entry is handed on at the next pass, once.
+  r.config.route = "thread:hatz:1";
+  r.advance(15 * MIN);
+  await r.runner.run(new AbortController().signal);
+  assert.equal(r.handed.length, 1);
+  assert.equal(r.store.get().entries[key("acme/app", 7)]?.handoff?.to, "thread:hatz:1");
+});
+
+test("a failed read of the review records suppresses nothing and hands nothing on: the request waits, unseen, for the next pass", async () => {
+  const r = rig({ route: "lead:hatz" });
+  r.setSeen([{ repo: "acme/app", number: 7, head: H1, at: T0 - 5 * MIN, source: "review record rr-1" }]);
+  r.setSeenFails(true);
+  r.setPages("acme/app", page("acme/app", [pr(7)]));
+  await r.runner.run(new AbortController().signal);
+  r.advance(30 * MIN);
+  await r.runner.run(new AbortController().signal);
+  assert.equal(r.handed.length, 0, "nothing was handed on while the evidence could not be read");
+  assert.equal(r.store.get().entries[key("acme/app", 7)]?.seen, null, "and nothing was suppressed on a guess");
+  assert.ok(r.logs.some((l) => l.includes("the review records could not be read")));
+  assert.equal(r.runner.status(T0 + 30 * MIN).unseen, 1);
+  r.setSeenFails(false);
+  r.advance(15 * MIN);
+  await r.runner.run(new AbortController().signal);
+  assert.equal(r.handed.length, 0, "the record, read again, suppresses it");
+  assert.equal(r.store.get().entries[key("acme/app", 7)]?.seen?.source, "review record rr-1");
+});
+
+test("a partial search never re-opens a seen request and never suppresses a fresh one: the mark follows the exact head", async () => {
+  const r = rig({ route: "lead:hatz" });
+  r.setSeen([{ repo: "acme/app", number: 7, head: H1, at: T0 - 5 * MIN, source: "review record rr-1" }]);
+  r.setPages("acme/app", page("acme/app", [pr(7), pr(8)]));
+  await r.runner.run(new AbortController().signal);
+  // The second page fails: the search is not whole, so no entry is confirmed gone.
+  r.setPages("acme/app", page("acme/app", [pr(7)], true, "c1"));
+  r.advance(15 * MIN);
+  await r.runner.run(new AbortController().signal);
+  assert.equal(r.store.get().entries[key("acme/app", 7)]?.seen?.source, "review record rr-1", "still seen");
+  assert.equal(r.store.get().entries[key("acme/app", 8)]?.seen, null);
+  assert.equal(r.store.get().reads["acme/app"]?.status, "incomplete");
+  assert.equal(r.handed.length, 0, "inside its grace and nothing proven gone");
+  r.advance(30 * MIN);
+  await r.runner.run(new AbortController().signal);
+  assert.deepEqual(r.handed.map((h) => h.key), [`pr-inbox:handoff:acme/app#8:${H1}`], "only the request nobody saw is handed on");
+  assert.equal(r.store.get().entries[key("acme/app", 7)]?.seen?.source, "review record rr-1");
+});
+
+test("the status list is bounded while its counts stay exact, so one read cannot grow with the backlog", async () => {
+  const r = rig({ route: "lead:hatz" });
+  r.setRouteLive(false);
+  const many = Array.from({ length: PR_INBOX_STATUS_ENTRIES_MAX + 5 }, (_, i) => pr(i + 1));
+  r.setPages("acme/app", page("acme/app", many));
+  await r.runner.run(new AbortController().signal);
+  r.advance(30 * MIN);
+  await r.runner.run(new AbortController().signal);
+  const st = r.runner.status(T0 + 30 * MIN);
+  assert.equal(st.entriesTotal, PR_INBOX_STATUS_ENTRIES_MAX + 5);
+  assert.equal(st.entries.length, PR_INBOX_STATUS_ENTRIES_MAX);
+  assert.equal(st.unseen, PR_INBOX_STATUS_ENTRIES_MAX + 5, "the count covers every request, not just the listed ones");
+  assert.deepEqual(st.entries.slice(0, 2).map((e) => e.number), [1, 2], "oldest first");
 });
 
 test("two runners on one store: the lease keeps one pass at a time", async () => {

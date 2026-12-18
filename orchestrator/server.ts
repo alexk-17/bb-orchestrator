@@ -143,6 +143,7 @@ import { registerMultiplayer } from "./multiplayer/server.ts";
 import { MULTIPLAYER_WRITES } from "./multiplayer/contract.ts";
 import { boardAddBody, boardRemoveBody } from "./multiplayer/core/boards.ts";
 import { recordParams } from "./multiplayer/core/records.ts";
+import { seenHeads } from "./multiplayer/core/seen.ts";
 import { everyArg } from "./multiplayer/core/watch.ts";
 import { registerVoice } from "./voice/server.ts";
 import { REVIEW_QUEUE_WRITE, queueActionSchema } from "./review-queue/contract.ts";
@@ -290,7 +291,7 @@ export default async function plugin(bb: BbPluginApi) {
     prInboxHours: { type: "string", label: "hours it runs (weekdays)", description: "\"from-to\" in 24-hour time in the time zone below, Monday to Friday only; the end hour is not included. \"8-19\" runs 8:00 to 18:59. A malformed value runs nothing.", experimental_schema: z.string().regex(/^\s*\d{1,2}\s*-\s*\d{1,2}\s*$/), default: "8-19" },
     prInboxTimezone: { type: "string", label: "time zone for the hours", description: "An IANA time zone, such as Europe/London. A zone this machine cannot read runs nothing; it is never guessed.", default: "UTC" },
     prInboxGraceMinutes: { type: "number", label: "minutes a request waits before it is handed on", description: "A request first seen this long ago or earlier, with no review of yours at its head, is handed to the route once per head.", experimental_schema: z.number().int().min(0).max(240), default: 30 },
-    prInboxRoute: { type: "string", label: "agent that receives the requests (cos, steward, lead:<project>, thread:<project>:<n>)", description: "An existing agent that is handed each unseen request as one line of mail. Empty: the CoS. No agent is ever started for a request; when no live agent holds the address the request waits and counts as unseen.", default: "" },
+    prInboxRoute: { type: "string", label: "agent that receives the requests (cos, steward, lead:<project>, thread:<project>:<n>)", description: "An existing agent that is handed each unseen request as one line of mail. Empty: no recipient is chosen for you, so every request waits in the inbox until you name one. Name cos explicitly if the CoS should receive them. No agent is ever started for a request; when no live agent holds the address the request waits and counts as unseen.", default: "" },
     prInboxHostId: { type: "string", label: "GitHub machine (empty: the only connected one)", description: "The connected machine whose gh login reads the review requests. Empty: exactly one persistent machine must be connected.", default: "" },
     reviewQueueDryRun: { type: "boolean", label: "Review queue: dry-run (nothing is posted to GitHub)", description: "On: the queue checks and picks a PR and shows what it would post, and posts nothing. Keep it on while another CodeRabbit scheduler runs; turn it off only once you've decided the queue should post \"@coderabbitai review\" for you.", default: true },
     slackToken: { type: "string", secret: true, label: "Open PRs: Slack token for Post", description: "Empty: Post copies the text and opens reviewChannel. Set: Post sends it to reviewChannel after a preview and a confirm. To post as yourself, use a user token: create a Slack app (api.slack.com/apps), add the User Token Scopes chat:write, channels:read, groups:read (for a private channel) and users:read (to turn @handles into mentions), install it to your workspace, and paste its User OAuth Token (xoxp-…). A bot token (xoxb-…) with the same scopes works too; invite the bot to the channel." },
@@ -498,7 +499,9 @@ export default async function plugin(bb: BbPluginApi) {
     return save;
   };
   const reviewQueue = registerReviewQueue(bb, { db, dryRun: () => cfg.reviewQueueDryRun !== false });
-  const prInbox = registerPrInbox(bb, { db, settings: () => cfg, engine });
+  // A lead's review record can carry the exact head it reviewed (orch_review_record, prs[].head): the inbox reads those
+  // marks so a request another route already handled is never handed on a second time.
+  const prInbox = registerPrInbox(bb, { db, settings: () => cfg, engine, seen: () => seenHeads(db) });
   const multiplayer = registerMultiplayer(bb, { db, engine, dir: join(dataDir, "multiplayer"), settings: () => cfg, routes: effectiveRoutes });
   slackWatch = registerSlackWatch(bb, {
     db, dir: join(dataDir, "slack-watch"), legacyRoutes: () => integrationRoutes(cfg.integrationRoutes),
@@ -2257,6 +2260,7 @@ export default async function plugin(bb: BbPluginApi) {
     description:
       `Lead only: the review record behind a review request on one of ${O.name}'s Multiplayer boards, drawn on that board's Now, Timeline and review views. ` +
       "File one per request (no id: give board, wake, request and prs) and update it by id at each step: the thread, each GitHub review URL, the Slack reply's link, the deliverable, and state (reviewing, replying, waits, done). " +
+      "Give each PR the exact head you reviewed (prs[].head, the full commit id): the review request inbox reads it so a request you already handled is never handed to you again. " +
       "Each step's time is recorded when it first appears. Store ids and links only, never Slack text. Returns the record's id.",
     presentation: { label: { pending: "Recording a review", completed: "Recorded a review" } },
     parameters: recordParams,

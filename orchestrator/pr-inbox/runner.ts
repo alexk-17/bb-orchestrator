@@ -1,12 +1,15 @@
 // One pass of the review request inbox: when it is due and inside the configured weekdays, hours and time zone, read
 // the configured repositories for pull requests that ask the owner by name, keep one entry per request and head,
-// confirm every entry the search no longer lists before it goes, hand each request still unseen after the grace
-// period to the route, and say how many requests are still unseen after four hours.
+// confirm every entry the search no longer lists before it goes, mark the entries another route already reviewed at
+// their exact head, hand each request still unseen after the grace period to the route, and say how many requests are
+// still unseen after four hours.
 //
-// The pass only reads GitHub. It starts no thread and submits no review: the runner has no port for either, so no
-// setting, no stored state and no answer from GitHub can make it write or spawn.
+// The pass only reads GitHub and the orchestrator's own review records. It starts no thread and submits no review: the
+// runner has no port for either, so no setting, no stored state and no answer from GitHub can make it write or spawn.
 import {
   absent,
+  applySeen,
+  awaiting,
   confirmAbsent,
   dueForHandoff,
   foldPage,
@@ -14,6 +17,7 @@ import {
   handoffLine,
   inInboxHours,
   nextBackoff,
+  PR_INBOX_STATUS_ENTRIES_MAX,
   SEARCH_PAGES_MAX,
   unseen,
   type Confirm,
@@ -21,6 +25,7 @@ import {
   type InboxConfig,
   type InboxPage,
   type RepoRead,
+  type SeenHead,
 } from "../core/pr-inbox.ts";
 import { randomUUID } from "node:crypto";
 import type { InboxState, PrInboxStore } from "./store.ts";
@@ -36,6 +41,11 @@ export interface PrInboxPorts {
   confirm(a: { repo: string; number: number; login: string }, signal: AbortSignal): Promise<Confirm>;
   /** One handoff line to the route: true when an existing agent received it, false when the route has no live agent. */
   handoff(entry: Entry, line: string, key: string, signal: AbortSignal): Promise<boolean>;
+  /**
+   * The exact-head reviews other routes recorded (the leads' Multiplayer review records). Read-only evidence: an entry
+   * whose repository, number and head all match one of these was already seen, so it is never handed on.
+   */
+  seen(): SeenHead[];
   changed(): void;
   log?(message: string): void;
 }
@@ -52,16 +62,25 @@ export class PrInboxRunner {
   }
   private note = (message: string) => this.ports.log?.(`pr-inbox: ${message}`);
 
-  /** What the status surface reports: the counts, and how each repository's last read went. */
-  status(now: number): { unseen: number; unseenOver4h: number; oldestFirstSeenAt: number | null; reads: Record<string, RepoRead>; entries: Entry[] } {
+  /**
+   * What the status surface reports: how many requests nobody has picked up, how many are awaiting a review after a
+   * handoff or another route's exact-head record, how many of the unseen are four hours old, and how each repository's
+   * last read went. The counts are exact; the entry list is the oldest PR_INBOX_STATUS_ENTRIES_MAX of them, so one read
+   * stays bounded, with `entriesTotal` saying how many there are.
+   */
+  status(now: number): { unseen: number; unseenOver4h: number; awaiting: number; oldestFirstSeenAt: number | null; reads: Record<string, RepoRead>; entries: Entry[]; entriesTotal: number } {
     const s = this.store.get();
     const u = unseen(s.entries, now);
+    const w = awaiting(s.entries, now);
+    const all = [...u.all, ...w].sort((a, b) => a.firstSeenAt - b.firstSeenAt || a.repo.localeCompare(b.repo) || a.number - b.number);
     return {
       unseen: u.all.length,
       unseenOver4h: u.over4h.length,
+      awaiting: w.length,
       oldestFirstSeenAt: u.all.reduce<number | null>((oldest, e) => (oldest === null || e.firstSeenAt < oldest ? e.firstSeenAt : oldest), null),
       reads: s.reads,
-      entries: [...u.all].sort((a, b) => a.firstSeenAt - b.firstSeenAt || a.repo.localeCompare(b.repo) || a.number - b.number),
+      entries: all.slice(0, PR_INBOX_STATUS_ENTRIES_MAX),
+      entriesTotal: all.length,
     };
   }
 
@@ -143,9 +162,26 @@ export class PrInboxRunner {
       return;
     }
 
-    // 4. The handoffs: every entry past its grace that the route has not received at this head.
+    // 4. What another route already saw: an exact-head review record suppresses the handoff for that head only. The
+    // record is the orchestrator's own durable one, so it holds before any GitHub review exists and across a restart.
+    let seen: SeenHead[] = [];
+    let recordsRead = true;
+    try {
+      seen = this.ports.seen();
+    } catch (e) {
+      // The records could not be read: nothing is known, so nothing is suppressed and nothing is handed on either. A
+      // duplicate handoff is the very thing this dedup prevents, and the request stays unseen until the next pass.
+      recordsRead = false;
+      this.note(`the review records could not be read: nothing was handed off this pass (${errText(e).split("\n")[0]})`);
+    }
+    if (recordsRead && seen.length > 0) store.mutate((s) => void (s.entries = applySeen(s.entries, seen)));
+
+    // 5. The handoffs: every entry past its grace that the route has not received at this head and no other route has
+    // recorded at it. With no route set, no recipient is known and every due request stays in the inbox.
     const due = dueForHandoff(store.get().entries, ports.now(), cfg.graceMs);
-    for (const e of due) {
+    if (due.length > 0 && cfg.route === "") this.note(`${due.length} request(s) are past their grace but no handoff route is set: they stay in the inbox`);
+    const sendable = recordsRead && cfg.route !== "";
+    for (const e of sendable ? due : []) {
       if (signal.aborted) return;
       const key = handoffKey(e.repo, e.number, e.head);
       let reached = false;
@@ -163,9 +199,9 @@ export class PrInboxRunner {
         });
       else this.note(`the route has no live agent: ${e.repo}#${e.number} was not handed off and is retried next pass`);
     }
-    // 5. The status line: counts and repositories only; a title or an author name never reaches the log.
+    // 6. The status line: counts and repositories only; a title or an author name never reaches the log.
     const st = this.status(ports.now());
-    this.note(`${st.unseen} unseen, ${st.unseenOver4h} unseen for 4 h or more, ${due.length} to hand off, ${Object.values(st.reads).filter((r) => r.status !== "ok").length} repositories not read whole`);
+    this.note(`${st.unseen} unseen, ${st.awaiting} awaiting a review, ${st.unseenOver4h} unseen for 4 h or more, ${sendable ? due.length : 0} to hand off, ${Object.values(st.reads).filter((r) => r.status !== "ok").length} repositories not read whole`);
   }
 
   /** A read failed: a GitHub limit pauses every caller; anything else backs the watcher off. */

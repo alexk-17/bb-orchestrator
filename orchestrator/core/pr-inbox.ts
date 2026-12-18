@@ -1,8 +1,10 @@
 // The review request inbox: a separate, default-off watcher that finds pull requests which ask the owner for a review
 // by name, keeps a durable entry per request, and after a grace period hands each still-unseen request to an existing
-// reviewer (a route set in settings, or the CoS). It reads GitHub and nothing else: it never posts a review, never
-// spawns a thread, and never writes to GitHub. Everything here is pure: no clock, no GitHub, no settings store. The
-// runner (pr-inbox/runner.ts) decides with reconcile() and the host (pr-inbox/host.ts) only runs the fixed reads below.
+// reviewer the owner configured in settings. A request another route (a lead's Multiplayer review record) already
+// reviewed at that exact head is seen too, and is never handed on again. It reads GitHub and nothing else: it never
+// posts a review, never spawns a thread, and never writes to GitHub. Everything here is pure: no clock, no GitHub, no
+// settings store. The runner (pr-inbox/runner.ts) decides with these rules and the host (pr-inbox/host.ts) only runs
+// the fixed reads below.
 
 import { LOGIN_RE, REPO_RE } from "./open-prs.ts";
 
@@ -19,6 +21,10 @@ export const PR_INBOX_REPOS_MAX = 10;
 /** What one search page holds, and the most pages one repository's search may take before the read counts as incomplete. */
 export const SEARCH_PAGE = 30;
 export const SEARCH_PAGES_MAX = 5;
+/** How many entries the status carries (oldest first). The counts are always exact; the list is bounded so one status
+ * read stays small however long a backlog of awaiting requests gets. */
+export const PR_INBOX_STATUS_ENTRIES_MAX = 200;
+
 /** Backoff after a failed read that is not a GitHub limit: 15, 30, then 60 minutes. */
 export const PR_INBOX_BACKOFF_MIN_MS = 15 * 60_000;
 export const PR_INBOX_BACKOFF_MAX_MS = 60 * 60_000;
@@ -100,10 +106,13 @@ export function ownerLogin(value: string): string | null {
   return LOGIN_RE.test(v) ? v : null;
 }
 
-/** The agent address a handoff goes to: "cos", "lead:<project>" or "thread:<project>:<n>". Empty means the CoS. */
+/**
+ * The agent address a handoff goes to: "cos", "steward", "lead:<project>" or "thread:<project>:<n>". Empty is not a
+ * fallback: with no route the owner chose, no recipient is known, so every request stays in the inbox.
+ */
 export function routeOf(value: string): { route: string; problem: string | null } {
   const r = value.trim();
-  if (r === "") return { route: "cos", problem: null };
+  if (r === "") return { route: "", problem: null };
   if (r.length > 200 || /[\s\p{C}]/u.test(r) || !/^(cos|steward|lead:[\w@.-]+|thread:[\w@.-]+:\w+)$/.test(r)) return { route: "", problem: `"${r.slice(0, 40)}" is not an agent address (cos, steward, lead:<project> or thread:<project>:<n>)` };
   return { route: r, problem: null };
 }
@@ -129,7 +138,8 @@ export function inboxConfigProblems(c: InboxConfig): string[] {
   if (ownerLogin(c.owner) === null) out.push("the GitHub login whose review requests are watched is not set");
   if (!timezoneOk(c.timezone)) out.push(`the time zone "${c.timezone}" is not one this machine knows`);
   if (parseHours(c.hours) === null) out.push(`the hours "${c.hours}" are not "from-to"`);
-  if (c.route === "") out.push("the handoff route is not an agent address");
+  // A missing or unusable route is not a reason to stop reading: with no recipient known the requests stay in the
+  // inbox and keep counting. The runner reports it in the status instead of guessing a recipient.
   return out;
 }
 
@@ -271,6 +281,8 @@ export interface Entry {
   lastSeenAt: number;
   /** The handoff that reached the route at this head: when, its delivery key, and where it went. Null until then. */
   handoff: { at: number; key: string; to: string } | null;
+  /** Another route already reviewed this exact head (a lead's review record): what, and which record said so. */
+  seen: { at: number; source: string } | null;
 }
 
 export type Entries = Record<string, Entry>;
@@ -298,10 +310,59 @@ export function foldPage(prev: Entries, page: InboxPage, now: number): Entries {
       next[key] = { ...cur, lastSeenAt: now, title: pr.title.slice(0, 300), author: pr.author.slice(0, 100) };
       continue;
     }
-    // A new request, or the same pull request at a new head: the earlier head's record never suppresses it.
-    next[key] = { key, repo: pr.repo, number: pr.number, url: prUrl(pr.repo, pr.number), head: pr.head, title: pr.title.slice(0, 300), author: pr.author.slice(0, 100), firstSeenAt: now, lastSeenAt: now, handoff: null };
+    // A new request, or the same pull request at a new head: the earlier head's record never suppresses it. The seen
+    // mark is worked out again for the new head (applySeen), so an older head's record cannot cover it.
+    next[key] = { key, repo: pr.repo, number: pr.number, url: prUrl(pr.repo, pr.number), head: pr.head, title: pr.title.slice(0, 300), author: pr.author.slice(0, 100), firstSeenAt: now, lastSeenAt: now, handoff: null, seen: null };
   }
   return next;
+}
+
+// --- what another route already saw -------------------------------------------------------------------------------------------
+
+/**
+ * One exact-head mark another review route recorded for a pull request: the lead's Multiplayer review record says it
+ * reviewed this commit. The repository is the record's own canonical `owner/name`.
+ */
+export interface SeenHead {
+  repo: string;
+  number: number;
+  head: string;
+  at: number;
+  /** The record the mark came from, for the status and the docs: never GitHub text. */
+  source: string;
+}
+
+const sameRepo = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * The seen mark for one entry, if another route recorded a review of exactly this head. Authoritative only on the same
+ * canonical repository, the same pull request number and the exact head: a record that carries only the pull request's
+ * link, a head that is not a commit id, or a review of an older head never suppresses a current request. Nothing is
+ * inferred from a message, a record's age or the pull request alone.
+ */
+export function seenMark(e: Entry, seen: readonly SeenHead[]): { at: number; source: string } | null {
+  if (!SHA_RE.test(e.head)) return null;
+  for (const s of seen) {
+    if (s.number === e.number && s.head === e.head && SHA_RE.test(s.head) && sameRepo(s.repo, e.repo)) return { at: s.at, source: s.source };
+  }
+  return null;
+}
+
+/**
+ * Mark every entry another route already reviewed at its exact head. An entry keeps the first mark it gets, so a record
+ * that disappears later never re-opens a request that was genuinely seen, and a partial GitHub read changes nothing
+ * here: the evidence is the record, not the search.
+ */
+export function applySeen(entries: Entries, seen: readonly SeenHead[]): Entries {
+  let next: Entries | null = null;
+  for (const [k, e] of Object.entries(entries)) {
+    if (e.seen !== null) continue;
+    const mark = seenMark(e, seen);
+    if (mark === null) continue;
+    next ??= { ...entries };
+    next[k] = { ...e, seen: mark };
+  }
+  return next ?? entries;
 }
 
 /** The entries of a repository a complete search page set no longer lists: each needs the confirm read before it goes. */
@@ -335,20 +396,38 @@ export function confirmAbsent(prev: Entries, key: string, confirm: Confirm, now:
 // --- unseen and the handoff --------------------------------------------------------------------------------------------------
 
 /**
- * UNSEEN: an entry that is still in the inbox after this pass, at its current head, with no review of the owner's at
- * that head (such a request was cleared) and no handoff having yet made it seen. Its age is now minus firstSeenAt,
- * the first pass that observed the request at this head. An entry whose repository could not be read this pass keeps
- * its last state and still counts. Requests aged PR_INBOX_UNSEEN_MS or more are the count that tells whether the
- * handoffs reach a reviewer.
+ * UNSEEN is a request nobody has picked up: it is still in the inbox at its current head, no review of the owner's is on
+ * that head (such a request was cleared), no handoff reached the route at this head, and no other route recorded a
+ * review of this exact head. Its age is now minus firstSeenAt, the first pass that observed the request at this head; an
+ * entry whose repository could not be read this pass keeps its last state and still counts, and so does a request whose
+ * route has no live agent. Requests aged PR_INBOX_UNSEEN_MS or more are the count that tells whether the handoffs reach
+ * a reviewer at all.
  */
 export function unseen(entries: Entries, now: number): { all: Entry[]; over4h: Entry[] } {
-  const all = Object.values(entries).filter((e) => now >= e.firstSeenAt);
+  const all = Object.values(entries).filter((e) => now >= e.firstSeenAt && e.handoff === null && e.seen === null);
   return { all, over4h: all.filter((e) => now - e.firstSeenAt >= PR_INBOX_UNSEEN_MS) };
 }
 
-/** The entries whose grace period is over and that were not handed off at this head: they go to the route now. */
+/**
+ * AWAITING: a request that was picked up — the handoff reached the route, or another route already reviewed this head —
+ * and is only waiting for the owner's review, a removal or a close to clear it. It is no longer unseen, but it stays in
+ * the inbox until one of those is confirmed.
+ */
+export function awaiting(entries: Entries, now: number): Entry[] {
+  return Object.values(entries).filter((e) => now >= e.firstSeenAt && (e.handoff !== null || e.seen !== null));
+}
+
+/** How one entry stands: unseen, or waiting for a review after being handed on or seen another way. */
+export const stateOf = (e: Entry): "unseen" | "awaiting" => (e.handoff !== null || e.seen !== null ? "awaiting" : "unseen");
+
+/**
+ * The entries whose grace period is over and that no other route has recorded at this head: they go to the route now.
+ * An entry another route already reviewed at this head is never handed on, whatever the other route did with it.
+ */
 export const dueForHandoff = (entries: Entries, now: number, graceMs: number): Entry[] =>
-  Object.values(entries).filter((e) => e.handoff === null && now - e.firstSeenAt >= graceMs).sort((a, b) => a.firstSeenAt - b.firstSeenAt || a.repo.localeCompare(b.repo) || a.number - b.number);
+  Object.values(entries)
+    .filter((e) => e.handoff === null && e.seen === null && now - e.firstSeenAt >= graceMs)
+    .sort((a, b) => a.firstSeenAt - b.firstSeenAt || a.repo.localeCompare(b.repo) || a.number - b.number);
 
 // --- the handoff line --------------------------------------------------------------------------------------------------------
 
