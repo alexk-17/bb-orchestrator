@@ -134,6 +134,7 @@ import { ensureLooks, keptPrefsSchema, lookReceipts, shownLooks, snapshotLooks, 
 import { registerBoardSince, sinceRead } from "./board-since.ts";
 import { FILE_KINDS, TIDY_ACTIONS } from "./core/board-tidy.ts";
 import { OPEN_PRS_COPIED, OPEN_PRS_POST, openPrsCopiedBody, openPrsPostBody } from "./open-prs/contract.ts";
+import { registerPrInbox } from "./pr-inbox/server.ts";
 import { registerReviewQueue } from "./review-queue/server.ts";
 import { queueSetUp } from "./core/review-queue.ts";
 import { shownUntilUsed } from "./app/hidden-tabs.ts";
@@ -142,6 +143,7 @@ import { registerMultiplayer } from "./multiplayer/server.ts";
 import { MULTIPLAYER_WRITES } from "./multiplayer/contract.ts";
 import { boardAddBody, boardRemoveBody } from "./multiplayer/core/boards.ts";
 import { recordParams } from "./multiplayer/core/records.ts";
+import { seenHeads } from "./multiplayer/core/seen.ts";
 import { everyArg } from "./multiplayer/core/watch.ts";
 import { registerVoice } from "./voice/server.ts";
 import { REVIEW_QUEUE_WRITE, queueActionSchema } from "./review-queue/contract.ts";
@@ -279,6 +281,18 @@ export default async function plugin(bb: BbPluginApi) {
     reviewExcludedProjects: { type: "string", label: "Open PRs: projects left out of Post", description: "Project slugs, separated by commas or spaces. Their PRs start unticked in the Post preview.", default: "" },
     slackHandleMap: { type: "string", label: "Open PRs: GitHub login to Slack handle", description: "A JSON object, e.g. {\"some-login\": \"slackname\"}. Only mapped logins are tagged @handle; anyone else is shown by plain name, never guessed.", default: "", experimental_multiline: true },
     // A secret: kept by bb in a 0600 file, read only by the server, never sent to the page.
+    // The review request inbox: a separate, default-off watcher (core/pr-inbox.ts, pr-inbox/). It reads the direct
+    // review requests that name the owner, hands each still-unseen request to an existing agent after a grace
+    // period, and counts the requests unseen for four hours or more. It never posts a review and starts no thread.
+    prInboxEnabled: { type: "boolean", label: "watch for review requests that name me", description: "On: every prInboxMinutes, Monday to Friday inside prInboxHours in prInboxTimezone, the inbox searches the repositories in prInboxRepos for open pull requests whose review you are asked for by name. After prInboxGraceMinutes it hands each request you have not reviewed to the agent in prInboxRoute, and counts the requests still unseen after four hours. It reads GitHub and posts nothing. Off by default.", default: false },
+    prInboxRepos: { type: "string", label: "repositories to watch (owner/name, comma-separated)", description: "Only these repositories are searched, at most ten. Empty: nothing is watched.", default: "" },
+    prInboxOwner: { type: "string", label: "the GitHub login whose review requests are watched", description: "The account the machine's gh is signed in to. A pass whose gh login is a different account reads nothing.", default: "" },
+    prInboxMinutes: { type: "number", label: "minutes between checks", experimental_schema: z.number().int().min(5).max(240), default: 15 },
+    prInboxHours: { type: "string", label: "hours it runs (weekdays)", description: "\"from-to\" in 24-hour time in the time zone below, Monday to Friday only; the end hour is not included. \"8-19\" runs 8:00 to 18:59. A malformed value runs nothing.", experimental_schema: z.string().regex(/^\s*\d{1,2}\s*-\s*\d{1,2}\s*$/), default: "8-19" },
+    prInboxTimezone: { type: "string", label: "time zone for the hours", description: "An IANA time zone, such as Europe/London. A zone this machine cannot read runs nothing; it is never guessed.", default: "UTC" },
+    prInboxGraceMinutes: { type: "number", label: "minutes a request waits before it is handed on", description: "A request first seen this long ago or earlier, with no review of yours at its head, is handed to the route once per head.", experimental_schema: z.number().int().min(0).max(240), default: 30 },
+    prInboxRoute: { type: "string", label: "agent that receives the requests (cos, steward, lead:<project>, thread:<project>:<n>)", description: "An existing agent that is handed each unseen request as one line of mail. Empty: no recipient is chosen for you, so every request waits in the inbox until you name one. Name cos explicitly if the CoS should receive them. No agent is ever started for a request; when no live agent holds the address the request waits and counts as unseen.", default: "" },
+    prInboxHostId: { type: "string", label: "GitHub machine (empty: the only connected one)", description: "The connected machine whose gh login reads the review requests. Empty: exactly one persistent machine must be connected.", default: "" },
     reviewQueueDryRun: { type: "boolean", label: "Review queue: dry-run (nothing is posted to GitHub)", description: "On: the queue checks and picks a PR and shows what it would post, and posts nothing. Keep it on while another CodeRabbit scheduler runs; turn it off only once you've decided the queue should post \"@coderabbitai review\" for you.", default: true },
     slackToken: { type: "string", secret: true, label: "Open PRs: Slack token for Post", description: "Empty: Post copies the text and opens reviewChannel. Set: Post sends it to reviewChannel after a preview and a confirm. To post as yourself, use a user token: create a Slack app (api.slack.com/apps), add the User Token Scopes chat:write, channels:read, groups:read (for a private channel) and users:read (to turn @handles into mentions), install it to your workspace, and paste its User OAuth Token (xoxp-…). A bot token (xoxb-…) with the same scopes works too; invite the bot to the channel." },
     aiPlayerEndpoint: { type: "string", label: "Game Boy AI player: decision API endpoint", description: "The full URL the server POSTs each turn to: the game screen (a PNG) and a compact game state, with one typed choice question for the next input. See gameboy/README.md for what it must accept. Empty: the AI player is off and its toggle hidden.", default: "" },
@@ -485,6 +499,9 @@ export default async function plugin(bb: BbPluginApi) {
     return save;
   };
   const reviewQueue = registerReviewQueue(bb, { db, dryRun: () => cfg.reviewQueueDryRun !== false });
+  // A lead's review record can carry the exact head it reviewed (orch_review_record, prs[].head): the inbox reads those
+  // marks so a request another route already handled is never handed on a second time.
+  const prInbox = registerPrInbox(bb, { db, settings: () => cfg, engine, seen: () => seenHeads(db) });
   const multiplayer = registerMultiplayer(bb, { db, engine, dir: join(dataDir, "multiplayer"), settings: () => cfg, routes: effectiveRoutes });
   slackWatch = registerSlackWatch(bb, {
     db, dir: join(dataDir, "slack-watch"), legacyRoutes: () => integrationRoutes(cfg.integrationRoutes),
@@ -2243,6 +2260,7 @@ export default async function plugin(bb: BbPluginApi) {
     description:
       `Lead only: the review record behind a review request on one of ${O.name}'s Multiplayer boards, drawn on that board's Now, Timeline and review views. ` +
       "File one per request (no id: give board, wake, request and prs) and update it by id at each step: the thread, each GitHub review URL, the Slack reply's link, the deliverable, and state (reviewing, replying, waits, done). " +
+      "Give each PR the exact head you reviewed (prs[].head, the full commit id): the review request inbox reads it so a request you already handled is never handed to you again. " +
       "Each step's time is recorded when it first appears. Store ids and links only, never Slack text. Returns the record's id.",
     presentation: { label: { pending: "Recording a review", completed: "Recorded a review" } },
     parameters: recordParams,

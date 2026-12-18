@@ -2358,6 +2358,18 @@ export class Engine {
     });
   }
 
+  /**
+   * One line from the orchestrator itself to an agent that already exists (the review request inbox's handoffs):
+   * the same notice path as the other automatic lines, keyed so a repeated delivery is the same item. Nothing is
+   * written when no live agent holds the address: the caller gets false and tries again next pass. A handoff never
+   * starts an agent; it only reaches one.
+   */
+  noticeTo(recipient: string, body: string, key: string, ref: string | null = null): boolean {
+    if (!this.liveAt(recipient)) return false;
+    this.put({ recipient, sender: "orchestrator", kind: "notice", body, key, ref, needsAck: false });
+    this.ports.changed();
+    return true;
+  }
 
   send(from: Agent, to: string, text: string, key: string | null, ref: string | null = null, policy: MailPolicy = {}): Item {
     const body = text.trim();

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { fromJson } from "../../blocks.ts";
 import { PR_URL_RE } from "../../core/open-prs.ts";
+import { SHA_RE } from "../../core/pr-inbox.ts";
 import { SLACK_PERMALINK_RE, SLACK_USER_RE } from "./boards.ts";
 
 export const RECORD_STATES = ["reviewing", "replying", "waits", "done"] as const;
@@ -17,7 +18,11 @@ export interface ReviewRecord {
   project: string | null;
   wake: string | null;
   request: { permalink: string | null; at: number | null; asker: string | null };
-  prs: { url: string; class: string | null }[];
+  /**
+   * The PRs the request is about. `head` is the full commit the lead reviewed, when it says so: the orchestrator's
+   * review request inbox reads it to see that the same request was already handled, without needing a GitHub review.
+   */
+  prs: { url: string; class: string | null; head: string | null }[];
   thread: string | null;
   reviews: string[];
   reply: string | null;
@@ -39,9 +44,22 @@ export const recordParams = z.object({
     .optional()
     .describe("The request: its Slack permalink, when it was posted (ISO or epoch ms) and the asker's Slack user id (U…). Never its text"),
   prs: z
-    .preprocess(fromJson, z.array(z.object({ url: str(300), class: z.string().trim().max(PR_CLASS_MAX).optional() })).max(20))
+    .preprocess(
+      fromJson,
+      z
+        .array(
+          z.object({
+            url: str(300),
+            class: z.string().trim().max(PR_CLASS_MAX).optional(),
+            head: z.string().trim().regex(SHA_RE).optional().describe("The full 40-character commit you reviewed: the pull request's head at that moment"),
+          }),
+        )
+        .max(20),
+    )
     .optional()
-    .describe("The PRs asked about, each with its class (e.g. simple, review, risky). Added to the record's list; a PR given again gets its new class"),
+    .describe(
+      "The PRs asked about, each with its class (e.g. simple, review, risky) and, once you have reviewed it, the exact head commit you reviewed. Added to the record's list; a PR given again gets its new class or head. The review request inbox reads the head to see that the request was already handled, so give it whenever you know it",
+    ),
   thread: str(120).optional().describe("The review thread's address (thread:<project>:<n>) or bb thread id"),
   reviews: z.preprocess(fromJson, z.array(str(500)).max(20)).optional().describe("GitHub review URLs (…/pull/<n>#pullrequestreview-<id>), added to the record's list"),
   reply: str(500).optional().describe("The Slack reply's permalink"),
@@ -77,9 +95,15 @@ export function applyRecord(r: ReviewRecord, input: RecordInput, now: number): R
   for (const p of input.prs ?? []) {
     if (!PR_URL_RE.test(p.url)) throw new Error(`${JSON.stringify(p.url)} is not a pull request URL`);
     const cls = p.class?.trim() || null;
+    // The exact head the lead reviewed: the only thing that lets the review request inbox tell this request was handled.
+    // A head that is not a commit id is refused rather than stored as a claim nothing can check.
+    const head = p.head?.trim() || null;
+    if (head !== null && !SHA_RE.test(head)) throw new Error(`${JSON.stringify(p.head)} is not a commit id (40 hex characters)`);
     const had = out.prs.find((x) => x.url === p.url);
-    if (had) had.class = cls ?? had.class;
-    else out.prs.push({ url: p.url, class: cls });
+    if (had) {
+      had.class = cls ?? had.class;
+      had.head = head ?? had.head;
+    } else out.prs.push({ url: p.url, class: cls, head });
   }
   for (const u of input.reviews ?? []) {
     if (!REVIEW_URL_RE.test(u)) throw new Error(`${JSON.stringify(u)} is not a GitHub review URL (…/pull/<n>#pullrequestreview-<id>)`);

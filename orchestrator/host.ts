@@ -5,6 +5,7 @@ import cloud from "./cloud/host.ts";
 import { orchHostContract } from "./host-contract.ts";
 import { gh, prHandlers } from "./open-prs/host.ts";
 import { parseLogin, parseMerged, parseReleases, sinceGhArgs } from "./core/since.ts";
+import { prInboxHandlers } from "./pr-inbox/host.ts";
 import { queueHandlers } from "./review-queue/host.ts";
 import { mpHandlers } from "./multiplayer/host.ts";
 
@@ -36,5 +37,5 @@ export async function checkBaseBranch({ path, branch }: { path: string; branch: 
 
 export default experimental_defineHostEntry({
   contract: orchHostContract,
-  handlers: { ...cloud.handlers, ...prHandlers, ...queueHandlers, ...mpHandlers, ...sinceHandlers, "repo.checkBaseBranch": checkBaseBranch },
+  handlers: { ...cloud.handlers, ...prHandlers, ...prInboxHandlers, ...queueHandlers, ...mpHandlers, ...sinceHandlers, "repo.checkBaseBranch": checkBaseBranch },
 });

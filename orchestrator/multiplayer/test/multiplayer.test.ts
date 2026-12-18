@@ -12,12 +12,16 @@ import { deliverablesTab, offBoards, START } from "../../app/past.ts";
 import { MULTIPLAYER_WRITES, multiplayerViewSchema, type BoardView, type MultiplayerView } from "../contract.ts";
 import { checkBoard, parseChannel } from "../core/boards.ts";
 import { firstSentence, parseReview, reviewArgs, type ReviewRead } from "../core/findings.ts";
+import { applyRecord, newRecord } from "../core/records.ts";
+import { seenHeads } from "../core/seen.ts";
 import { healthAt, open, settled } from "../core/views.ts";
 import { everyArg, health } from "../core/watch.ts";
 import { boardSlack, SLACK_READS } from "../slack.ts";
 
 const CH = "CFAKE00001";
 const CH2 = "GFAKE00002";
+const H1 = "a".repeat(40);
+const H2 = "b".repeat(40);
 const PR1 = "https://github.com/acme-co/widgets/pull/41";
 const PR2 = "https://github.com/acme-co/widgets/pull/42";
 const REVIEW1 = `${PR1}#pullrequestreview-9001`;
@@ -186,6 +190,56 @@ test("a lead files a record and updates it step by step; nobody else can", async
   assert.match((await h.tool("orch_review_record", { board: b, request: { asker: "Robin" } })).text, /Slack user id/, "an asker is an id, never a name");
   assert.match((await h.tool("orch_review_record", { id, reviews: [`${PR2.replace("42", "43")}#pullrequestreview-1`] })).text, /doesn't list/);
   assert.match((await h.tool("orch_review_record", { board: "mb-nope" })).text, /No board/);
+  h.raw.close();
+});
+
+test("a lead can attach the exact head it reviewed to a PR entry; a head that is not a commit id is refused, and older records still read", async () => {
+  const h = await host();
+  const b = (await h.post(MULTIPLAYER_WRITES.add, { channel: CH, watcher: SOURCE })).result as string;
+  const filed = await h.tool("orch_review_record", { board: b, wake: "w-head", prs: [{ url: PR1, head: H1 }] });
+  assert.equal(filed.error, false, filed.text);
+  const id = idOf(filed.text, "rr");
+  let r = (await h.view()).records[0]!;
+  assert.equal(r.prs[0]!.head, H1, "the reviewed head is on the record's PR entry and in the tab's view");
+  // A PR with no head reads as null: the field is optional, and nothing is guessed from the link alone.
+  await h.tool("orch_review_record", { id, prs: [{ url: PR2 }] });
+  r = (await h.view()).records[0]!;
+  assert.deepEqual(r.prs.map((p) => [p.name, p.head]), [["widgets#41", H1], ["widgets#42", null]]);
+  // A branch name, a short sha or a line break is refused rather than stored as a claim nothing can check: the tool's
+  // own schema catches it, and so does the record writer for a caller that builds the input itself.
+  for (const bad of ["dev", H1.slice(0, 7), `${H1}\n${H1}`, "z".repeat(40)]) assert.match((await h.tool("orch_review_record", { id, prs: [{ url: PR2, head: bad }] })).text, /prs\.0\.head/, bad);
+  assert.throws(() => applyRecord(newRecord("rr-x", "mb-x", "lead:otter", null, 1), { prs: [{ url: PR2, head: "dev" }] }, 1), /not a commit id/);
+  assert.deepEqual((await h.view()).records[0]!.prs.map((p) => p.head), [H1, null], "a refused head changed nothing");
+  // A record filed before the head existed still reads: the same record, with the field removed.
+  const stored = JSON.parse((h.raw.prepare("SELECT json FROM multiplayer_records WHERE id = ?").get(id) as { json: string }).json);
+  for (const p of stored.prs) delete p.head;
+  h.raw.prepare("UPDATE multiplayer_records SET json = ? WHERE id = ?").run(JSON.stringify(stored), id);
+  r = (await h.view()).records[0]!;
+  assert.deepEqual(r.prs.map((p) => p.head), [null, null], "an older record keeps its PRs, its classes and its state: only the head is absent");
+  assert.deepEqual([r.state, r.prs.map((p) => p.class)], ["reviewing", [null, null]]);
+  h.raw.close();
+});
+
+test("the inbox's evidence is an exact head on a github.com pull request; no head, another host or a damaged row yields nothing", async () => {
+  const h = await host();
+  const b = (await h.post(MULTIPLAYER_WRITES.add, { channel: CH, watcher: SOURCE })).result as string;
+  const id = idOf((await h.tool("orch_review_record", { board: b, wake: "w-seen", prs: [{ url: PR1, head: H1 }, { url: PR2 }] })).text, "rr");
+  assert.deepEqual(seenHeads(h.raw as never).map((m) => [m.repo, m.number, m.head, m.source]), [["acme-co/widgets", 41, H1, `review record ${id}`]], "only the entry with a head is evidence");
+  // The same repository and number on another host is not the GitHub pull request the inbox watches.
+  const other = idOf((await h.tool("orch_review_record", { board: b, wake: "w-gitlab", prs: [{ url: "https://gitlab.com/acme-co/widgets/pull/41", head: H2 }] })).text, "rr");
+  assert.ok(other);
+  assert.deepEqual(seenHeads(h.raw as never).map((m) => `${m.repo}#${m.number}`), ["acme-co/widgets#41"], "a gitlab link with the same owner, name and number is not seen evidence");
+  // A row that is not JSON, and a record whose head is not a commit id, are skipped rather than guessed at.
+  h.raw.prepare("INSERT INTO multiplayer_records (id, board, lead, wake, state, json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run("rr-bad", b, "lead:otter", null, "reviewing", "{", 1, 1);
+  const forged = JSON.parse((h.raw.prepare("SELECT json FROM multiplayer_records WHERE id = ?").get(id) as { json: string }).json);
+  forged.prs[1].head = "not-a-commit";
+  h.raw.prepare("UPDATE multiplayer_records SET json = ? WHERE id = ?").run(JSON.stringify(forged), id);
+  assert.deepEqual(seenHeads(h.raw as never).map((m) => m.head), [H1], "a malformed head stored by something else is ignored");
+  // The read is a bounded window, newest records first: a mark older than the window is not evidence any more.
+  const newest = idOf((await h.tool("orch_review_record", { board: b, wake: "w-newest", prs: [{ url: PR2, head: H2 }] })).text, "rr");
+  assert.ok(newest);
+  assert.deepEqual(seenHeads(h.raw as never, 1).map((m) => [m.number, m.head]), [[42, H2]], "only the newest record is read in a one-record window");
+  assert.equal(seenHeads(h.raw as never, 0).length, 0, "a zero window reads nothing rather than guessing");
   h.raw.close();
 });
 
