@@ -2359,13 +2359,14 @@ export class Engine {
   }
 
   /**
-   * One line from the orchestrator itself to the CoS (the review inbox's notices): the same notice path as the other
-   * automatic lines, keyed so a repeated write is the same notice. Nothing is written when there is no CoS; the caller
-   * gets false and tries again next pass.
+   * One line from the orchestrator itself to an agent that already exists (the review request inbox's handoffs):
+   * the same notice path as the other automatic lines, keyed so a repeated delivery is the same item. Nothing is
+   * written when no live agent holds the address: the caller gets false and tries again next pass. A handoff never
+   * starts an agent; it only reaches one.
    */
-  cosNotice(body: string, key: string): boolean {
-    if (!this.agentByAddress("cos")) return false;
-    this.put({ recipient: "cos", sender: "orchestrator", kind: "notice", body, key, needsAck: false });
+  noticeTo(recipient: string, body: string, key: string, ref: string | null = null): boolean {
+    if (!this.liveAt(recipient)) return false;
+    this.put({ recipient, sender: "orchestrator", kind: "notice", body, key, ref, needsAck: false });
     this.ports.changed();
     return true;
   }

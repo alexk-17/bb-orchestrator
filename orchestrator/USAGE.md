@@ -105,16 +105,16 @@ The CodeRabbit review queue is an optional Orchestrator integration that posts `
 
 Once the schedule is on, a PR is queued, a run completes, or `reviewQueueDryRun` is turned off, **CodeRabbit queue** appears automatically in **Reviews** and shows **On** in **Settings → Add-ons**.
 
-## The owner review inbox
+## The review request inbox
 
-An optional, default-off watcher that reviews the pull requests **you** are asked to review. Every 15 minutes, on weekdays inside the configured hours and time zone, it searches the repositories you list for open pull requests whose review is requested from you **by name** (a team request does not count). For each one it starts ONE restricted reviewer on the configured provider and model, gives it bounded evidence (the facts, your earlier review if it is a follow-up, and the diff), and gets back one structured verdict.
+An optional, default-off watcher for the pull requests **you** are directly asked to review. Every 15 minutes, on weekdays inside the configured hours and time zone, it searches the repositories you list for open pull requests whose review is requested from you **by name** (a team request does not count). It posts nothing to GitHub and starts no thread: it reads, keeps an entry for each unseen request at its current head, and after a grace period hands each one, once, to an existing agent as one line of mail.
 
-- The reviewer is started only when the configured provider and model declare their own **no-tools** policy; a read-only policy is deliberately not accepted, because it still reads the machine and can run read-only commands. On the providers bb reports today (Codex declares no session options) there is no such policy, so no reviewer starts and the inbox tells you the capability gap instead of reviewing. It runs in a personal folder and treats the diff as untrusted data.
-- **Dry-run is on by default** and only dry-run is on until you turn it off. A dry-run line reads `Would approve (dry-run)` or `Would request changes (dry-run)`: a proposal, nothing on GitHub. A line reading `Approved` or `Changes requested` means GitHub confirmed the review and the line carries its id. `Needs you` means nothing was posted.
-- It approves only when the evidence it gave its reviewer was whole (nothing cut at the 60 000-character bound), the whole diff is under the changed-line cap, GitHub itself has computed the head conflict-free, every required check is green, no unresolved threads, no other standing change request, and no migrations, RLS, auth, billing, secrets or production infrastructure — those, and anything uncertain, come to you.
-- It writes exactly one commit-pinned review, and only after re-reading your login, the repository, the current request, the eligibility and the head on the machine that holds the credential. A review that might have posted is reconciled against GitHub's review list before anything is retried. It never merges, comments, re-requests review, edits a pull request or runs your code.
+- **Seen** means GitHub shows a review of yours on the pull request's current head. A review on an older head does not count: a new head is a new request. Your review, a removed request or a closed pull request clears the entry, each confirmed by GitHub's own answer; a failed or partial search never clears anything.
+- The handoff goes to the route you set (`cos` by default) and only to an agent that already exists and is live. When no live agent holds the address the request waits and is handed on at the next pass.
+- The status (`prInboxStatus`) counts the requests still unseen and the ones unseen for four hours or more, counted from when the inbox first saw each request at its head. The log and the status never carry a pull request's title or author; GitHub's text appears only in the handoff line, fenced as untrusted data.
+- The inbox reads GitHub as the account in `prInboxOwner`. A machine signed in as someone else reads nothing. It never reviews, comments, labels, merges or runs your code.
 
-Full settings, the exact approval rules and the baseline it ports are in [docs/pr-inbox.md](docs/pr-inbox.md).
+See [docs/pr-inbox.md](docs/pr-inbox.md) for the lifecycle, the handoff line, the status shape and the limits.
 
 ## Set up Multiplayer
 
@@ -232,8 +232,8 @@ In-app configuration (**Rules**, **Wake rules**, and **Profiles**) lives in the 
 | `linearApiKey`, `linearWorkspace` | empty | Optional Linear maps in Pathways, and Linear ids that link. |
 | `githubLogin`, `reviewChannel` | empty | Open PRs and its review ask. |
 | `reviewQueueDryRun` | on | CodeRabbit's queue shows what it would post, and posts nothing. |
-| `prInboxEnabled` | off | The owner review inbox checks the repositories you list for pull requests that ask you by name. Off: nothing is read or started. |
-| `prInboxDryRun` | on | The inbox proposes its reviews and posts nothing. Off is the explicit opt-in for reviews posted as you. |
-| `prInboxRepos`, `prInboxOwner` | empty | The repositories the inbox watches (`owner/name`, comma-separated) and the GitHub login the reviews are posted as. Both must be set. |
+| `prInboxEnabled` | off | The review request inbox watches the repositories you list for pull requests that ask you by name for a review. Off: nothing is read or handed on. |
+| `prInboxRepos`, `prInboxOwner` | empty | The repositories the inbox watches (`owner/name`, comma-separated) and the GitHub login whose review requests are watched. Both must be set. |
+| `prInboxGraceMinutes`, `prInboxRoute` | `30`, empty | How long a request waits before it is handed to an existing agent, and that agent (`cos`, `steward`, `lead:<project>`, `thread:<project>:<n>`). Empty: the CoS. |
 | `pokemon` | off | A Pokémon per agent that evolves as it levels. |
 | `cosContextWindow`, `stewardContextWindow`, `leadContextWindow`, `threadContextWindow` | 0 | Session management: the context window, in tokens, each role's Claude Code session plans around. 0: Claude Code's own. Read when a session starts. |

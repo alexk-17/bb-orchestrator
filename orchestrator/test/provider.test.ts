@@ -79,35 +79,3 @@ test("an explicit choice is still refused when the catalog can't confirm it, def
   await assert.rejects(spawnSelection(down, { environmentId: "e" }, { provider: "codex" }), /host offline/, "a handoff names its provider: no fail-open");
   await assert.rejects(spawnSelection(catalog().providers, { projectId: "p" }, { provider: " " }, { defaults: {} }), /must not be empty/);
 });
-
-// The review inbox's reviewer must lack shell and GitHub access entirely. bb can start no tool-less thread, so the only
-// enforceable route is a model that declares its own no-tools policy. A read-only tool policy or a read-only permission
-// mode is NOT that: both still read the machine and run read-only commands.
-const sessionModel = (sessionOptions: unknown[]) => ({
-  models: [{ id: "gpt-6-astra", model: "gpt-6-astra", isDefault: true, reasoningDiscovery: "known", supportedReasoningEfforts: [{ reasoningEffort: "high" }], sessionOptions }],
-});
-
-test("noTools accepts only the model's explicit no-tools policy", async () => {
-  const selected = catalog(sessionModel([{ id: "tools", label: "Tools", type: "select", value: "auto", values: [{ id: "auto", label: "Auto" }, { id: "none", label: "No tools" }] }]));
-  assert.deepEqual(await spawnSelection(selected.providers, { hostId: "h1" }, { provider: "codex", model: "gpt-6-astra" }, { noTools: true }), {
-    providerId: "codex",
-    model: "gpt-6-astra",
-    sessionOptions: { tools: "none" },
-  });
-  const flag = catalog(sessionModel([{ id: "noTools", label: "Run without tools", type: "boolean", value: false }]));
-  const flagged = await spawnSelection(flag.providers, { hostId: "h1" }, { provider: "codex", model: "gpt-6-astra" }, { noTools: true });
-  assert.deepEqual("sessionOptions" in flagged ? flagged.sessionOptions : null, { noTools: true });
-});
-
-test("noTools refuses a read-only policy, a read-only permission mode, and a model that offers neither", async () => {
-  const readOnlyTools = catalog(sessionModel([{ id: "tools", label: "Tools", type: "select", value: "auto", values: [{ id: "auto", label: "Auto" }, { id: "read-only", label: "Read-only" }] }]));
-  await assert.rejects(spawnSelection(readOnlyTools.providers, { hostId: "h1" }, { provider: "codex", model: "gpt-6-astra" }, { noTools: true }), /offers no enforceable no-tools policy; a read-only policy is not one/);
-
-  const readOnlyMode = catalog({
-    providers: [{ id: "codex", available: true, capabilities: { permissionModes: ["accept-edits", "auto", "full", "read-only"] } }],
-  });
-  await assert.rejects(spawnSelection(readOnlyMode.providers, { hostId: "h1" }, { provider: "codex", model: "gpt-6-astra" }, { noTools: true }), /no-tools policy/);
-
-  const neither = catalog();
-  await assert.rejects(spawnSelection(neither.providers, { hostId: "h1" }, { provider: "codex", model: "gpt-6-astra" }, { noTools: true }), /no-tools policy/);
-});

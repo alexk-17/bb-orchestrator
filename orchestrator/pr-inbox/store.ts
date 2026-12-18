@@ -1,62 +1,51 @@
-// The owner review inbox's durable state (2026-12-17): one JSON row and a pass lease that outlives a plugin generation,
-// so a reload mid-pass can't start a second pass beside the first. What it keeps is the decision identity: which pull
-// request at which head was reviewed, the verdict, and the write's intent and outcome. That record is what makes a
-// restart, or an uncertain write, safe to reason about instead of repeating.
+// The review request inbox's durable state: one JSON row and a pass lease that outlives a plugin generation, so a
+// reload mid-pass can't start a second pass beside the first. What it keeps is one entry per request (repository, pull
+// request and head), when the inbox first saw it, and the handoff that reached the route at that head. That record is
+// what makes a restart, a repeat pass and the unseen count safe to reason about.
+//
+// An earlier generation of this row held review attempts and write intents. It is replaced on first read: nothing of it
+// is carried over, so no old queued state can act on an upgrade.
 import { z } from "zod";
 import type { Db } from "../core/db.ts";
-import { verdictSchema } from "../core/pr-inbox.ts";
+import { REPO_RE } from "../core/open-prs.ts";
+import { SHA_RE } from "../core/pr-inbox.ts";
 
 /** A pass holds the lease at most this long; an interrupted pass's lease lapses then. */
-export const LEASE_MS = 30 * 60_000;
+export const LEASE_MS = 15 * 60_000;
 
-export const attemptSchema = z.object({
-  key: z.string(),
-  repo: z.string(),
+const key = z.string().regex(/^[\w.-]+\/[\w.-]+#\d{1,9}$/);
+export const entrySchema = z.object({
+  key,
+  repo: z.string().regex(REPO_RE),
   number: z.number().int().positive(),
-  url: z.string(),
-  title: z.string(),
-  author: z.string(),
-  head: z.string().min(1),
-  kind: z.enum(["new", "follow-up"]),
-  startedAt: z.number(),
-  tries: z.number().int().nonnegative(),
-  /** Set when the verdict was "wait": the same head may be reviewed again from then. */
-  retryAt: z.number().optional(),
-  threadId: z.string().nullable(),
-  /** The run was a dry run: its notice says what it would do, and nothing was submitted. */
-  dryRun: z.boolean(),
-  verdict: verdictSchema.nullable(),
-  /** Saved before any write: what is about to be submitted, and to which repository, pull request and commit. */
-  intent: z
-    .object({ at: z.number(), decision: z.enum(["approved", "changes"]), head: z.string().min(1), repo: z.string(), number: z.number().int().positive() })
-    .nullable(),
-  /** The line that has not reached the CoS yet, with its stable delivery key; null once told. */
-  notice: z.object({ body: z.string(), key: z.string() }).nullable(),
-  /** pending: a write was started (or was about to be); its answer is not settled yet. */
-  outcome: z.enum(["none", "pending", "posted", "dry_run", "refused", "unknown", "wait"]),
-  reviewId: z.number().int().nullable(),
-  /** The last note about it: what happened, in words. */
-  note: z.string(),
-  /** When the CoS was told (null: not yet; a failed delivery is retried next pass). */
-  reportedAt: z.number().nullable(),
-  archived: z.boolean(),
+  url: z.string().max(300),
+  head: z.string().regex(SHA_RE),
+  title: z.string().max(300),
+  author: z.string().max(100),
+  firstSeenAt: z.number(),
+  lastSeenAt: z.number(),
+  handoff: z.object({ at: z.number(), key: z.string().max(200), to: z.string().max(200) }).nullable(),
 });
-export type Attempt = z.infer<typeof attemptSchema>;
+export type Entry = z.infer<typeof entrySchema>;
+
+const repoRead = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("ok"), at: z.number() }),
+  z.object({ status: z.enum(["incomplete", "failed"]), at: z.number(), why: z.string().max(200) }),
+]);
 
 export const stateSchema = z.object({
-  attempts: z.record(z.string(), attemptSchema),
+  entries: z.record(z.string(), entrySchema),
   lastRunAt: z.number(),
   backoffUntil: z.number(),
   backoffMs: z.number(),
+  /** How each repository's search went on the last pass that reached it. */
+  reads: z.record(z.string(), repoRead),
   /** The owner's login the last pass read; a different login starts over rather than trust it. */
   login: z.string().optional(),
 });
 export type InboxState = z.infer<typeof stateSchema>;
 
-export const initialState = (): InboxState => ({ attempts: {}, lastRunAt: 0, backoffUntil: 0, backoffMs: 0 });
-
-/** Settled records older than this are dropped; an unsettled write or an untold line is kept until it is settled. */
-export const KEEP_MS = 30 * 24 * 3_600_000;
+export const initialState = (): InboxState => ({ entries: {}, lastRunAt: 0, backoffUntil: 0, backoffMs: 0, reads: {} });
 
 export class PrInboxStore {
   private db: Db;
@@ -66,8 +55,20 @@ export class PrInboxStore {
   }
   get(): InboxState {
     const row = this.db.prepare("SELECT json FROM pr_inbox_state WHERE id = 1").get() as { json: string };
-    const parsed = stateSchema.safeParse(JSON.parse(row.json));
-    return parsed.success ? parsed.data : initialState();
+    let raw: unknown;
+    try {
+      raw = JSON.parse(row.json);
+    } catch {
+      return initialState();
+    }
+    const parsed = stateSchema.safeParse(raw);
+    if (parsed.success) return parsed.data;
+    // An earlier generation's row (review attempts, write intents): replaced, never read as its own state.
+    if (typeof raw === "object" && raw !== null && "attempts" in raw) this.write(initialState());
+    return initialState();
+  }
+  private write(s: InboxState): void {
+    this.db.prepare("UPDATE pr_inbox_state SET json = ? WHERE id = 1").run(JSON.stringify(stateSchema.parse(s)));
   }
   /** One change, in one transaction; a change that breaks the schema throws and writes nothing. */
   mutate(fn: (s: InboxState) => void): InboxState {
@@ -75,8 +76,7 @@ export class PrInboxStore {
     try {
       const s = this.get();
       fn(s);
-      stateSchema.parse(s);
-      this.db.prepare("UPDATE pr_inbox_state SET json = ? WHERE id = 1").run(JSON.stringify(s));
+      this.write(s);
       this.db.exec("COMMIT");
       return s;
     } catch (e) {
@@ -84,18 +84,13 @@ export class PrInboxStore {
       throw e;
     }
   }
-  /**
-   * Drop the settled records older than KEEP_MS. An unsettled write (a pending or unknown intent) and a line that has
-   * not reached the CoS are never dropped: their records are what make a retry safe and a delivery complete.
-   */
-  prune(now: number): void {
+/** Entries never age out: a request leaves the inbox only on confirmed evidence (a review, removal or a close). The
+ * entries of repositories no longer configured go when the settings change: the owner stopped watching them. */
+  dropOutside(repos: readonly string[]): void {
+    const keep = new Set(repos.map((r) => r.toLowerCase()));
+    if (!Object.values(this.get().entries).some((e) => !keep.has(e.repo.toLowerCase()))) return;
     this.mutate((s) => {
-      for (const [key, a] of Object.entries(s.attempts)) {
-        if (now - a.startedAt <= KEEP_MS) continue;
-        if (a.intent !== null && (a.outcome === "pending" || a.outcome === "unknown")) continue;
-        if (a.notice !== null && a.reportedAt === null) continue;
-        delete s.attempts[key];
-      }
+      for (const [k, e] of Object.entries(s.entries)) if (!keep.has(e.repo.toLowerCase())) delete s.entries[k];
     });
   }
   /** Take the lease when it is free or lapsed. */
