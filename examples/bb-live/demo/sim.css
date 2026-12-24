@@ -1,0 +1,48 @@
+#simulation {
+  height: 36px;
+  display: flex;
+  align-items: center;
+  padding: 0 16px;
+  background: #202532;
+  border-bottom: 1px solid #35415b;
+  gap: 13px;
+  color: #b2c7e9;
+  font-size: 12px;
+}
+#simulation b {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: #cfdef8;
+}
+#simulation i {
+  width: 6px;
+  height: 6px;
+  background: #aacafb;
+  display: block;
+  border-radius: 50%;
+  box-shadow: 0 0 0 3px #324562;
+}
+#simulation button {
+  color: inherit;
+  padding: 2px 7px;
+  font-size: 12px;
+}
+#simulation button:hover {
+  background: #344053;
+}
+#advance {
+  border: 1px solid #455470;
+  background: #293448;
+}
+#app {
+  height: calc(100dvh - 36px);
+}
+@media (max-width: 715px) {
+  #simulation span {
+    display: none;
+  }
+  #simulation {
+    gap: 5px;
+  }
+}

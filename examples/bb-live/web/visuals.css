@@ -1,0 +1,216 @@
+/* Project context travels with the message, independently of live cards. */
+.msg > .line {
+  flex-wrap: wrap;
+  row-gap: 5px;
+}
+.topics {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+}
+.msg .topic {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border-radius: 6px;
+  padding: 2px 7px;
+  color: #b0d0f8;
+  background: #222c38;
+  border: 1px solid #354559;
+  font-size: 12px;
+  font-weight: 520;
+  min-width: 0;
+  max-width: min(275px, 60vw);
+}
+.msg button.topic:hover {
+  background: #2c3b4d;
+  color: #e4f1ff;
+}
+.msg .general {
+  color: #b5b6bd;
+  background: #212122;
+  border-color: #383839;
+}
+.msg .topic svg {
+  flex: none;
+}
+
+.cardPair {
+  gap: 12px;
+}
+.update {
+  overflow: hidden;
+  border-color: #404045;
+}
+.update.warn {
+  background: linear-gradient(115deg, #32281e, #241f1b);
+  border-color: #59422c;
+}
+.update.measuredRun {
+  background: linear-gradient(115deg, #1b302a, #192422);
+  border-color: #325348;
+}
+.openUpdate {
+  position: relative;
+  padding: 16px 18px;
+  gap: 6px;
+  min-height: 120px;
+}
+.update .openUpdate:hover {
+  background: #ffffff06;
+}
+.update:has(.openUpdate:hover) {
+  border-color: currentColor;
+}
+.openUpdate .signal {
+  font-size: 12px;
+  font-weight: 560;
+}
+.openUpdate strong {
+  color: #f5f5f5;
+  font-size: 17px;
+  letter-spacing: -0.25px;
+}
+.openUpdate .caption {
+  font-size: 13px;
+  color: #d0d0d1;
+  line-height: 1.45;
+}
+.openUpdate .meter {
+  height: 6px;
+  margin: 7px 0 0;
+  background: #34433f;
+}
+.openUpdate .planMeter {
+  background: transparent;
+}
+.measuredRun :is(.caption, strong, .signal) {
+  padding-right: 78px;
+}
+.runDial {
+  display: grid;
+  position: absolute;
+  right: 24px;
+  top: 24px;
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  background: conic-gradient(#91e5c2 var(--progress), #364a44 0);
+  place-items: center;
+}
+.runDial b {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  border-radius: 50%;
+  color: #b0f1d4;
+  background: #1b2824;
+  font-size: 17px;
+  font-variant-numeric: tabular-nums;
+}
+.update .removeUpdate {
+  padding: 4px;
+  right: 4px;
+  top: 4px;
+}
+.openUpdate .meter[role="meter"] {
+  margin-top: auto;
+}
+.openUpdate .meter i {
+  background: #91e5c2;
+}
+.openUpdate .stages i {
+  background: #45474a;
+}
+.openUpdate .stages i.current {
+  background: var(--blue);
+}
+.openUpdate .stages i.past {
+  background: var(--green);
+}
+.scopeControl {
+  margin: 12px 0 5px;
+  flex-wrap: wrap;
+  color: var(--blue);
+  font-size: 12px;
+  white-space: normal;
+}
+.msg .draftScope {
+  border: 1px solid #42516a;
+  background: #222c3b;
+  color: #c6defa;
+  border-radius: 7px;
+  padding: 5px 10px;
+}
+.score {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  font-variant-numeric: tabular-nums;
+}
+.score > span {
+  background: #3b4244;
+  height: 7px;
+  border-radius: 6px;
+  width: clamp(55px, 8vw, 126px);
+  overflow: hidden;
+}
+.score i {
+  display: block;
+  height: 100%;
+  background: var(--blue);
+  border-radius: 6px;
+}
+.stats .passed {
+  color: var(--green);
+  background: #20352e;
+}
+.stats .waiting {
+  color: var(--orange);
+  background: #3b2e22;
+}
+.stats .failed {
+  color: #ffb9b1;
+  background: #452b2a;
+}
+#activity .meter {
+  height: 6px;
+}
+#activity .item {
+  padding-top: 10px;
+  padding-bottom: 10px;
+}
+#leads .meter {
+  height: 6px;
+}
+@container (max-width: 540px) {
+  .cardPair {
+    grid-template-columns: 1fr;
+  }
+  .openUpdate {
+    min-height: 100px;
+    padding: 12px 15px;
+    gap: 4px;
+  }
+  .openUpdate strong {
+    font-size: 15px;
+  }
+  .runDial {
+    top: 15px;
+    right: 27px;
+  }
+}
+@media (max-height: 730px) {
+  .openUpdate {
+    min-height: 100px;
+    gap: 4px;
+    padding: 11px 14px;
+  }
+  .runDial {
+    top: 15px;
+  }
+}

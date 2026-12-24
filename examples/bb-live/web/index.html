@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>BB Live</title>
+    <link rel="stylesheet" href="style.css" />
+    <link rel="stylesheet" href="project.css" />
+    <link rel="stylesheet" href="visuals.css" />
+  </head>
+  <body>
+    <div id="app">
+      <nav>
+        <div class="head">
+          <span class="logo">bb</span><b>Orchestrator</b><span class="grow"></span
+          ><button data-action="nav" aria-label="Collapse sidebar" data-icon="panel"></button>
+        </div>
+        <div id="home"></div>
+        <div class="line label">Project leads<span class="grow"></span><span id="count"></span></div>
+        <div id="leads"></div>
+        <div class="foot">
+          <button data-action="usage" class="use" data-icon="gauge">Usage</button><span class="grow"></span
+          ><span id="sync" class="muted">Connecting…</span
+          ><button data-action="refresh" data-icon="refresh" aria-label="Refresh"></button>
+        </div>
+      </nav>
+      <div id="shade" hidden></div>
+      <main>
+        <header class="head">
+          <button data-action="nav" data-icon="panel" id="menu" aria-label="Open sidebar"></button>
+          <div id="who" class="line"><b>Chief of Staff</b></div>
+          <span class="grow"></span>
+          <button
+            data-action="usage"
+            class="use"
+            id="compactUsage"
+            data-icon="gauge"
+            aria-label="Usage"
+          ></button>
+          <button
+            data-action="monitor"
+            id="monitor"
+            data-icon="panelRight"
+            aria-expanded="false"
+            title="Activity and runs"
+          >
+            Activity
+          </button>
+        </header>
+        <div id="warnings" role="status"></div>
+        <div id="pinned"></div>
+        <div id="stream" role="region" aria-label="Conversation">
+          <div id="history">Loading messages…</div>
+          <section id="updates" aria-label="Chat updates" hidden></section>
+        </div>
+        <footer>
+          <div id="note" role="status"></div>
+          <div id="composer">
+            <textarea
+              id="draft"
+              rows="2"
+              maxlength="16000"
+              aria-label="Message"
+              aria-describedby="destination"
+              placeholder="Loading chat…"
+              disabled
+            ></textarea>
+            <div class="line actions">
+              <button data-action="picker" id="model" aria-expanded="false" disabled>Loading model…</button>
+              <span class="grow"></span>
+              <button
+                data-action="context"
+                id="context"
+                aria-label="Context window"
+                title="Context usage"
+              ></button>
+              <button id="send" aria-keyshortcuts="Enter" disabled>Send</button>
+            </div>
+          </div>
+          <div id="destination"></div>
+          <section id="picker" aria-label="Model picker" hidden>
+            <div id="providers"></div>
+            <label id="find"
+              ><span data-icon="search"></span
+              ><input id="query" type="search" placeholder="Search models" aria-label="Search models"
+            /></label>
+            <div id="preview"></div>
+            <div id="options"></div>
+            <div id="reasoning"></div>
+            <div id="speed"></div>
+          </section>
+        </footer>
+        <section id="project" aria-label="Project summary" hidden>
+          <header class="head">
+            <button data-action="nav" class="projectNav" data-icon="panel" aria-label="Projects"></button>
+            <button data-action="back" data-icon="back" title="Return to the previous chat (Esc)">
+              Back to chat
+            </button>
+            <span class="grow"></span>
+            <button data-action="monitor" data-icon="panelRight" id="projectMonitor">Activity</button>
+          </header>
+          <div id="projectScroll"><div id="overview"></div></div>
+        </section>
+      </main>
+      <aside id="rail" hidden>
+        <div class="head">
+          <b>Activity</b><span class="grow"></span
+          ><button data-action="monitor" data-icon="close" aria-label="Close activity"></button>
+        </div>
+        <div id="activity"></div>
+      </aside>
+    </div>
+    <dialog id="sheet" aria-labelledby="sheetName">
+      <div class="head">
+        <strong id="sheetName"></strong><span class="grow"></span
+        ><button data-action="close" data-icon="close" aria-label="Close"></button>
+      </div>
+      <section id="sheetBody"></section>
+    </dialog>
+    <script src="icons.js"></script>
+    <script src="views.js"></script>
+    <script src="project.js"></script>
+    <script src="visuals.js"></script>
+    <script src="chat.js"></script>
+  </body>
+</html>
