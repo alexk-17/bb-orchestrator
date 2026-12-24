@@ -253,3 +253,21 @@ test("a stored status dated where no Date can go reads as no status, so a reader
   for (const field of ["since", "updateAt", "updatedAt"]) for (const at of [-9e15, 9e15]) assert.equal(decodeStatus(status({ [field]: at })), null, `${field} ${at}`);
   assert.throws(() => new Date(-9e15).toISOString(), RangeError, "the time the decoder keeps out");
 });
+
+test("an optional verified checkpoint survives status storage and never completes the lead plan", () => {
+  const { publish, e, db, advance } = setup();
+  try {
+    const progress = { done: 10, total: 10, unit: "cases" };
+    const update = { at: "Processing complete", working_on: ["Review results"] };
+    const state = publish({ goal: "Evaluate", steps: [{ title: "Review", state: "current" }], update: { ...update, progress } });
+    assert.deepEqual(e.leadStatus("demo")!.update!.progress, progress);
+    assert.equal(state.steps[0]?.state, "current");
+    for (const invalid of [{ done: 11 }, { total: 0 }, { done: -1 }, { done: 0.5 }, { unit: "score" }]) {
+      assert.throws(() => publish({ update: { ...update, progress: { ...progress, ...invalid } } }));
+    }
+    assert.deepEqual(e.leadStatus("demo")!.update!.progress, progress);
+    advance(20);
+    publish({ update });
+    assert.equal(e.leadStatus("demo")!.update!.progress, undefined);
+  } finally { db.close(); }
+});

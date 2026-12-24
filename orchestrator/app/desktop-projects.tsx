@@ -84,6 +84,7 @@ import type { Lane } from "./lanes.ts";
 import { buildProjectNameMap, projectDisplayName, useIdentity } from "./identity.ts";
 import { ProjectPins, pinsCss } from "./pins.tsx";
 import { PathwaysPart } from "./pathways.tsx";
+import { LeadMeter } from "./lead-meter.tsx";
 import { ProjectExpandBody } from "./project-expand.tsx";
 import { ProjectMoreMenu } from "./project-menu.tsx";
 import { WorkstreamRowList, workstreamCss } from "./workstream-lines.tsx";
@@ -871,6 +872,7 @@ function ProjectCard({
 
       {!expandFold.mounted ? <div className="p-status">{projectStatusLine(project)}</div> : null}
 
+      {project.lead && !expanded ? <LeadMeter project={project} now={now} /> : null}
       <StageTrack counts={stageCounts} liveStages={liveStages} settledStages={settle.stages} />
 
       {!expandFold.mounted ? (

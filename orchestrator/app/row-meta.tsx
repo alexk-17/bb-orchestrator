@@ -1,6 +1,8 @@
 import { useDetailQuery } from "./detail-query.ts";
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { ExperimentalThreadRowMetadataProps } from "@get-bb/plugin-sdk/app";
+import { LeadMeter } from "./lead-meter.tsx";
+import { useProgressProjects } from "./progress-projects.tsx";
 import { rpcContract } from "../contract.ts";
 import { touches } from "../change-notice.ts";
 import { RowLine } from "./row-line.tsx";
@@ -26,6 +28,7 @@ function liveRosterIdsFor(data: RowData, phone: boolean): Set<string> {
 
 export function useRowData(): RowData {
   const q = useDetailQuery({ contract: rpcContract, method: "agents", input: null });
+  const projects = useProgressProjects(!!q.data?.some(a => a.role === "lead"));
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refetch = useVisibleRefresh(() => {
     if (timer.current) clearTimeout(timer.current);
@@ -44,7 +47,13 @@ export function useRowData(): RowData {
     }, [refetch]),
     { whileHidden: true },
   );
-  const map = useMemo(() => new Map((q.data ?? []).map((a) => [a.threadId, a])), [q.data]);
+  const map = useMemo<RowData>(() => {
+    const byLead = new Map(projects.map(p => [p.lead!.threadId, p]));
+    return new Map((q.data ?? []).map((a) => {
+      const project = byLead.get(a.threadId);
+      return [a.threadId, a.role === "lead" && project && project.slug === a.project ? { ...a, progressProject: project } : a];
+    }));
+  }, [q.data, projects]);
   useRowIcons(map);
   return map;
 }
@@ -75,5 +84,13 @@ export function RowMeta({ thread, data }: ExperimentalThreadRowMetadataProps<Row
   const phone = useTouchPhone();
   const a = data?.get(thread.id);
   const live = !!(a && data && liveRosterIdsFor(data, phone).has(thread.id));
+  if (a?.progressProject) {
+    return (
+      <span style={{ display: "flex", gap: 6, alignItems: "center", minWidth: 0, width: "100%" }}>
+        <span style={{ minWidth: 0, flex: 1, overflow: "hidden" }}><RowLine a={a} live={live} /></span>
+        <LeadMeter project={a.progressProject} compact now={Date.now()} />
+      </span>
+    );
+  }
   return a ? <RowLine a={a} live={live} /> : null;
 }

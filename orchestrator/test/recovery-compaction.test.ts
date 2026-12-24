@@ -39,6 +39,8 @@ async function bootPlugin(opts: {
   onList?: (q: EventQuery) => Promise<MockEvent[]>;
   onEnvGet?: () => Promise<unknown>;
 }) {
+  const rpc: Record<string, (arg: unknown) => unknown> = {};
+  const notices: { tables: string[] | null }[] = [];
   const sends: SendReq[] = [];
   const queuedUpdates: Record<string, unknown>[] = [];
   const queries: EventQuery[] = [];
@@ -94,6 +96,7 @@ async function bootPlugin(opts: {
             configure: () => {},
             contributeInstructions: () => {},
           };
+        if (k === "realtime") return { publish: (_channel: string, data: { tables: string[] | null }) => notices.push(data) };
         if (k === "events") return { on: (name: string, fn: (ev: any) => void) => listeners.set(name, [...(listeners.get(name) ?? []), fn]) };
         if (k === "sdk")
           return {
@@ -148,7 +151,7 @@ async function bootPlugin(opts: {
           };
         if (k === "cli") return { register: (c: { run: typeof cliRun }) => (cliRun = c.run) };
         if (k === "http") return { route: () => {} };
-        if (k === "rpc") return { register: () => {} };
+        if (k === "rpc") return { register: (_c: unknown, h: typeof rpc) => Object.assign(rpc, h) };
         if (k === "background")
           return {
             service: (name: string, svc: { start: (signal: AbortSignal) => Promise<void> }) => {
@@ -167,6 +170,8 @@ async function bootPlugin(opts: {
     if (waitMs > 0) await new Promise((r) => setTimeout(r, waitMs));
   };
   return {
+    rpc,
+    notices,
     sends,
     queuedUpdates,
     queries,
@@ -835,4 +840,78 @@ test("New project autocompact % setting defaults to 50 and writes the configured
 
   h.dispose();
   raw.close();
+});
+
+test("lead checkpoint is a read-only projection of existing events with no extra query or send", async () => {
+  const root = mkdtempSync(join(scratch, "progress-"));
+  const file = join(root, "data.db");
+  const raw = new DatabaseSync(file);
+  const pre = new Engine(raw as never, { now: Date.now, deliver: async (): Promise<DeliverResult> => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} }, { batchInbox: true });
+  const lead = pre.register("progress-lead", "lead", "fir");
+  pre.setCompactCursor(lead.threadId, 10);
+  pre.setStatus(lead.threadId, "active");
+  const status = pre.publishStatus(lead, { goal: "Evaluate", steps: [{ title: "Report", state: "current" }] });
+  const events: MockEvent[] = [];
+  const h = await bootPlugin({ root, file, raw, byThread: new Map([[lead.threadId, events]]) });
+  try {
+    const before = h.queries.length;
+    const at = Date.now() + 1;
+    events.push({ seq: 11, type: "item/completed", createdAt: at, data: { item: { type: "agentMessage", text: "Run processed 32/40 jobs" } } });
+    await h.emit("experimental_thread.events", { thread: { id: lead.threadId, status: "active" }, sequence: 11 });
+    const rows = await h.rpc.projects!(null) as import("../contract.ts").Projects;
+    const row = rows.find(r => r.slug === "fir")!;
+    assert.deepEqual(row.reportedProgress, { at, done: 32, total: 40, unit: "jobs" });
+    assert.equal(row.status?.updatedAt, status.updatedAt);
+    assert.equal(h.queries.length - before, 1);
+    assert.equal(h.sends.length, 0);
+  } finally {
+    h.dispose();
+    if (raw.isOpen) raw.close();
+  }
+});
+
+test("the runner CLI pushes a project refresh while its lead is asleep, without mail or a model turn", async () => {
+  const root = mkdtempSync(join(scratch, "runner-"));
+  const file = join(root, "data.db");
+  const raw = new DatabaseSync(file);
+  const pre = new Engine(raw as never, { now: Date.now, deliver: async (): Promise<DeliverResult> => ({ delivery: "sent" }), mirror: () => {}, changed: () => {}, log: () => {} }, { batchInbox: true });
+  const lead = pre.register("lead-r", "lead", "checks");
+  const worker = pre.register("worker-r", "thread", "checks", lead.threadId);
+  pre.setStatus(lead.threadId, "idle");
+  pre.setStatus(worker.threadId, "idle");
+  const h = await bootPlugin({ root, raw, file, byThread: new Map() });
+  const stop = new AbortController();
+  const service = h.services.get("memory")!(stop.signal);
+  const run = (threadId: string | null, ...args: string[]) => h.cliRun(["progress", ...args], { threadId, cwd: null });
+  try {
+    const waitFor = async (check: () => boolean) => {
+      const end = Date.now() + 3000;
+      while (!check() && Date.now() < end) await new Promise(r => setTimeout(r, 20));
+      assert.ok(check(), "expected a realtime notice");
+    };
+    await waitFor(() => h.notices.length > 0);
+    h.notices.length = 0;
+    const initial = await h.rpc.projects!(null) as import("../contract.ts").Projects;
+    const idle = initial.find(r => r.slug === "checks")!;
+    assert.equal(Object.hasOwn(idle, "runs"), false);
+    assert.equal(Object.hasOwn(idle, "reportedProgress"), false);
+    assert.equal((await run(null, "start", "job-1", "10", "files")).exitCode, 1);
+    assert.equal((await run("unknown", "start", "job-1", "10", "files")).exitCode, 1);
+    assert.equal((await run(worker.threadId, "start", "job-1", "10", "files")).exitCode, 0);
+    assert.equal((await run(lead.threadId, "update", "job-1", "4")).exitCode, 1);
+    assert.equal((await run(worker.threadId, "update", "job-1", "4")).exitCode, 0);
+    await waitFor(() => h.notices.some(n => n.tables?.includes("runner_progress")));
+    const rows = await h.rpc.projects!(null) as import("../contract.ts").Projects;
+    const row = rows.find(r => r.slug === "checks")!;
+    assert.equal(Object.hasOwn(row, "reportedProgress"), false);
+    assert.equal(row.runs?.[0]?.done, 4);
+    assert.equal(row.lead?.status, "idle");
+    assert.equal(row.status, null);
+    assert.equal(h.sends.length, 0);
+  } finally {
+    stop.abort();
+    await service;
+    h.dispose();
+    if (raw.isOpen) raw.close();
+  }
 });

@@ -1,9 +1,9 @@
-import type { Roster } from "../contract.ts";
+import type { Roster, Projects } from "../contract.ts";
 import { rowIconCss } from "./faces.ts";
 import { sectionCss, type SidebarSection } from "./accent.ts";
 import { rosterMotionCss } from "./motion.ts";
 
-export type RowData = Map<string, Roster[number]>;
+export type RowData = Map<string, Roster[number] & { progressProject?: Projects[number] }>;
 
 export const GROUP_SEL = "[data-sidebar-section-id], [data-sidebar-project-id]";
 const LABEL_SEL = '[data-sidebar="group-label"]';

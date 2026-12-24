@@ -25,7 +25,7 @@ export const READS = {
   config: ["multiplayer_boards", "projects", "review_queue_state"],
   needsYou: ["owner_actions", "agents", STATUS, "decisions", PR_EVENTS, "pr_readings", "prs", BB],
   board: ["scope_messages", "agents", STATUS, "board", "decisions", "events", "pr_readings", "prs", "projects", "role_moves", "rules", "waits", "xp", ...ITEMS],
-  projects: [...DISCUSSION, "agents", STATUS, "board", "decisions", "deliverables", "events", "handed_off_prs", "inbox_entries", "lead_status", "owner_actions", "pr_readings", "project_order", "projects", "prs", "scoping_tasks", "spawns", "waits", "xp", ...ITEMS],
+  projects: ["runner_progress", ...DISCUSSION, "agents", STATUS, "board", "decisions", "deliverables", "events", "handed_off_prs", "inbox_entries", "lead_status", "owner_actions", "pr_readings", "project_order", "projects", "prs", "scoping_tasks", "spawns", "waits", "xp", ...ITEMS],
   plans: ["lead_status", "tasks"],
   agents: ["agents", STATUS, "projects", "xp", BB],
   projectAgents: ["agents", STATUS, "board", PR_EVENTS, "pr_readings", "projects", "prs", "scoping_tasks", "spawn_intents", "spawns", "xp", BB],

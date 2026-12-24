@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { measureSchema, type Measure, freshFor } from "./run-progress.ts";
 import { fromJson } from "../blocks.ts";
 import { ownerRequestFields } from "../owner-action-schema.ts";
 
@@ -18,7 +19,7 @@ export const LIST_WAIT_KINDS = ["owner", "pr", "thread", "ci", "external", ...EX
 export type ListWaitKind = (typeof LIST_WAIT_KINDS)[number];
 
 /** A status older than this is stale: the page says so, and the lead is nudged once. */
-export const STATUS_STALE_MS = 2 * 3_600_000;
+export const STATUS_STALE_MS = freshFor;
 /** Short caps ("way less text"). Enforced here, never in the tool schema: a running agent keeps the schema it started with. */
 export const STATUS_CAPS = { goal: 100, steps: 8, step: 48, label: 60, ref: 300, who: 40, waits: 3, blockers: 3, blocker: 100, workingOn: 3, bullet: 90, updateLine: 140 } as const;
 
@@ -53,6 +54,7 @@ export interface LeadStatus {
 }
 
 export interface StatusUpdate {
+  progress?: Measure;
   workingOn: string[];
   at: string;
   needs: string;
@@ -95,6 +97,7 @@ export const statusParams = z.object({
     .preprocess(
       fromJson,
       z.object({
+        progress: z.preprocess(fromJson, measureSchema).nullish().describe("Verified count from one run: {done,total,unit}. Never estimate or use scores. Omit if unknown."),
         working_on: z.preprocess(fromJson, z.union([z.string(), z.array(z.string()).max(20)])).nullish(),
         at: z.string().max(4000).nullish(),
         needs: z.string().max(4000).nullish(),
@@ -146,7 +149,7 @@ export const leadStatusSchema = z.object({
   waitingOn: z.object({ kind: z.enum(WAIT_KINDS), ref: z.string().nullable(), label: z.string().nullable() }),
   waits: z.array(z.object({ kind: z.enum(LIST_WAIT_KINDS), ref: z.string().nullable(), label: z.string().nullable(), who: z.string().nullable(), since: stamp })).optional(),
   blockers: z.array(z.string()),
-  update: z.object({ workingOn: z.array(z.string()), at: z.string(), needs: z.string(), updateAt: stamp }).nullish(),
+  update: z.object({ progress: measureSchema.optional(), workingOn: z.array(z.string()), at: z.string(), needs: z.string(), updateAt: stamp }).nullish(),
   updatedAt: stamp,
   by: z.string(),
 });
@@ -299,7 +302,9 @@ export function normalizeStatus(
       const needs = line(u.needs ?? "");
       if (at.length > STATUS_CAPS.updateLine) return { refusal: over(`${f}at`, at.length, STATUS_CAPS.updateLine, "Say where it stands in one line: shorter, plain words") };
       if (needs.length > STATUS_CAPS.updateLine) return { refusal: over(`${f}needs`, needs.length, STATUS_CAPS.updateLine, "Say what it needs in one line: shorter, plain words") };
-      out.update = { workingOn, at, needs, updateAt: ctx.now };
+      const progress = p.update?.progress;
+      if (progress && progress.done > progress.total) return { refusal: "update.progress.done cannot exceed total" };
+      out.update = { workingOn, at, needs, updateAt: ctx.now, ...(progress ? { progress } : {}) };
     }
   }
   const current = out.steps.filter((s) => s.state === "current").length;

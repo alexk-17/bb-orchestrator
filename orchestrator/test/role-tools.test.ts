@@ -16,7 +16,7 @@ after(() => {
 });
 
 const KV_KEY = "roleTools";
-type Configure = (context: unknown) => { instructions?: string; tools: (string | { name: string })[] };
+type Configure = (context: unknown) => { instructions?: string; skills: string[]; tools: (string | { name: string })[] };
 type Service = { start(signal: AbortSignal): Promise<void> };
 type World = ReturnType<typeof world>;
 
@@ -42,6 +42,7 @@ async function load(w: World, scopeDiscussion = false) {
   const services = new Map<string, Service>();
   let changeScope: (enabled: boolean) => void;
   let configure: Configure | null = null;
+  let guide: (ctx:{threadId:string})=>string|null = ()=>null;
   const noop: any = new Proxy(function () {}, { get: (_t, k) => (k === "then" ? undefined : noop), apply: () => noop });
   const sdk = {
     threads: {
@@ -72,7 +73,7 @@ async function load(w: World, scopeDiscussion = false) {
             },
           };
         if (k === "storage") return { database: () => w.db, kv };
-        if (k === "agents") return new Proxy({ configure: (p: Configure) => void (configure = p) }, { get: (a: any, n) => a[n] ?? noop });
+        if (k === "agents") return new Proxy({ contributeInstructions:(g: typeof guide)=>void (guide=g), configure: (p: Configure) => void (configure = p) }, { get: (a: any, n) => a[n] ?? noop });
         if (k === "sdk") return new Proxy(sdk, { get: (s: any, n) => s[n] ?? noop });
         if (k === "background") return { service: (name: string, s: Service) => void services.set(name, s) };
         if (k === "log") return { info: () => {}, warn: () => {}, error: () => {} };
@@ -92,7 +93,7 @@ async function load(w: World, scopeDiscussion = false) {
       provider: { id: "claude-code", model: "m", capabilities: { supportsNativeUserQuestion: false } },
     });
   const toolsOf = (threadId: string) => configOf(threadId).tools.map(t => typeof t === "string" ? t : t.name);
-  return { services, toolsOf, configOf, changeScope: changeScope! };
+  return { services, toolsOf, configOf, guideFor:(threadId:string)=>guide({threadId}), changeScope: changeScope! };
 }
 
 async function activate(w: World) {
@@ -298,4 +299,21 @@ test("activation checks the effective tools after discussion was enabled offline
   assert.deepEqual(notices(w).map(n => n.recipient), ["lead:alpha"]);
   await activate(w);
   assert.equal(notices(w).length, 1);
+});
+
+test("both inbox modes supply role-specific visual guidance to idle leads and the CoS with no dispatch", async () => {
+  for (const batch of [true,false]) {
+    const w = world(batch);
+    const h = await load(w);
+    for (const [threadId, skill] of [["T-la","bb-lead-progress"],["T-cos","bb-cos-brief"],["T-st",""],["T-w1",""]]) {
+      const config = h.configOf(threadId);
+      assert.deepEqual(config.skills.filter(s=>s.startsWith("bb-")), skill?[skill]:[]);
+      const text = h.guideFor(threadId)!;
+      assert.ok(text.includes("inbox"));
+      if (skill) assert.ok(text.includes(skill));
+      else assert.doesNotMatch(text,/bb-(lead-progress|cos-brief)/);
+    }
+    assert.equal(h.guideFor("unregistered"),null);
+    assert.deepEqual(w.sent,[]);
+  }
 });

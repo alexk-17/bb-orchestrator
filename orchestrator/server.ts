@@ -1,3 +1,4 @@
+import { roleSkills, visualGuidance } from "./core/visual-guidance.ts";
 import { ScopeConflict } from "./core/scope-discussion.ts";
 import { scopeBadge } from "./core/owner-turn.ts";
 import { projectTrails } from "./core/project-trail.ts";
@@ -19,6 +20,8 @@ import { type DeliverPlace, type OutputPlace, type ProofInput, SCOPING_SUMMARY_M
 import { type HostOfflineReleaseResult, inboxToolResult as ok, NUDGE_RE, queuedWakeLabel, type WakeMeta } from "./core/batch-inbox.ts";
 import { deliverBlocks, deliverPoints, fromJson, inputBlocksSchema, lessTextRefusal, looksLikeCode } from "./blocks.ts";
 import { CARD_CAPS, DELIVER_BUDGET, deliverBudgetRefusal } from "./core/caps.ts";
+import { observeMessage, ReportCache, type MessageSample } from "./core/lead-reports.ts";
+import { reportRun, readRuns } from "./core/runner.ts";
 import { ignoredTopLevelUpdate, planOf, statusParams, statusLine } from "./core/status.ts";
 import { type DirectImage, MAX_IMAGE_BYTES, imageInput, safeName, sniff } from "./core/direct-images.ts";
 import { checkAnswers, toQuestions } from "./interactions.ts";
@@ -2511,7 +2514,7 @@ export default async function plugin(bb: BbPluginApi) {
     if (mem.map) recordFolder(mem.map.folder, mem.map.project);
     return {
       tools: [...effectiveRoleTools(TOOLS_BY_ROLE, engine.settings.scopeDiscussion)[role], ...mem.tools],
-      skills: mem.tools.length ? ["orchestrator", "memory"] : ["orchestrator"],
+      skills: roleSkills(role, mem.tools.length > 0),
       instructions: [
         roleBrief(ownerWords(cfg.ownerName))[role],
         role === "lead" && engine.settings.scopeDiscussion && "For a scope discussion use orch_scope_respond(decisionId, replyTo, text, retryKey) for each pending owner note. Acknowledging mail leaves the turn open. Use orch_ask(revises, why) to revise your own question.",
@@ -2529,9 +2532,11 @@ export default async function plugin(bb: BbPluginApi) {
   bb.agents.contributeInstructions(({ threadId }) => {
     const a = threadId ? engine.agentByThread(threadId) : null;
     if (!a) return null;
-    if (!engine.settings.batchInbox) return `[orchestrator] Your current inbox (as of ${new Date().toISOString()}):\n${engine.inbox(a).text}`;
+    const guide = visualGuidance(a.role);
+    const suffix = guide ? "\n\n" + guide : "";
+    if (!engine.settings.batchInbox) return `[orchestrator] Your current inbox (as of ${new Date().toISOString()}):\n${engine.inbox(a).text}` + suffix;
     const delivery = "Batch inbox: a debounced wake carries your unread mail and its cursor (hidden from the owner's transcript; any owner message stays visible). Handle it, then orch_ack(through=<cursor>). Keep your reply to a wake silent or to one short line (save full replies for the owner's own messages). Replies do not ack unread. INFO stays quiet unless needs_reply or due. Decision outcomes still use orch_ack(id,outcome). After compacting, call orch_inbox(recovery=true) to re-pull fresh state from the DB. ";
-    return `[orchestrator] ${delivery}Your current recovery view (not a digest read; as of ${new Date().toISOString()}):\n${engine.inbox(a).text}`;
+    return `[orchestrator] ${delivery}Your current recovery view (not a digest read; as of ${new Date().toISOString()}):\n${engine.inbox(a).text}` + suffix;
   });
 
   bb.events.on("thread.created", async ({ thread }) => {
@@ -2850,6 +2855,7 @@ export default async function plugin(bb: BbPluginApi) {
     return "sent";
   }
 
+  const leadReports = new ReportCache();
   type CompactEvRow = { seq: number | string; type?: string; createdAt?: number | string; data?: { item?: { type?: string } } };
   const parseEventTime = (v: unknown): number | null => {
     if (typeof v === "number" && Number.isFinite(v)) return v;
@@ -2892,6 +2898,7 @@ export default async function plugin(bb: BbPluginApi) {
     threadId: string,
     after: number | null,
     signal?: AbortSignal,
+    onMessage?: (sample: MessageSample) => void,
   ): Promise<{ maxSeq: number; events: CompactAnchor[]; foundAny: boolean; drained: boolean }> {
     const events: CompactAnchor[] = [];
     let maxSeq = after ?? 0;
@@ -2970,6 +2977,10 @@ export default async function plugin(bb: BbPluginApi) {
         foundAny = true;
         if (s > maxSeq) maxSeq = s;
         if (s > pageMax) pageMax = s;
+        if (onMessage && r.type === "item/completed" && r.data?.item?.type === "agentMessage") {
+          const sample = observeMessage(s, parseEventTime(r.createdAt), r.data.item, Date.now());
+          if (sample) onMessage(sample);
+        }
         const kind = compactionKind(r);
         if (kind) events.push({ seq: s, kind, createdAt: parseEventTime(r.createdAt) });
       }
@@ -3004,8 +3015,18 @@ export default async function plugin(bb: BbPluginApi) {
       const liveAfter = after !== null ? Math.max(after, compactLiveScanned.get(threadId) ?? 0) : null;
       if (after !== null && typeof trigger.hintSeq === "number" && trigger.hintSeq <= (liveAfter ?? after)) return;
       const scanFrom = trigger.hintSeq !== undefined ? liveAfter : after;
-      const { maxSeq, events, foundAny, drained } = await scanCompactions(threadId, scanFrom, signal);
+      // Reuse the existing live item stream. No extra reads, background
+      // polling or history backfill, and a display hint never changes a plan.
+      const latest: { message?: MessageSample } = {};
+      const collect = startAgent.role === "lead" ? (sample: MessageSample) => {
+        if (!latest.message || sample.seq > latest.message.seq) latest.message = sample;
+      } : undefined;
+      const { maxSeq, events, foundAny, drained } = await scanCompactions(threadId, scanFrom, signal, collect);
       if (disposed || signal?.aborted) return;
+      if (latest.message && leadReports.accept(threadId, latest.message)) {
+        reads.bump();
+        changed(["lead_status"]);
+      }
       const baseSeq = scanFrom ?? 0;
       const nextCursor = Math.max(
         baseSeq,
@@ -3771,6 +3792,7 @@ export default async function plugin(bb: BbPluginApi) {
     },
     projects(): Projects {
       const agents = engine.agents();
+      const runs = readRuns(db);
       const states = engine.prStates();
       const summaries = engine.projectSummaries(states);
       const direct = engine.directLines();
@@ -3783,6 +3805,9 @@ export default async function plugin(bb: BbPluginApi) {
       return projects.map((p) => {
         const lead = agents.find((a) => a.role === "lead" && a.project === p.slug && a.status !== "archived");
         const status = statuses.get(p.slug) ?? null;
+        const reporting = lead && p.heldAt == null && p.archivedAt == null ? lead : null;
+        const attempts = reporting && runs.get(reporting.threadId);
+        const report = reporting && leadReports.read(reporting.threadId, status?.updatedAt ?? 0, Date.now());
         return {
           slug: p.slug,
           name: projectDisplayName(p.slug),
@@ -3796,6 +3821,9 @@ export default async function plugin(bb: BbPluginApi) {
           threads: agents.filter((a) => a.role === "thread" && a.project === p.slug).length,
           openPlans: engine.openPlans(p.slug),
           status,
+          // BB validates RPC results before serialization. Omit missing optional keys.
+          ...(attempts ? { runs: attempts } : {}),
+          ...(report ? { reportedProgress: report } : {}),
           summary: summaries.get(p.slug) ?? null,
           trail: trails.get(p.slug) ?? [],
           direct: direct.get(p.slug) ?? null,
@@ -5373,6 +5401,7 @@ export default async function plugin(bb: BbPluginApi) {
 
   const usage = [
     "bb orchestrator status",
+    "bb orchestrator progress start <id> <total> <unit> | progress update|finish|fail|cancel <id> <done>",
     "bb orchestrator integration import <json-file> | integration receipts <source> [after-sequence] [limit] | integration heartbeat <source> [--every <minutes>]",
     "bb orchestrator adopt <threadId> <role> --approval <reference> [--project <slug>] [--parent <threadId>]",
     "bb orchestrator role set <threadId> <cos|steward|lead|thread> [<project>]",
@@ -5417,6 +5446,18 @@ export default async function plugin(bb: BbPluginApi) {
             const ti = rest.indexOf("--title");
             const r = engine.pin(slug, target, { title: ti >= 0 ? (rest[ti + 1] ?? null) : null, by }, await pinPlace(slug));
             return out(`${r.created ? "pinned" : "already pinned"} ${r.pin.id}: ${r.pin.title}`);
+          }
+          case "progress": {
+            if (!self?.project || (self.role !== "lead" && self.role !== "thread") ||
+                self.status === "archived" || self.status === "stopped")
+              throw new EngineError("forbidden", "Run progress requires an active project lead or worker context");
+            const project = engine.project(self.project);
+            const lead = engine.agents().find(a => a.project === self.project && a.role === "lead" && a.status !== "archived");
+            if (!project || project.archivedAt != null || project.heldAt != null || !lead || lead.status === "stopped")
+              throw new EngineError("forbidden", "Project is not accepting progress");
+            const result = reportRun(db, { project: self.project, lead: lead.threadId, writer: self.threadId }, rest);
+            if (result.changed) changed(["runner_progress"]);
+            return out(JSON.stringify(result.run));
           }
           case "status": {
             const lines = engine.agents().map((a) => `${a.address.padEnd(24)} ${a.role.padEnd(8)} ${a.status.padEnd(8)} ${a.threadId} parent=${a.parentThreadId ?? "none"}`);
