@@ -1,3 +1,4 @@
+import { ProjectBrief } from "./project-brief-view.tsx";
 import { sectionColor } from "./accent.ts";
 import { memo, useCallback, useMemo, useRef } from "react";
 import { useBbNavigate } from "@get-bb/plugin-sdk/app";
@@ -1075,6 +1076,7 @@ export const ProjectExpandBody = memo(function ProjectExpandBody({
         ) : null}
       </section>
 
+      <ProjectBrief key={project.slug} project={project} now={now} />
       {boardLoading && workstreams.length === 0 ? (
         <section className="pe-sec" data-expand-section="workstreams">
           <WorkstreamRowsSkeleton rows={Math.max(1, Math.min(project.threads || 3, 4))} phone={phone} />
