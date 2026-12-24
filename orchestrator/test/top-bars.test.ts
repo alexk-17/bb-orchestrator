@@ -5,7 +5,7 @@ import { test } from "node:test";
 
 const src = (f: string) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
 
-test("no tab strip in a pane; the navigation is drawn once, outside the panes, at a fixed width", () => {
+test("no tab strip in a pane; the navigation is drawn once, outside the panes, at a width independent of badge counts", () => {
   const panes = src("app/panes.tsx");
   assert.doesNotMatch(panes, /<Tabs\b|TabsList|data-tab-strip/, "no page picker or tabs in a pane");
   // the owner (2026-11-20, the split tree): a pane header holds Split right, Split down and Close, nothing else
@@ -14,7 +14,9 @@ test("no tab strip in a pane; the navigation is drawn once, outside the panes, a
   const shell = app.slice(app.indexOf('<div className="flex min-h-0 flex-1">'));
   assert.ok(shell.indexOf("<PageSidebar ") >= 0 && shell.indexOf("<PageSidebar ") < shell.indexOf("<PaneLayout"), "the Sidebar sits before the panes, not in them");
   assert.ok(shell.indexOf("<BottomBar ") > shell.indexOf("<PaneLayout"), "the bottom bar sits under the panes");
-  assert.match(src("app/page-nav.tsx"), /"--sidebar-width": "14rem"/, "a fixed width: a count coming or going moves nothing");
+  const nav = src("app/page-nav.tsx").replace(/\s/g, "");
+  assert.ok(nav.includes('usePanelSize("sidebar")'));
+  assert.ok(nav.includes('width:rail?"3rem":"min(40vw,"+constrain(size.value??256,200,480)+"px)"'), "only available space and user resizing change the width");
 });
 
 // The owner (2026-11-20) on the docked Chief of Staff input bar: "we can't have the input bar showing up, disappearing,

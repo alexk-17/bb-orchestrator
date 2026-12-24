@@ -1,3 +1,8 @@
+import { ProjectSummary } from "./app/project-summary.tsx";
+import { useObservedProjects } from "./app/chat-state.ts";
+import { AutoTag, LiveDirective, ResultDirective } from "./app/chat-widgets.tsx";
+import { LeadThread } from "./app/lead-directory.tsx";
+import { ScopeProposal, ProjectTag } from "./app/scope-proposal.tsx";
 import { useDetailQuery } from "./app/detail-query.ts";
 import { actions } from "./app/action-cache.ts";
 import { useActionQuery } from "./app/action-query.ts";
@@ -155,7 +160,7 @@ function saveJournal(j: Journal) {
 const HINT_KEY = "orchestrator.hint.drag.v1";
 
 function titleOf(r: Route, projectNames?: ProjectNames): string {
-  if (r.view === "projects" && r.path[0]) return projectDisplayName(r.path[0], projectNames);
+  if ((r.view === "projects" || r.view === "chat") && r.path[0]) return projectDisplayName(r.path[0], projectNames);
   return MAIN.find((m) => m.id === r.view)?.label ?? WATCH.find((w) => w.id === r.view)?.label ?? VIEWS.find((v) => v.id === r.view)?.label ?? r.view;
 }
 
@@ -299,10 +304,18 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const noRoom = () => say(rail ? "No room for another pane" : "No room for another pane. Collapse the Sidebar for more");
   // read when the Sidebar can have changed width, never after every commit: each read restyles bb's whole page
   useLayoutEffect(() => {
-    const w = root.current?.querySelector("[data-page-sidebar]")?.getBoundingClientRect().width;
-    if (!w || Math.round(w) === sideW.current[rail ? "rail" : "open"]) return;
-    sideW.current = { ...sideW.current, [rail ? "rail" : "open"]: Math.round(w) };
-    draw();
+    const sidebar = root.current?.querySelector("[data-page-sidebar]")?.parentElement;
+    if (!sidebar) return;
+    const measure = () => {
+      const w = Math.round(sidebar.getBoundingClientRect().width);
+      if (!w || w === sideW.current[rail ? "rail" : "open"]) return;
+      sideW.current = { ...sideW.current, [rail ? "rail" : "open"]: w };
+      draw();
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(sidebar);
+    return () => observer.disconnect();
   }, [rail, compact]);
   const shown = new Set(solo ? [findPane(layout, layout.focus)?.route.view] : panes(layout.root).map((p) => p.route.view));
 
@@ -315,10 +328,10 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
   const wakeRules = useDetailQuery({ contract: rpcContract, method: "wakeRules", input: null, enabled: shown.has("settings") });
   const config = useDetailQuery({ contract: rpcContract, method: "config", input: null });
   const alerts = useDetailQuery({ contract: rpcContract, method: "feed", input: { cursor: null, filter: "alerts" } });
-  const readProjects = shown.has("projects");
+  const readProjects = (!compact && !rail) || shown.has("projects") || shown.has("chat");
   const projectsRead = useActionQuery("projects", useDetailQuery({ contract: rpcContract, method: "projects", input: null, enabled: readProjects }), actions.projects, readProjects);
   const plans = useDetailQuery({ contract: rpcContract, method: "plans", input: null, enabled: readProjects });
-  const projectsData = useMemo(() => withPlans(projectsRead.data, plans.data), [projectsRead.data, plans.data]);
+  const projectsData = useObservedProjects(useMemo(() => withPlans(projectsRead.data, plans.data), [projectsRead.data, plans.data]));
   const projects = useMemo(() => ({ ...projectsRead, data: projectsData }), [projectsRead, projectsData]);
   // the Projects tab's lanes read the agents too
   const agents = useDetailQuery({ contract: rpcContract, method: "projectAgents", input: null, enabled: shown.has("projects") });
@@ -757,6 +770,18 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
     const to = (r: Route, how: "push" | "replace" = "push") => (how === "push" && besideNext.current && Date.now() - besideNext.current < 1000 ? ((besideNext.current = 0), openInBeside(id, r)) : act(id, r, how));
     const twoPane = isTwoPane(touch, width, height, { wasOn: twoPaneLatch.current.get(id) ?? false, editing });
     twoPaneLatch.current.set(id, twoPane);
+    // A direct thread is bound to its project. Never fall back to the CoS for a missing lead.
+    const items = [...queue,...reviews];
+    const review = (item: string) => to({ view: reviews.some(x=>x.id===item)?"deliverables":"projects", path:[], params:{ item } });
+    const summary=(slug:string)=>to({view:"projects", path:[slug], params:{summary:"1"}});
+    const project=route.path[0];
+    if (route.view==="projects" && project && route.params.summary) return <ProjectSummary key={project} slug={project} projects={projects.data}
+      items={items} open={review} back={()=>to(rootOf("chat"))} chat={()=>to({view:"chat",path:[project],params:{}})}
+      details={()=>to({view:"projects",path:[project],params:{}})}/>;
+    const leadSlug = route.view === "chat" ? route.path[0] : undefined;
+    if (leadSlug) return <LeadThread key={leadSlug} items={items} onDecision={review} projects={projects.data} slug={leadSlug} width={width}
+      onBack={() => to(rootOf("chat"))}
+      onProject={() => summary(leadSlug)} />;
     switch (route.view) {
       case "deliverables":
         if (twoPane) {
@@ -788,7 +813,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
           />
         );
       case "chat":
-        return <CosChat cos={chatNav.data?.cos} width={width} agents={board.data?.agents} refetchAll={refetchAll} />;
+        return <CosChat width={width} items={items} onDecision={review} onChat={slug=>to({ view:"chat", path:[slug], params:{} })} cos={chatNav.data?.cos} projects={projects.data} onProject={summary} agents={board.data?.agents} refetchAll={refetchAll} />;
       case "projects": {
         const needsProject = route.params.project ?? null;
         const withProject = (params: Record<string, string>) =>
@@ -936,7 +961,11 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
       <ShortcutUi onGo={go} />
       <DeliverablePrefetch />
       <div className="flex min-h-0 flex-1">
-        {!compact ? <PageSidebar nav={nav} view={picking?.mode === "split" ? "" : focusedView} counts={counts} rail={rail} onToggle={() => {
+        {!compact ? <PageSidebar nav={nav} directory={{
+              projects: projects.data,
+              current: focusedView === "chat" || focusedView === "projects" ? focused.route.path[0] : undefined,
+              onOpen: (slug, view) => act(lay.current!.focus, { view, path: [slug], params: view==="projects"?{summary:"1"}:{} }, "push")
+            }} view={picking?.mode === "split" || (focusedView === "chat" && focused.route.path[0]) ? "" : focusedView} counts={counts} rail={rail} onToggle={() => {
               setRailChoice({ ...railChoice, [kind]: !rail });
               saveRail(!rail, kind === "touch");
             }} onGo={go} onBeside={openBeside} onDrag={onNavDrag} /> : null}
@@ -952,6 +981,7 @@ function OrchestratorPanel({ subPath }: PluginNavPanelProps) {
               wide={(v) => v === "projects" || v === "deliverables" || v === "open-prs" || v === "multiplayer" || v === "coderabbit"}
               paneActive={(r) => {
                 if (r.view === "chat") {
+                  if (r.path[0]) return projects.data?.some(p => p.slug === r.path[0] && p.lead?.status === "active") ?? false;
                   const cosId = chatNav.data?.cos?.threadId;
                   return (board.data?.agents ?? agents.data ?? []).some(
                     (a) => ((cosId && a.threadId === cosId) || a.role === "cos") && a.status === "active",
@@ -1000,6 +1030,11 @@ function usePageTitle({ subPath }: PluginNavPanelProps) {
 }
 
 export default definePluginApp((app) => {
+  app.slots.experimental_messageMetadata?.({ id: "orch-context", placement:"above", component: AutoTag });
+  app.slots.messageDirective({ id: "orch-live", component: LiveDirective });
+  app.slots.messageDirective({ id: "orch-result", component: ResultDirective });
+  app.slots.messageDirective({ id: "orch-scope", component: ScopeProposal });
+  app.slots.messageDirective({ id: "orch-project", component: ProjectTag });
   app.slots.navPanel({
     id: "orchestrator",
     title: "Orchestrator",

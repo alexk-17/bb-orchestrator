@@ -1,4 +1,8 @@
-import type { CSSProperties, MouseEvent, PointerEvent, ReactNode } from "react";
+import { constrain } from "./panel-size.ts";
+import { Divider, usePanelSize, SizedSection } from "./panel-resize.tsx";
+import {UsageShortcut} from "./provider-credit.tsx";
+import { LeadDirectory, type DirectoryProps } from "./lead-directory.tsx";
+import type { MouseEvent, PointerEvent, ReactNode } from "react";
 import {
   Activity,
   Bell,
@@ -103,7 +107,8 @@ function SubLink({ active, count, onClick, onBeside, onDrag, besideLabel, childr
   );
 }
 
-export function PageSidebar({ nav, view, counts, rail, onToggle, onGo, onBeside, onDrag }: {
+export function PageSidebar({ directory, nav, view, counts, rail, onToggle, onGo, onBeside, onDrag }: {
+  directory?: DirectoryProps;
   nav: Nav;
   view: string;
   counts: Record<string, Count>;
@@ -113,6 +118,7 @@ export function PageSidebar({ nav, view, counts, rail, onToggle, onGo, onBeside,
   rail: boolean;
   onToggle: () => void;
 }) {
+  const size=usePanelSize("sidebar");
   const subsOf = (m: NavLink & { subs?: NavLink[] }) => [...(m.subs ?? []), ...(nav.sections[m.id] ?? [])];
 
   const renderItem = (item: NavLink & { subs?: NavLink[] }) => {
@@ -156,21 +162,24 @@ export function PageSidebar({ nav, view, counts, rail, onToggle, onGo, onBeside,
   };
 
   return (
-    <SidebarProvider open={!rail} className="min-h-0 w-auto shrink-0" style={{ "--sidebar-width": "14rem" } as CSSProperties}>
+    <SidebarProvider open={!rail} className="min-h-0 w-auto shrink-0">
       <div className="group flex min-h-0" data-collapsible={rail ? "icon" : ""} data-state={rail ? "collapsed" : "expanded"}>
-        <Sidebar collapsible="none" aria-label="Orchestrator" className={cn("border-r", rail && "w-(--sidebar-width-icon)")} data-page-sidebar="" data-rail={rail || undefined}>
+        <Sidebar collapsible="none" aria-label="Orchestrator"
+          style={{ width: rail ? "3rem" : "min(40vw, " + constrain(size.value ?? 256, 200, 480) + "px)" }}
+          className={cn("border-r", rail && "w-(--sidebar-width-icon)")} data-page-sidebar="" data-rail={rail || undefined}>
           <SidebarHeader className={cn("pb-0", rail && RAIL_TOUCH_PAD)}>
             <SidebarMenu>
-              <SidebarMenuItem>
+              <SidebarMenuItem className="flex items-center gap-2">
                 <SidebarMenuButton type="button" tooltip={rail ? "Expand sidebar" : undefined} aria-label={rail ? "Expand sidebar" : "Collapse sidebar"} data-sidebar-toggle="" onClick={onToggle} className={cn("text-muted-foreground", rail && RAIL_TOUCH_BUTTON)}>
-                  <PanelLeft />
+                  <PanelLeft />{!rail && <span className="text-xs font-semibold text-foreground">Orchestrator</span>}
                 </SidebarMenuButton>
               </SidebarMenuItem>
             </SidebarMenu>
           </SidebarHeader>
           <SidebarContent>
+          <SizedSection id="navigation" label="navigation" min={68} max={560} limit="45vh">
             <SidebarGroup data-nav-group="main" className={rail ? RAIL_TOUCH_PAD : undefined}>
-              <SidebarMenu>{nav.main.map(renderItem)}</SidebarMenu>
+              <SidebarMenu>{nav.main.map(item => renderItem(item.id === "chat" ? { ...item, label: "Chief of Staff" } : item))}</SidebarMenu>
             </SidebarGroup>
             {rail ? <Separator className="mx-2 w-auto" /> : null}
             <SidebarGroup data-nav-group="watch" className={rail ? cn(RAIL_TOUCH_PAD, "py-1") : undefined}>
@@ -186,12 +195,16 @@ export function PageSidebar({ nav, view, counts, rail, onToggle, onGo, onBeside,
                 </SidebarGroup>
               </>
             ) : null}
+            </SizedSection>
+            {!rail && directory && <LeadDirectory {...directory} />}
           </SidebarContent>
           <SidebarFooter data-nav-group="bottom" className={cn("pt-0", rail && RAIL_TOUCH_PAD)}>
             <Separator className="mb-1" />
+            <UsageShortcut rail={rail}/>
             <SidebarMenu>{nav.bottom.map(renderItem)}</SidebarMenu>
           </SidebarFooter>
         </Sidebar>
+        {!rail && <Divider size={size} label="navigation and leads" initial={256} min={200} max={480} x/>}
       </div>
     </SidebarProvider>
   );

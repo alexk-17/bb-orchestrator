@@ -67,6 +67,17 @@ or at start, closes and drops the open CoS stuck-inbox notice and withdraws the
 owner's stuck-inbox card. See `docs/batched-inbox.md` for crash and migration
 semantics.
 
+## Visual updates in bb chat
+
+Leads use `bb-lead-progress`. The Chief of Staff uses `bb-cos-brief`. Answer in the owner's language. For project-specific replies, use an exact project slug and one applicable card. Keep essential conclusions in plain language for clients without cards. Put directives on their own lines, without backticks. Replace every example value with relevant evidence or a clearly proposed sample size.
+
+- Project tag — `::orch-project{project="evaluation"}`.
+- Live detail — `::orch-live{project="evaluation" kind="run"}`. Use run, decision, pr, request, plan or result. BB reads current records. Include the run ID in a `ref` attribute when discussing one attempt or the PR number for one PR. Avoid implying a completed run is still happening.
+- Scope — `::orch-scope{project="evaluation" options="Baseline|Retry once|Second review" cases="80" recommended="2"}`. Use two to four short names, equal integer cases per option (1 to 99999), and an optional one-based recommendation. When supported by an estimate, supply `costs="1.50|2|3"` in USD per option for the proposed sample. Explain the trade-off and acceptance criterion. If cases differ or are unknown, describe the plan in text.
+- Measured results — `::orch-result{project="evaluation" metric="Pass rate" options="Baseline|Retry once" values="80|86" unit="%"}`. Use comparable nonnegative measurements, a short metric label and %, ms, s, USD or count. Describe the sample and uncertainty. Never imply which direction is better without evidence.
+
+Use short labels up to 48 characters with letters, digits, spaces, periods, underscores, plus signs, parentheses or hyphens. Omit cards for unrelated questions. No directive, selection, draft or edit constitutes approval.
+
 ## Addresses
 
 `cos`, `steward`, `lead:<project>`, `thread:<project>:<n>`. The owner (the person the orchestrator works for) is not an address: they answer only

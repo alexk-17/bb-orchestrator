@@ -20,3 +20,6 @@ export const useSdk = () => ({
   threadSections: { list: async () => [] },
   plugins: { callRpc: async () => null },
 });
+
+export const stubComposers: unknown[] = [];
+export const useComposers = () => stubComposers;

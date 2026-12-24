@@ -31,6 +31,7 @@ test("every place a pane can hold survives the URL and back", () => {
     { view: "settings", path: ["wake-rules"], params: {} },
     { view: "settings", path: ["profiles"], params: {} },
     rootOf("chat"),
+    { view: "chat", path: ["ledger-sync"], params: {} },
   ];
   for (const r of places) assert.deepEqual(there(r), r, toPath(r, VIEWS));
 });
@@ -86,4 +87,11 @@ test("the URL bb hands back compares equal to the one we gave it, however often 
   assert.equal(canonical("home/all/board%253Ab-6b45", VIEWS), ours);
   assert.equal(canonical("home/all/board:b-6b45", VIEWS), ours);
   assert.equal(canonical("scope/kite%252Fst-1", VIEWS), "projects");
+});
+
+test("lead summary has its own deep link and preserves the existing project route",()=>{
+  const r={view:"projects",path:["kite"],params:{summary:"1"}} as Route;
+  assert.equal(toPath(r,VIEWS),"projects/~summary/kite");
+  assert.deepEqual(fromPath(toPath(r,VIEWS),VIEWS),r);
+  assert.deepEqual(fromPath("projects/kite",VIEWS),{view:"projects",path:["kite"],params:{}});
 });

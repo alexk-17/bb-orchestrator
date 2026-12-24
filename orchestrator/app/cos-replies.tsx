@@ -1,9 +1,12 @@
+import { SizedSection } from "./panel-resize.tsx";
+import { LeadStrip } from "./lead-strip.tsx";
 import { useCallback, useMemo, useRef, useState } from "react";
 import { ChevronRight } from "lucide-react";
 import { rpcContract, type Board, type FeedMsg } from "../contract.ts";
 import { touches } from "../change-notice.ts";
 import { useChangeNotice } from "./change-listener.ts";
 import { useDetailQuery } from "./detail-query.ts";
+import {ReplyTags} from "./project-pill.tsx";
 import { AgentFace, type Face } from "./face.tsx";
 import { MsgState, nameOf } from "./cos-messages.tsx";
 import { useIdentity } from "./identity.ts";
@@ -12,6 +15,7 @@ import { Button } from "./ui/button.tsx";
 import { ago, cx } from "./ui.tsx";
 import { CosReplyRowsSkeleton } from "./skeletons.tsx";
 
+const replyText = (text: string) => text.replace(/^::orch-project\{\s*project="[\w.-]+"\s*\}\s*$/gm, "").trim();
 type CosEntry = { kind: "owner" | "cos" | "hidden"; msg: FeedMsg | null; re: string | null; hidden: number };
 
 function EntryRow({ e, now, faces, cosTitle, after }: { e: CosEntry; now: number; faces: ReadonlyMap<string, Face>; cosTitle: string; after: () => void }) {
@@ -32,9 +36,10 @@ function EntryRow({ e, now, faces, cosTitle, after }: { e: CosEntry; now: number
         <span className="font-medium text-foreground">{who.name}</span>
         <span>· {ago(m.at, now)}</span>
       </div>
+      {!mine && <ReplyTags text={m.text}/>}
       <div className={cx("max-w-[85%] min-w-0 text-sm", mine && "rounded-lg bg-muted px-3 py-2")}>
         {e.re ? <p className="m-0 mb-1 truncate text-xs text-muted-foreground">Re: {e.re}</p> : null}
-        <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{m.text}</p>
+        <p className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{mine ? m.text : replyText(m.text)}</p>
       </div>
       {mine ? <MsgState m={m} where="chat" after={after} /> : null}
     </div>
@@ -90,13 +95,15 @@ export function CosReplies({ agents, refetchAll, trailing }: { agents: Board["ag
   const fold = useFoldPresence(open, foldRef);
 
   if (items.length === 0) {
-    if (!trailing) return null;
-    return <div className="flex shrink-0 items-center justify-end px-3 pt-1">{trailing}</div>;
+    return <><LeadStrip />{trailing ? <div className="flex shrink-0 items-center justify-end px-3 pt-1">{trailing}</div> : null}</>;
   }
 
-  const preview = latestReply ? latestReply.text : latestOwner ? `You: ${latestOwner.text}` : null;
+  const pending = items.filter((entry) => entry.kind === "owner" && entry.msg && entry.msg.state !== "answered");
+  const preview = pending.length ? "Awaiting reply (" + pending.length + ") · " + pending.at(-1)!.msg!.text : latestReply ? replyText(latestReply.text) : latestOwner ? `You: ${latestOwner.text}` : null;
 
   return (
+    <>
+      <LeadStrip />
     <section className="shrink-0 border-b bg-background" aria-label="Tracked CoS replies" data-cos-replies="">
       <div className="mx-auto flex w-full max-w-[760px] min-w-0 items-center gap-1 px-2">
         <Button
@@ -116,22 +123,24 @@ export function CosReplies({ agents, refetchAll, trailing }: { agents: Board["ag
             </span>
           ) : null}
         </Button>
+        {!open && !pending.length && latestReply && <ReplyTags text={latestReply.text} compact/>}
         {trailing ? <div className="flex shrink-0 items-center">{trailing}</div> : null}
       </div>
       {fold.mounted ? (
         <div ref={foldRef} className="orch-fold-grid" data-fold-state={fold.phase}>
           <div className="orch-fold-inner">
-            <div className="max-h-[42vh] overflow-x-hidden overflow-y-auto pb-4 pt-1" role="log" aria-label="Tracked messages and CoS replies" data-cos-replies-log="">
+            <SizedSection id="replies" label="tracked replies" limit="40vh"><div className="overflow-x-hidden pb-4 pt-1" role="log" aria-label="Tracked messages and CoS replies" data-cos-replies-log="">
               <div className="mx-auto flex max-w-[760px] flex-col gap-3 px-4">
                 {q.data?.more && earliest !== null ? <OlderEntries before={earliest} now={now} faces={faces} cosTitle={cosTitle} after={after} /> : null}
                 {items.map((e) => (
                   <EntryRow key={e.msg!.id} e={e} now={now} faces={faces} cosTitle={cosTitle} after={after} />
                 ))}
               </div>
-            </div>
+            </div></SizedSection>
           </div>
         </div>
       ) : null}
     </section>
+    </>
   );
 }

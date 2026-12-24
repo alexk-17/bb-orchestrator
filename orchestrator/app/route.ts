@@ -44,6 +44,7 @@ export function toPath(r: Route, views: readonly ViewPath[]): string {
   if (r.view === "alerts") return r.params.item ? `alerts/${enc(r.params.item)}` : "alerts";
   if (r.view === "deliverables") return r.params.files ? "outputs" : `deliverables${r.params.item ? `/${enc(r.params.item)}` : ""}`;
   if (r.view === "projects") {
+    if (r.params.summary && r.path[0]) return "projects/~summary/" + enc(r.path[0]);
     const prefix = r.params.project ? `projects/~project/${enc(r.params.project)}` : "projects";
     if (r.params.item) return `${prefix}/~ask/${enc(r.params.item)}`;
     if (r.params.open) return `${prefix}/@${enc(r.params.open)}`;
@@ -64,6 +65,10 @@ export function fromPath(subPath: string, views: readonly ViewPath[]): Route {
     const f = (HOME_FILTERS as readonly string[]).includes(one ?? "") ? one! : "all";
     const item = rest[1] ? dec(rest[1]) : null;
     return homeRoute(f, item);
+  }
+  if (first === "projects" && one === "~summary") {
+    const slug=rest[1] ? dec(rest[1]) : null;
+    return slug ? {view:"projects",path:[slug],params:{summary:"1"}} : rootOf("projects");
   }
   if (first === "projects" && one === "~project") {
     const proj = rest[1] ? dec(rest[1]) : null;

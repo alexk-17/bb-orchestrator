@@ -2,6 +2,7 @@ import { defineRpcContract } from "@get-bb/plugin-sdk";
 import { humanOnly, ownerActionDetail, ownerActionLine } from "./owner-action-schema.ts";
 import { z } from "zod";
 import { blockSchema, pointSchema } from "./blocks.ts";
+import { reportSchema, runnerSchema } from "./core/run-progress.ts";
 import { leadStatusSchema, PLAN_STATES, STEP_STAGES, STEP_STATES } from "./core/status.ts";
 import { PROJECT_RE } from "./core/model.ts";
 import { PROJECT_ORDER_MODES, type ProjectOrderMode } from "./core/project-order.ts";
@@ -266,6 +267,8 @@ export const projectsSchema = z.array(
     threads: z.number(),
     openPlans: z.number(),
     status: leadStatusSchema.nullable(),
+    reportedProgress: reportSchema.optional(),
+    runs: z.array(runnerSchema).optional(),
     plan: planSchema.nullish(),
     monType: z.string().nullable(),
     summary: projectSummarySchema.nullish(),
