@@ -28,6 +28,7 @@ import { agentPersona, assignPersonas, type AgentPersona, type Persona, type Per
 import { blocksSchema, pointsSchema, type Block, type Point } from "../blocks.ts";
 import { ownerWords, type OwnerWords } from "./owner.ts";
 import type { Verdict } from "./clean.ts";
+import { HANDOFF_KEY, PR_INBOX_SENDER } from "./pr-inbox.ts";
 import { externalBody, externalMailSchema, externalPreview, type ExternalMail } from "./integration.ts";
 import type { StartedBy } from "./start.ts";
 import { MOOT_MIN_SHARED, MOOT_WINDOW_MS, openPrDependency, sharedWords } from "./moot.ts";
@@ -2383,6 +2384,27 @@ export class Engine {
     });
   }
 
+  noticeTo(recipient: string, body: string, key: string, ref: string | null = null): boolean {
+    if (!this.liveAt(recipient)) return false;
+    this.put({ recipient, sender: PR_INBOX_SENDER, kind: "notice", body, key, ref, needsAck: false, policy: { severity: "ACTION" } });
+    this.ports.changed();
+    return true;
+  }
+
+  /** Withdraws the inbox's handoffs nobody has acked, and frees their keys so a later one can be sent again. */
+  withdrawNotices(note: string): number {
+    const n = tx(this.db, () => {
+      const open = this.db.prepare(`SELECT id FROM items WHERE sender = ? AND send_key GLOB ? AND state IN ('pending','delivered','dead')`).all(PR_INBOX_SENDER, `${HANDOFF_KEY}*`) as { id: string }[];
+      for (const { id } of open) {
+        this.closeItems(`id = ?`, [id], "superseded", note);
+        this.batch.dropped(id);
+      }
+      this.db.prepare(`UPDATE items SET send_key = NULL WHERE sender = ? AND send_key GLOB ?`).run(PR_INBOX_SENDER, `${HANDOFF_KEY}*`);
+      return open.length;
+    });
+    if (n > 0) this.ports.changed();
+    return n;
+  }
 
   send(from: Agent, to: string, text: string, key: string | null, ref: string | null = null, policy: MailPolicy = {}): Item {
     const body = text.trim();

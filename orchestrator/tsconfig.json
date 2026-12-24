@@ -11,5 +11,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["server.ts", "host.ts", "app.tsx", "core", "app", "test/*.ts", "layout-check.ts", "cloud", "gameboy", "multiplayer"]
+  "include": ["server.ts", "host.ts", "app.tsx", "core", "app", "test/*.ts", "layout-check.ts", "cloud", "gameboy", "multiplayer", "pr-inbox"]
 }

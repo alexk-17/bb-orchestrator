@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { tx, type Db } from "../../core/db.ts";
+import { SHA_RE } from "../../core/pr-inbox.ts";
 import { parseChannel, type Board } from "./boards.ts";
 import { applyRecord, newRecord, type RecordInput, type ReviewRecord } from "./records.ts";
 import type { Beat } from "./watch.ts";
@@ -7,6 +8,12 @@ import type { Beat } from "./watch.ts";
 type BoardRow = { id: string; channel: string; link: string | null; watcher: string | null; name: string; purpose: string; setup: string | null; created_at: number; removed_at: number | null };
 const toBoard = (r: BoardRow): Board => ({ id: r.id, channel: r.channel, link: r.link, watcher: r.watcher, name: r.name, purpose: r.purpose, setup: r.setup, createdAt: r.created_at });
 const hex = (n: number) => randomBytes(n).toString("hex");
+
+/** Records stored before PRs had a head read as null. */
+const normalizeRecord = (r: ReviewRecord): ReviewRecord => ({
+  ...r,
+  prs: (Array.isArray(r.prs) ? r.prs : []).map((p) => ({ url: p.url, class: p.class ?? null, head: typeof p.head === "string" && SHA_RE.test(p.head) ? p.head : null })),
+});
 
 export class MultiplayerStore {
   private db: Db;
@@ -55,12 +62,12 @@ export class MultiplayerStore {
   }
 
   records(board: string | null = null, limit = 500): ReviewRecord[] {
-    return (this.db.prepare(`SELECT json FROM multiplayer_records WHERE (? IS NULL OR board = ?) ORDER BY created_at DESC, id DESC LIMIT ?`).all(board, board, limit) as { json: string }[]).map((r) => JSON.parse(r.json) as ReviewRecord);
+    return (this.db.prepare(`SELECT json FROM multiplayer_records WHERE (? IS NULL OR board = ?) ORDER BY created_at DESC, id DESC LIMIT ?`).all(board, board, limit) as { json: string }[]).map((r) => normalizeRecord(JSON.parse(r.json) as ReviewRecord));
   }
 
   record(id: string): ReviewRecord | null {
     const r = this.db.prepare(`SELECT json FROM multiplayer_records WHERE id = ?`).get(id) as { json: string } | undefined;
-    return r ? (JSON.parse(r.json) as ReviewRecord) : null;
+    return r ? normalizeRecord(JSON.parse(r.json) as ReviewRecord) : null;
   }
 
   private save(r: ReviewRecord): void {

@@ -36,6 +36,7 @@ export const prViewSchema = z.object({
   url: z.string(),
   name: z.string(),
   class: z.string().nullable(),
+  head: z.string().regex(/^[0-9a-f]{40}$/).nullable(),
   title: z.string().nullable(),
   review: z
     .object({ url: z.string(), state: z.string().nullable(), verdict: z.string().nullable(), commit: z.string().nullable(), submittedAt: z.number().nullable(), findings: z.array(findingSchema).nullable() })

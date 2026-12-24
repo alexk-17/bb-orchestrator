@@ -19,6 +19,10 @@ export const SECTIONS: readonly SectionDef[] = [
     title: "Pull requests",
     keys: ["prPollMinutes", "prFeedback", "githubLogin", "reviewChannel", "reviewExcludedProjects", "slackHandleMap", "reviewQueueDryRun", "slackToken"],
   },
+  {
+    title: "Review request inbox",
+    keys: ["prInboxEnabled", "prInboxRepos", "prInboxOwner", "prInboxMinutes", "prInboxHours", "prInboxTimezone", "prInboxGraceMinutes", "prInboxRoute", "prInboxHostId"],
+  },
   { title: "Linear", keys: ["linearWorkspace", "linearTeams", "linearApiKey"] },
   {
     title: "Memory and dreams",

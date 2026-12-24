@@ -132,6 +132,17 @@ Team boards (Multiplayer) collect shared deliverables and review updates for a t
 2. Open the Multiplayer setup page below to create or connect a team board.
 3. Once at least one board exists, **Multiplayer** appears automatically under **Reviews** and shows **On** in **Settings → Add-ons**.
 
+## The review request inbox
+
+An optional, default-off watcher for the pull requests **you** are directly asked to review. Every 15 minutes, on weekdays inside the configured hours and time zone, it searches the repositories you list for open pull requests whose review is requested from you **by name** (a team request does not count). It posts nothing to GitHub and starts no thread: it reads, keeps an entry for each unseen request at its current head, and after a grace period hands each one, once, to an existing agent as one line of mail.
+
+- **Seen** means either GitHub shows a review of yours on the pull request's current head, or a lead's Multiplayer review record carries that exact head (`orch_review_record` with `prs[].head`). A review or record for an older head does not count: a new head is a new request. A request seen another way is never handed on. Your review, a removed request or a closed pull request clears the entry, each confirmed by GitHub's own answer; a failed or partial search never clears anything.
+- The handoff goes only to the route you set (`cos`, `steward`, `lead:<project>` or `thread:<project>:<n>`) and only to an agent that already exists and is live. There is no default: with the route empty, every request waits in the inbox until you name one. When no live agent holds the address the request waits and is handed on at the next pass.
+- The status (`prInboxStatus`) counts the requests nobody has picked up (`unseen`), the ones awaiting a review after a handoff or another route's record (`awaitingReview`), and the unseen ones aged four hours or more, counted from when the inbox first saw each request at its head. The log and the status never carry a pull request's title or author; GitHub's text appears only in the handoff line, fenced as untrusted data.
+- The inbox reads GitHub as the account in `prInboxOwner`. A machine signed in as someone else reads nothing. It never reviews, comments, labels, merges or runs your code.
+
+See [docs/pr-inbox.md](docs/pr-inbox.md) for the lifecycle, the handoff line, the status shape and the limits.
+
 ## Set up Cloud
 
 Cloud is an optional add-on (off by default) for switching AWS and gcloud profiles and checking access groups on a machine.
@@ -240,5 +251,8 @@ In-app configuration (**Rules**, **Wake rules**, and **Profiles**) lives in the 
 | `linearApiKey`, `linearWorkspace` | empty | Optional Linear maps in Pathways, and Linear ids that link. |
 | `githubLogin`, `reviewChannel` | empty | Open PRs and its review ask. |
 | `reviewQueueDryRun` | on | CodeRabbit's queue shows what it would post, and posts nothing. |
+| `prInboxEnabled` | off | The review request inbox watches the repositories you list for pull requests that ask you by name for a review. Off: nothing is read or handed on; turning it off cancels a pass in progress, withdraws unread handoffs and forgets the kept requests. |
+| `prInboxRepos`, `prInboxOwner` | empty | The repositories the inbox watches (`owner/name`, comma-separated) and the GitHub login whose review requests are watched. Both must be set. |
+| `prInboxGraceMinutes`, `prInboxRoute` | `30`, empty | How long a request waits before it is handed to an existing agent, and that agent (`cos`, `steward`, `lead:<project>`, `thread:<project>:<n>`). Empty: no recipient is chosen for you, so requests wait in the inbox; name `cos` explicitly for the CoS. |
 | `pokemon` | off | A Pokémon per agent that evolves as it levels. |
 | `cosContextWindow`, `stewardContextWindow`, `leadContextWindow`, `threadContextWindow` | 0 | Session management: the context window, in tokens, each role's Claude Code session plans around. 0: Claude Code's own. Read when a session starts. |
